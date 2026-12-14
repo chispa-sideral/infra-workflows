@@ -230,6 +230,85 @@ class ExecutionTests(unittest.TestCase):
         state_from_recovery = state_codec.load(state_codec.decrypt_state(self.exe, committed, self.secrets[1]))
         self.assertEqual(state_from_recovery["outputs"]["setting"]["value"], sources["config/settings.txt"])
 
+    def test_recipients_in_preview_and_apply(self):
+        state, recovery, project = self.recipients
+        prepared = self.packet("")
+        for phase in ("preview", "apply"):
+            for index, value in enumerate(("", state, recovery, "bad")):
+                with self.subTest(phase=phase, consumer=value), self.assertRaises(Rejected):
+                    execution.Executor(
+                        prepared,
+                        self.env | {"INFRA_PROJECT_AGE_RECIPIENT": value},
+                        self.root / f"consumer-{phase}-{index}",
+                        phase,
+                        bootstrap=self.boot,
+                        config=self.config,
+                    )
+
+        prepared["approved_scope"]["github"]["repository"] = self.boot.state_repository.upper()
+        for phase in ("preview", "apply"):
+            for index, (value, expected) in enumerate(
+                [
+                    ("", [recovery, state]),
+                    (state, [recovery, state]),
+                    (recovery, [recovery, state]),
+                    (project, [recovery, state, project]),
+                ]
+            ):
+                with self.subTest(phase=phase, self_managed=value):
+                    executor = execution.Executor(
+                        prepared,
+                        self.env | {"INFRA_PROJECT_AGE_RECIPIENT": value},
+                        self.root / f"self-{phase}-{index}",
+                        phase,
+                        bootstrap=self.boot,
+                        config=self.config,
+                    )
+                    self.assertEqual(executor.recipients, expected)
+
+    def test_self_managed_import_publishes_to_state_and_preserves_main(self):
+        consumer = self.root / "checkout"
+        consumer.mkdir()
+        git(consumer, "init", "-qb", "main")
+        (consumer / "infra").mkdir()
+        (consumer / "infra/main.tf").write_text("""resource "terraform_data" "adopted" {}
+import {
+  to = terraform_data.adopted
+  id = "adopted-fixture"
+}
+""")
+        (consumer / "config").mkdir()
+        (consumer / "config/settings.json").write_text("{}")
+        git(consumer, "add", ".")
+        git(consumer, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Import")
+        git(consumer, "push", str(self.remote), "main")
+        main = git(self.remote, "rev-parse", "main")
+        identity = self.packet("")["identity"] | {
+            "source_sha": main,
+            "run_attempt": "1",
+            "implementation_sha": "b" * 40,
+            "workflow_sha": "b" * 40,
+            "workflow_repository": self.config.workflow_repository,
+            "state_repository": self.boot.state_repository,
+            "config_commit": main,
+            "operation_id": "import",
+        }
+        prepared = execution.source_packet(
+            consumer, {}, identity, {"github": {"repository": self.boot.state_repository}}
+        )
+        self.assertEqual(set(prepared["sources"]), {"infra/main.tf"})
+        del self.env["INFRA_PROJECT_AGE_RECIPIENT"]
+        config = self.make_config()
+        plan, review = self.plan(prepared, config)
+        executor = apply.Apply(prepared, self.env, self.root / "executor", "apply", bootstrap=self.boot, config=config)
+        _, published = executor.apply(plan, review, {"stacks": []}, self.root / "recovery.sops.json")
+        self.assertEqual(executor.recipients, [self.boot.state_age_recipient])
+        self.assertEqual(published.commit, git(self.remote, "rev-parse", "state"))
+        self.assertEqual(main, git(self.remote, "rev-parse", "main"))
+        raw = state_codec.decrypt_state(self.exe, executor.store.read(published), self.secrets[0])
+        (resource,) = state_codec.load(raw)["resources"]
+        self.assertEqual(resource["instances"][0]["attributes"]["id"], "adopted-fixture")
+
     def test_apply_without_recovery_recipient_encrypts_to_two_recipients(self):
         cfg_no_recovery = self.make_config(recovery_recipient=None)
         prepared = self.packet('resource "terraform_data" "keep" { input = "two-recipients" }')

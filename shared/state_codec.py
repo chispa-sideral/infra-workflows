@@ -2,7 +2,6 @@
 
 from hashlib import sha256
 import json
-import re
 import subprocess
 
 import simplejson
@@ -103,11 +102,13 @@ def sops(executable, operation, data, options, identity=""):
 
 
 def recipients(values):
+    from .runtime import AGE_RECIPIENT_PATTERN
+
     require(
-        len(values) == len(set(values))
-        and len(values) in {2, 3}
-        and all(re.fullmatch(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}", key) for key in values),
-        "two or three distinct age recipients are required",
+        1 <= len(values) <= 3
+        and all(isinstance(key, str) and AGE_RECIPIENT_PATTERN.fullmatch(key) for key in values)
+        and len(values) == len(set(values)),
+        "one to three distinct age recipients are required",
     )
     return values
 

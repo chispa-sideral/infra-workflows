@@ -89,15 +89,21 @@ class Executor:
         self.identity_key = bootstrap.state_age_key
         self.executable = sops.binary(self.scratch)
         self.initial = None
-        self.recipients = None
-        if phase == "apply":
-            from . import state_codec
+        from . import state_codec
 
-            targets = [bootstrap.state_age_recipient, env["INFRA_PROJECT_AGE_RECIPIENT"]]
-            if config.recovery_recipient:
-                targets.insert(0, config.recovery_recipient)
-            self.recipients = state_codec.recipients(targets)
-            sops.encrypt_recovery(self.executable, b"{}", self.recipients)
+        project = env.get("INFRA_PROJECT_AGE_RECIPIENT", "")
+        targets = [bootstrap.state_age_recipient]
+        if config.recovery_recipient:
+            targets.insert(0, config.recovery_recipient)
+        if self.repository.lower() == bootstrap.state_repository.lower():
+            if project:
+                targets.append(project)
+            targets = list(dict.fromkeys(targets))
+        else:
+            require(project and project not in targets, "a distinct project age recipient is required")
+            targets.append(project)
+        self.recipients = state_codec.recipients(targets)
+        sops.encrypt_recovery(self.executable, b"{}", self.recipients)
 
     def stack(self, specification, expected=None):
         from . import state_codec
@@ -117,7 +123,9 @@ class Executor:
         self.provider_credentials, use_oidc = {}, False
         if providers:
             payload = self.config.provider_payload(self.phase, self.executable, self.identity_key)
-            self.provider_credentials, use_oidc = login(payload, providers, self.repository, self.env)
+            self.provider_credentials, use_oidc = login(
+                payload, providers, self.repository, self.bootstrap.state_repository, self.env
+            )
         redaction.protect_credentials(self.provider_credentials)
         environment = process_environment(self.env) | self.provider_credentials
         if use_oidc:

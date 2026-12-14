@@ -31,12 +31,12 @@ def valid_value(value):
     )
 
 
-def login(payload, providers, repository, env):
+def login(payload, providers, repository, state_repository, env):
     profiles = json.loads(payload)
     require(isinstance(profiles, dict) and GITHUB_PROVIDER not in profiles, "invalid managed provider profiles")
     selected = {}
     use_oidc = False
-    if GITHUB_PROVIDER in providers:
+    if GITHUB_PROVIDER in providers and repository.lower() != state_repository.lower():
         token = env.get("INFRA_GITHUB_PROVIDER_TOKEN")
         require(valid_value(token), "GitHub provider token missing or malformed")
         selected.update(GITHUB_TOKEN=token, GITHUB_OWNER=repository.split("/", 1)[0])

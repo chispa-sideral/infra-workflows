@@ -5,9 +5,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
+from shared import reviewer
+from shared.git_state import GitState
 from shared.config import TenantConfig
 from shared.contracts import Rejected
 from shared.signed_scope import NAMESPACE, authorize, document, from_commit, load, parse_signers, verify
@@ -49,6 +52,83 @@ class SignedScopeTests(unittest.TestCase):
             check=True,
         )
         return result.stdout
+
+    def test_self_managed_trust_gate_uses_main_signers_on_a_feature_branch(self):
+        with tempfile.TemporaryDirectory() as area:
+            root = Path(area)
+            checkout = root / "checkout"
+            checkout.mkdir()
+
+            def git(*args):
+                return (
+                    subprocess.check_output(
+                        [
+                            "git",
+                            "-C",
+                            str(checkout),
+                            "-c",
+                            "user.name=Test",
+                            "-c",
+                            "user.email=test@example.invalid",
+                            *args,
+                        ]
+                    )
+                    .decode()
+                    .strip()
+                )
+
+            git("init", "-qb", "main")
+            signers = checkout / "config/allowed_signers"
+            signers.parent.mkdir()
+            main_key = root / "main-key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(main_key)], check=True)
+            signers.write_bytes(
+                b'owner namespaces="' + NAMESPACE.encode() + b'" ' + main_key.with_suffix(".pub").read_bytes()
+            )
+            git("add", ".")
+            git("commit", "-qm", "Main signers")
+            git("checkout", "-qb", "feature")
+            signers.write_bytes(self.signers)
+            scope = checkout / "infra/scope.md"
+            scope.parent.mkdir()
+            scope.write_bytes(self.raw)
+            scope.with_suffix(".md.sig").write_bytes(self.signature)
+            git("add", ".")
+            git("commit", "-qm", "Proposed signer and scope")
+            head = git("rev-parse", "HEAD")
+            repo = self.expected["repository"]
+            env = {
+                "INFRA_REVIEW_PHASE": "source",
+                "RUNNER_TEMP": area,
+                "GITHUB_REPOSITORY": repo,
+                "INFRA_OPERATION": "preview",
+                "GITHUB_REPOSITORY_ID": "123",
+                "GITHUB_REPOSITORY_OWNER_ID": "456",
+                "GH_TOKEN": "fixture",
+                "INFRA_STATE_TOKEN": "fixture",
+                "INFRA_CONSUMER": str(checkout),
+                "INFRA_IMPLEMENTATION_SHA": "b" * 40,
+                "GITHUB_BASE_REF": "main",
+                "GITHUB_REF": "refs/pull/1/merge",
+            }
+
+            def local_store(path, repo_id, caller, *, state_repository, token):
+                return GitState(path, repo_id, caller, state_repository=state_repository, remote=str(checkout))
+
+            with (
+                patch.dict("os.environ", env),
+                patch("shared.runtime.bootstrap") as boot,
+                patch("shared.git_state.GitState", side_effect=local_store),
+                patch("shared.job.GitHub") as github,
+            ):
+                boot.return_value.state_repository = repo
+                github.return_value.run_identity.return_value = {
+                    "repository_id": "123",
+                    "operation": "preview",
+                    "source_sha": head,
+                }
+                with self.assertRaisesRegex(Rejected, "scope signer"):
+                    reviewer.prepare_review()
 
     def test_exact_document_and_every_context_field_are_bound(self):
         grant = verify(self.raw, self.signature, self.signers, self.expected)

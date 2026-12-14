@@ -12,7 +12,11 @@ class ProviderTests(unittest.TestCase):
 
     def select(self, profiles, providers=None, **env):
         return login(
-            json.dumps(profiles).encode(), [self.provider] if providers is None else providers, "owner/project", env
+            json.dumps(profiles).encode(),
+            [self.provider] if providers is None else providers,
+            "owner/project",
+            "owner/state",
+            env,
         )
 
     def test_only_selected_profile_env_reaches_open_tofu(self):
@@ -63,3 +67,15 @@ class ProviderTests(unittest.TestCase):
         profiles = {self.provider: {"oidc": settings}}
         self.assertEqual(self.select(profiles), (settings, True))
         self.assertEqual(self.select(profiles, ["example/unknown"]), ({}, False))
+
+    def test_self_managed_state_repository_ignores_shared_github_token(self):
+        self.assertEqual(
+            login(
+                b"{}",
+                ["integrations/github"],
+                "Owner/State",
+                "owner/state",
+                {"INFRA_GITHUB_PROVIDER_TOKEN": "consumer-only"},
+            ),
+            ({}, False),
+        )

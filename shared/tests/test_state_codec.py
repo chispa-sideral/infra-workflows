@@ -38,8 +38,7 @@ class StateCodecTests(unittest.TestCase):
             }
             view = {"values": {"root_module": {"resources": [viewed]}}}
 
-            # Works with both 3 recipients (with recovery key) and 2 recipients (without recovery key).
-            for count in (3, 2):
+            for count in (1, 2, 3):
                 with self.subTest(recipients=count):
                     encrypted = codec.encrypt_state(executable, codec.encode(state), view, recipients[:count])
                     for private in (b"private-value", b"opaque-private", b"private-output"):
@@ -53,7 +52,10 @@ class StateCodecTests(unittest.TestCase):
                             executable, encrypted.replace(b"public-label", b"changed"), keys[0].decode()
                         )
 
-            # Rejects 1 recipient, duplicates, or malformed recipients.
-            for bad in ([recipients[0]], [recipients[0], recipients[0]], [recipients[0], "not-a-key"]):
-                with self.subTest(bad=bad), self.assertRaises(Rejected):
-                    codec.recipients(bad)
+    def test_recipient_contract(self):
+        keys = ["age1" + char * 58 for char in "qpzr"]
+        for count in (1, 2, 3):
+            self.assertEqual(codec.recipients(keys[:count]), keys[:count])
+        for bad in ([], keys, [keys[0], keys[0]], ["invalid"]):
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                codec.recipients(bad)

@@ -71,7 +71,7 @@ Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
 | `config/reviewer.sops.json` | For `claude` / `codex` | SOPS-encrypted JSON holding `claude_oauth_token` (or `anthropic_api_key`) for `claude`, or `openai_api_key` for `codex`. Not needed for `github-models`. |
-| `config/github-provider.sops.json` | For `integrations/github` | SOPS-encrypted JSON `{"client_id": "...", "private_key": "..."}` for a separate GitHub App granted `Secrets`, `Environments`, and `Administration` read/write on consumer repos. Never falls back to the bootstrap App. |
+| `config/github-provider.sops.json` | For consumers using `integrations/github` | SOPS-encrypted JSON `{"client_id": "...", "private_key": "..."}` for a separate GitHub App granted `Secrets`, `Environments`, and `Administration` read/write on consumer repos. Never falls back to the bootstrap App. |
 | `config/sentry.sops.json` | No | SOPS-encrypted JSON `{"dsn": "https://..."}` for optional failure diagnostics. |
 
 ## 4. Provider logins and OIDC
@@ -95,7 +95,7 @@ addresses from the OpenTofu lockfile to either `env` or `oidc` variables:
 ```
 
 Keep `integrations/github` out of these files (`shared/providers.py` rejects it
-there; configure `config/github-provider.sops.json` instead).
+there). Ordinary consumers use `config/github-provider.sops.json`.
 
 ### Cloud OIDC trust policies across major upgrades
 
@@ -113,6 +113,58 @@ alone on a public reusable workflow.
   `selected_workflows`):** bind to `@refs/tags/stable` and have consumers call
   `chispa-sideral/infra-workflows/.github/workflows/infra.yml@stable` so major
   promotions do not require updating every federation rule.
+
+## Self-managed `infra/` in `<state-repo>`
+
+Complete the manual bootstrap first. Restrict write access, branch creation and
+PR creation in this private repository to tenant administrators. Keep the state
+App's push access limited to the orphan `state` branch. Never install the
+consumer-shared App from `config/github-provider.sops.json` on this repository.
+If its root needs the GitHub provider, pass a repository-exclusive credential
+through `secrets.project-inputs` and reference the corresponding sensitive
+OpenTofu variable in the provider configuration.
+
+Bind admin OIDC registrations exclusively to the applicable subject,
+`repo:OWNER/<state-repo>:environment:machines-planner` or
+`repo:OWNER/<state-repo>:environment:machines-executor`, alongside the
+`job_workflow_ref` restriction above. Give the planner read-only access.
+
+On `main`, add the `infra/` root and its [signed scope](usage.md#signed-scope).
+To adopt a manually created federation registration or credential, declare its
+resource and a native OpenTofu `import {}` block pairing the resource address
+(`to`) with its provider-specific import ID (`id`). Explicitly authorize adoption
+of those resources in the signed `infra/scope.md`. The gates review the import
+plan and apply publishes the adopted state to this repository's `state` branch.
+
+Use one job in `.github/workflows/infra.yml`. The state repository can omit
+both `read-state` and `project-age-recipient`. Land `config/` changes on
+`main` before opening an `infra/` PR that depends on them. The trust gate
+reads signers and settings from the protected `main` commit.
+
+```yaml
+name: Infrastructure
+on:
+  pull_request:
+    branches: [main]
+    paths: ['infra/**', '.github/workflows/**']
+  push:
+    branches: [main]
+    paths: ['infra/**', '.github/workflows/**']
+  workflow_dispatch:
+jobs:
+  infra:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      id-token: write
+      models: read
+    uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1
+    secrets:
+      bootstrap: ${{ secrets.INFRA_BOOTSTRAP }}
+      project-inputs: ${{ secrets.INFRA_PROJECT_INPUTS }}
+```
 
 ## 5. Optional custom runners
 
