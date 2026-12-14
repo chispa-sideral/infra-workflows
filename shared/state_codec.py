@@ -1,0 +1,143 @@
+"""Translate between native OpenTofu state and its selectively encrypted Git form."""
+
+from hashlib import sha256
+import json
+import re
+import subprocess
+
+import simplejson
+
+from .contracts import require
+
+
+def load(data):
+    return simplejson.loads(data, use_decimal=True)
+
+
+def encode(value):
+    return simplejson.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False).encode()
+
+
+def instance_key(module, resource, index, deposed):
+    return (module, resource['mode'], resource['type'], resource['name'], encode(index), deposed)
+
+
+def marks(module):
+    for resource in module.get('resources', []):
+        key = instance_key(module.get('address', ''), resource, resource.get('index'), resource.get('deposed_key'))
+        yield key, (resource.get('sensitive_values', {}), resource.get('values', {}))
+    for child in module.get('child_modules', []):
+        yield from marks(child)
+
+
+def selected_paths(mask, value, rendered, path):
+    if mask is True:
+        yield path
+        return
+    require(isinstance(mask, (bool, dict, list)), 'invalid OpenTofu sensitivity marker')
+    if not mask:
+        return
+    if isinstance(value, dict) and set(value) == {'type', 'value'} and value['value'] == rendered:
+        # The state view unwraps cty dynamic values, for example terraform_data.input.
+        yield from selected_paths(mask, value['value'], rendered, [*path, 'value'])
+    elif isinstance(mask, dict):
+        for key, child in mask.items():
+            if child:
+                yield from selected_paths(child, value[key], rendered[key], [*path, key])
+    else:
+        require(len(mask) == len(value) == len(rendered) and value == rendered,
+                'state list sensitivity does not match the native snapshot')
+        for index, child in enumerate(mask):
+            yield from selected_paths(child, value[index], rendered[index], [*path, index])
+
+
+def sensitive_paths(state, view):
+    """Use OpenTofu's state view for marking and retain the original native state."""
+    masks = dict(marks(view.get('values', {}).get('root_module', {})))
+
+    for name, output in state.get('outputs', {}).items():
+        if output.get('sensitive', False):
+            yield ['outputs', name, 'value']
+    for resource_index, resource in enumerate(state.get('resources', [])):
+        for instance_index, instance in enumerate(resource['instances']):
+            path = ['resources', resource_index, 'instances', instance_index]
+            key = instance_key(resource.get('module', ''), resource, instance.get('index_key'), instance.get('deposed'))
+            require(key in masks, 'state instance is absent from the OpenTofu view')
+            for field in ('private', 'sensitive_attributes'):
+                if instance.get(field):
+                    yield [*path, field]
+            mask, rendered = masks.pop(key)
+            if 'attributes' in instance:
+                yield from selected_paths(mask, instance['attributes'], rendered, [*path, 'attributes'])
+            elif 'attributes_flat' in instance:
+                yield [*path, 'attributes_flat']
+    require(not masks, 'OpenTofu view contains an unmatched state instance')
+
+
+def slot(state, path):
+    require(isinstance(path, list) and bool(path), 'invalid encrypted state path')
+    current = state
+    for key in path[:-1]:
+        current = current[key]
+    return current, path[-1]
+
+
+def sops(executable, operation, data, options, identity=''):
+    argv = [str(executable), '--config', '/dev/null', operation, *options,
+            '--input-type', 'json', '--output-type', 'json', '/dev/stdin']
+    result = subprocess.run(argv, input=encode(data), capture_output=True, timeout=60,
+                            env={'SOPS_AGE_KEY': identity})
+    require(result.returncode == 0, f'SOPS state {operation} failed')
+    return load(result.stdout)
+
+
+def recipients(values):
+    require(len(values) == len(set(values)) and len(values) in {2, 3} and all(
+        re.fullmatch(r'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}', key) for key in values),
+        'two or three distinct age recipients are required')
+    return values
+
+
+def encrypt_state(executable, raw, view, age_recipients):
+    state = load(raw)
+    require(state.get('version') == 4 and 'sops' not in state and 'encrypted_paths' not in state,
+            'native OpenTofu state v4 is required')
+    recipients(age_recipients)
+    paths = list(sensitive_paths(state, view))
+    values = {}
+    for path in paths:
+        container, key = slot(state, path)
+        values[json.dumps(path)] = encode(container[key]).decode()
+        container[key] = None
+    # SOPS authenticates the values and the digest of the readable portion.
+    projection = {'values': values, 'digest': sha256(encode(state)).hexdigest()}
+    encrypted = sops(executable, 'encrypt', projection, ['--age', ','.join(age_recipients), '--encrypted-regex', '.*'])
+    for path in paths:
+        container, key = slot(state, path)
+        container[key] = encrypted['values'][json.dumps(path)]
+    metadata = encrypted['sops'] | {'state_digest': encrypted['digest']}
+    require({entry['recipient'] for entry in metadata['age']} == set(age_recipients), 'SOPS recipients differ')
+    return (simplejson.dumps(state | {'encrypted_paths': paths, 'sops': metadata},
+                             indent=2, sort_keys=True, ensure_ascii=True) + '\n').encode()
+
+
+def decrypt_state(executable, ciphertext, identity):
+    state = load(ciphertext)
+    paths, metadata = state.pop('encrypted_paths'), state.pop('sops')
+    require(state.get('version') == 4 and isinstance(paths, list), 'invalid encrypted state format')
+    values = {}
+    for path in paths:
+        container, key = slot(state, path)
+        value = container[key]
+        require(isinstance(value, str) and value.startswith('ENC[') and json.dumps(path) not in values,
+                'encrypted state value missing or duplicated')
+        values[json.dumps(path)] = value
+        container[key] = None
+    # The digest ciphertext is kept in SOPS metadata for a single state document.
+    digest = metadata.pop('state_digest')
+    plain = sops(executable, 'decrypt', {'values': values, 'digest': digest, 'sops': metadata}, [], identity)
+    require(plain['digest'] == sha256(encode(state)).hexdigest(), 'readable state data differs from the encrypted record')
+    for path in paths:
+        container, key = slot(state, path)
+        container[key] = load(plain['values'][json.dumps(path)])
+    return encode(state) + b'\n'

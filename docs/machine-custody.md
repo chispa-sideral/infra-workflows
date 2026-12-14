@@ -1,0 +1,57 @@
+# Credentials and state encryption
+
+Projects are trusted within their tenant's state-repository trust domain. The
+signed scope and two reviews check source and planned effects before apply.
+Projects own their deployment identities; native infrastructure can grant a
+scoped identity access when the provider supports it, or use shared tenant
+providers when narrower authority is unavailable.
+
+## Bootstrap and config custody
+
+Each job receives `INFRA_BOOTSTRAP` (`state_repository`, `state_age_key`,
+`app_id`, `app_private_key`). The state App is installed only on the tenant's
+private state repository. `state_age_recipient` and the saved-plan master key
+are derived from `state_age_key` in memory.
+
+Non-secret policy (`config/allowed_signers`, `config/settings.json`) and
+SOPS-encrypted control-plane secrets (`providers-preview.sops.json`,
+`providers-apply.sops.json`, optional `reviewer.sops.json`, optional
+`github-provider.sops.json`, optional `sentry.sops.json`) live on the protected
+`main` branch of `<state-repo>`. `trust-gate` pins the `main` commit SHA and
+binds `state_repository`, `config_commit`, and `workflow_repository` into the
+authorization digest verified by `plans-preview`, `scope-gate`, and `apply`.
+
+**Trust boundary note:** Any consumer repository that holds `INFRA_BOOTSTRAP`
+can read the bootstrap credentials in its own workflows. Keep one state
+repository and `INFRA_BOOTSTRAP` secret per trust domain, protect
+`.github/workflows/**` in consumer repositories, and protect `main` on
+`<state-repo>` with no bypass for the state-writer App. `GH_TOKEN`,
+`INFRA_BOOTSTRAP`, and `INFRA_STATE_TOKEN` are cleared from `claude` and
+`codex` reviewer steps; each reviewer action receives only its own inference
+credential (note that `codex` runs with `safety-strategy: read-only` to
+preserve reused custom runners, which does not isolate the runner host from a
+privileged runner user). Bootstrap secrets and state tokens are excluded from
+OpenTofu subprocesses, verification scripts, and artifacts.
+
+## State encryption
+
+Git stores `state/<repository-id>-<owner>-<repo>.enc.tfstate` on the orphan
+`state` branch. OpenTofu's JSON view supplies sensitivity marks; SOPS encrypts
+sensitive values and opaque provider state with age and authenticates the
+digest of the readable portion.
+
+Each state file is encrypted to:
+- the tenant's `state_age_recipient` (derived from `state_age_key`),
+- the project's `project-age-recipient`, and
+- the tenant's optional `recovery_recipient` from `config/settings.json`.
+
+Any one of the configured identities can decrypt the state file. Consumer
+release jobs authenticate with the read-only state-reader App and their own
+project age identity (`INFRA_STATE_AGE_KEY`), which cannot decrypt `config/`
+files or sibling consumers' states.
+
+This SOPS layer is strictly internal to `infra-workflows` (`<state-repo>`
+`config/*.sops.json` and `state/*.enc.tfstate`). Any SOPS setup inside a
+consumer repository (app secrets, `.sops.yaml`, host-delivery keys) is
+completely independent and owned by the consumer; see
+[project credentials](consumers/credentials.md).

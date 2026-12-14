@@ -1,0 +1,112 @@
+name: review-gate
+description: Read-only source or effects review through the configured reviewer adapter
+inputs:
+  phase:
+    description: Review phase (source or effects)
+    required: true
+outputs:
+  decision:
+    description: Validated reviewer decision
+    value: ${{ steps.decision.outputs.decision }}
+  binding:
+    description: Exact reviewed source packet binding (source phase)
+    value: ${{ steps.decision.outputs.binding }}
+  authorization:
+    description: Bound authorized caller, config commit, and product (source phase)
+    value: ${{ steps.prepare.outputs.authorization }}
+  config_commit:
+    description: Pinned state-repository config commit selected by trust-gate (source phase)
+    value: ${{ steps.prepare.outputs.config_commit }}
+  plan_sha256:
+    description: SHA-256 of the reviewed saved plan (effects phase)
+    value: ${{ steps.decision.outputs.plan_sha256 }}
+  source_sha:
+    description: Source commit of the reviewed saved plan (effects phase)
+    value: ${{ steps.decision.outputs.source_sha }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        python-version: '3.12'
+        enable-cache: false
+    # The redacted review JSON only; the effects reviewer never receives the saved plan.
+    - id: review
+      if: inputs.phase == 'effects'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ env.INFRA_ARTIFACT_ID }}
+        path: ${{ runner.temp }}/infra-review-${{ github.run_id }}-${{ github.run_attempt }}
+    - id: prepare
+      shell: bash
+      if: success()
+      env:
+        INFRA_REVIEW_PHASE: ${{ inputs.phase }}
+        INFRA_REVIEW_FILE: ${{ inputs.phase == 'effects' && format('{0}/review.json', steps.review.outputs.download-path) || '' }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" prepare
+    - id: claude
+      if: success() && steps.prepare.outputs.adapter == 'claude'
+      uses: anthropics/claude-code-action/base-action@f431adaf77e0fecf918431e75a2b5b45b85af002 # v1.0.283
+      env:
+        NODE_VERSION: '22'
+        GH_TOKEN: ''
+        INFRA_BOOTSTRAP: ''
+        INFRA_STATE_TOKEN: ''
+      with:
+        claude_code_oauth_token: ${{ steps.prepare.outputs.claude_oauth_token }}
+        anthropic_api_key: ${{ steps.prepare.outputs.anthropic_api_key }}
+        prompt: ${{ steps.prepare.outputs.prompt }}
+        claude_args: ${{ steps.prepare.outputs.claude_args }}
+        settings: '{"disableAllHooks":true}'
+    - id: github-models
+      if: success() && steps.prepare.outputs.adapter == 'github-models'
+      shell: bash
+      env:
+        INFRA_BOOTSTRAP: ''
+        INFRA_STATE_TOKEN: ''
+        INFRA_REVIEW_PHASE: ${{ inputs.phase }}
+        INFRA_REVIEW_AREA: ${{ steps.prepare.outputs.area }}
+        INFRA_REVIEW_PACKET_SHA256: ${{ steps.prepare.outputs.packet_sha256 }}
+        INFRA_REVIEW_MODEL: ${{ steps.prepare.outputs.model }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" github-models
+    - id: codex
+      if: success() && steps.prepare.outputs.adapter == 'codex'
+      uses: openai/codex-action@v1
+      env:
+        GH_TOKEN: ''
+        INFRA_BOOTSTRAP: ''
+        INFRA_STATE_TOKEN: ''
+      with:
+        openai-api-key: ${{ steps.prepare.outputs.openai_api_key }}
+        prompt-file: ${{ steps.prepare.outputs.prompt_file }}
+        output-schema-file: ${{ steps.prepare.outputs.schema_file }}
+        model: ${{ steps.prepare.outputs.model }}
+        sandbox: read-only
+        safety-strategy: read-only
+    - id: decision
+      shell: bash
+      if: success()
+      env:
+        INFRA_BOOTSTRAP: ''
+        INFRA_STATE_TOKEN: ''
+        INFRA_REVIEW_PHASE: ${{ inputs.phase }}
+        INFRA_REVIEW_AREA: ${{ steps.prepare.outputs.area }}
+        INFRA_REVIEW_PACKET_SHA256: ${{ steps.prepare.outputs.packet_sha256 }}
+        INFRA_REVIEW_ADAPTER: ${{ steps.prepare.outputs.adapter }}
+        INFRA_REVIEW_MODEL: ${{ steps.prepare.outputs.model }}
+        INFRA_CLAUDE_OUTPUT: ${{ steps.claude.outputs.structured_output }}
+        INFRA_CLAUDE_CONCLUSION: ${{ steps.claude.outputs.conclusion }}
+        INFRA_CLAUDE_SESSION: ${{ steps.claude.outputs.session_id }}
+        INFRA_GITHUB_MODELS_CONCLUSION: ${{ steps.github-models.outputs.conclusion }}
+        INFRA_CODEX_OUTPUT: ${{ steps.codex.outputs.final-message }}
+        INFRA_CODEX_CONCLUSION: ${{ steps.codex.outcome }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" decide
+    - if: always() && steps.prepare.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: infra-${{ inputs.phase }}-decision-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          ${{ steps.prepare.outputs.area }}/decision.json
+          ${{ steps.prepare.outputs.area }}/failure.json
+        if-no-files-found: warn
+        retention-days: 14

@@ -1,0 +1,51 @@
+name: GitHub App login
+description: Authenticate the state repository and optional native GitHub provider for this job
+inputs:
+  access:
+    description: Read for gates/planning/diagnostics, write for apply
+    required: true
+  allow-provider:
+    description: Whether this job may mint a consumer-repo integrations/github token
+    default: 'false'
+outputs:
+  state-token:
+    description: Contents credential for the configured state repository
+    value: ${{ steps.state.outputs.token }}
+  token:
+    description: GitHub provider login for this job
+    value: ${{ steps.login.outputs.token }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        python-version: '3.12'
+        enable-cache: false
+    - id: app
+      shell: bash
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" state
+    - id: state
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      with:
+        client-id: ${{ steps.app.outputs.client-id }}
+        private-key: ${{ steps.app.outputs.private-key }}
+        owner: ${{ steps.app.outputs.owner }}
+        repositories: ${{ steps.app.outputs.repo }}
+        permission-contents: ${{ inputs.access }}
+    - id: provider
+      if: inputs.allow-provider == 'true' && steps.app.outputs.needs-provider == 'true'
+      shell: bash
+      env:
+        INFRA_STATE_TOKEN: ${{ steps.state.outputs.token }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" provider
+    - id: login
+      if: inputs.allow-provider == 'true' && steps.app.outputs.needs-provider == 'true'
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      with:
+        client-id: ${{ steps.provider.outputs.client-id }}
+        private-key: ${{ steps.provider.outputs.private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ github.event.repository.name }}
+        permission-secrets: ${{ inputs.access }}
+        permission-environments: ${{ inputs.access }}
+        permission-administration: ${{ inputs.access }}

@@ -1,0 +1,33 @@
+# Architecture
+
+Each project owns `infra/`, its signed scope, and its calling workflow. It
+reads its state before deciding whether to call the infrastructure workflow,
+and runs its own build, test and deploy jobs.
+
+Infra-workflows owns [`read-state`](../.github/actions/read-state/action.yml)
+and the [Infrastructure workflow](../.github/workflows/infra.yml). Each tenant
+keeps one private state repository with two branches:
+- `main` (protected, admin-only): holds `config/` (admitted signers, settings,
+  and SOPS-encrypted provider/reviewer/Sentry config).
+- `state` (orphan branch): holds one encrypted snapshot per consumer under
+  `state/<repository-id>-<owner>-<repo>.enc.tfstate`.
+
+| Job | Responsibility |
+| --- | --- |
+| `trust-gate` | Pin the state repository's `main` config commit, verify the signed scope against `config/allowed_signers`, and review the source packet before it runs with provider credentials. |
+| `plans-preview` | Read tenant config at the pinned `main` commit and the consumer's state snapshot from the `state` branch, save the encrypted plan and publish redacted changes for review. |
+| `scope-gate` | Review the whole plan against the signed scope at the pinned config commit, with its state commit and blob identified. |
+| `apply` | On the admitted branch, check the pinned config commit and state blob, reconstruct local state and apply the saved plan. Encrypt and publish changed state, including partial results. |
+| `report` | Publish the result to the Actions summary and PR on `ubuntu-24.04`. |
+| `failure-diagnostics` | Optionally send sanitized stage failures to Sentry when `config/sentry.sops.json` is configured. |
+
+All managed jobs run on `inputs.runs-on` (default `["ubuntu-24.04"]`). Tenants
+that need fixed egress IPs or private network connectivity can pass a custom
+runner selector. The approval binds the caller identity, `state_repository`,
+`config_commit`, `workflow_repository`, source, and saved-plan digest. OpenTofu
+validates the saved plan when applying it.
+
+The merge concurrency group holds one execution per repository through
+publication. The publisher compares the consumer's blob and fast-forwards the
+`state` branch without touching `main`. If publication fails, the encrypted
+recovery file remains available in the run for 14 days.

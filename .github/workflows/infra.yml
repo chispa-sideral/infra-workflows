@@ -1,0 +1,274 @@
+# Shared product entrypoint. Consumers declare native OpenTofu infra and call this once.
+name: Infrastructure
+on:
+  workflow_call:
+    inputs:
+      paths:
+        description: Additional reviewed dependency include patterns outside infra/
+        default: ''
+        type: string
+      state-commit:
+        description: State commit selected by the consumer reader for PR planning
+        default: ''
+        type: string
+      project-age-recipient:
+        description: Public age recipient for this project's state
+        required: true
+        type: string
+      runs-on:
+        description: JSON runner selector for managed jobs (default GitHub-hosted ubuntu-24.04)
+        default: '["ubuntu-24.04"]'
+        type: string
+    secrets:
+      bootstrap:
+        description: JSON bootstrap credential for the state repository and state age identity
+        required: true
+      project-inputs:
+        description: Optional JSON map of project-exclusive secret input variables, including the project's own provider logins
+        required: false
+    outputs:
+      outputs:
+        description: Nonsecret infrastructure outputs by stack
+        value: ${{ jobs.apply.outputs.outputs }}
+      state-commit:
+        description: Exact Git state commit for downstream jobs
+        value: ${{ jobs.apply.outputs.state-commit }}
+      state-blob:
+        description: Exact Git state blob returned by apply
+        value: ${{ jobs.apply.outputs.state-blob }}
+permissions: {}
+# Pull requests and the admitted branch queue apart, so a preview never displaces a pending apply.
+concurrency:
+  group: infra-${{ github.repository_id }}-${{ github.event_name == 'pull_request' && 'preview' || 'main' }}
+  cancel-in-progress: false
+  queue: max
+env:
+  INFRA_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  INFRA_OPERATION: ${{ github.event_name == 'pull_request' && 'preview' || 'apply' }}
+  INFRA_PATHS: ${{ inputs.paths }}
+  INFRA_CONSUMER: ${{ github.workspace }}/_consumer
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  trust-gate:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      models: read
+    outputs:
+      authorization: ${{ steps.gate.outputs.authorization }}
+      config_commit: ${{ steps.gate.outputs.config_commit }}
+      decision: ${{ steps.gate.outputs.decision }}
+      binding: ${{ steps.gate.outputs.binding }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: _consumer
+          persist-credentials: false
+          fetch-depth: 0
+      - id: github-provider
+        uses: $/jobs/github-provider
+        with:
+          access: read
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+      - id: gate
+        uses: $/jobs/review-gate
+        with:
+          phase: source
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
+          INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
+  plans-preview:
+    needs: trust-gate
+    if: needs.trust-gate.outputs.decision == 'approve'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    environment: machines-planner
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+    outputs:
+      artifact_id: ${{ steps.preview.outputs.artifact_id }}
+      plan_artifact_id: ${{ steps.preview.outputs.plan_artifact_id }}
+      plan_sha256: ${{ steps.preview.outputs.plan_sha256 }}
+      review_sha256: ${{ steps.preview.outputs.review_sha256 }}
+      failure-detail: ${{ steps.preview.outputs.failure-detail }}
+      failure: >-
+        ${{ steps.preview.outputs.failure
+            || (steps.checkout.outcome == 'failure' && '{"stage":"checkout"}')
+            || (steps.github-provider.outcome == 'failure' && '{"stage":"github_app"}')
+            || '' }}
+    env:
+      INFRA_STATE_COMMIT: ${{ inputs.state-commit }}
+      INFRA_CONFIG_COMMIT: ${{ needs.trust-gate.outputs.config_commit }}
+      INFRA_AUTHORIZATION_BINDING: ${{ needs.trust-gate.outputs.authorization }}
+      INFRA_SOURCE_BINDING: ${{ needs.trust-gate.outputs.binding }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: _consumer
+          persist-credentials: false
+      - id: github-provider
+        uses: $/jobs/github-provider
+        with:
+          access: read
+          allow-provider: 'true'
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+      - id: preview
+        uses: $/jobs/plans-preview
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
+          INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
+          INFRA_PROJECT_INPUTS: ${{ secrets.project-inputs }}
+  scope-gate:
+    needs: [trust-gate, plans-preview]
+    if: needs.plans-preview.result == 'success' && needs.plans-preview.outputs.artifact_id != ''
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      models: read
+    outputs:
+      decision: ${{ steps.gate.outputs.decision }}
+      plan_sha256: ${{ steps.gate.outputs.plan_sha256 }}
+      source_sha: ${{ steps.gate.outputs.source_sha }}
+    env:
+      INFRA_CONFIG_COMMIT: ${{ needs.trust-gate.outputs.config_commit }}
+      INFRA_AUTHORIZATION_BINDING: ${{ needs.trust-gate.outputs.authorization }}
+      INFRA_ARTIFACT_ID: ${{ needs.plans-preview.outputs.artifact_id }}
+      INFRA_PLAN_SHA256: ${{ needs.plans-preview.outputs.plan_sha256 }}
+      INFRA_REVIEW_SHA256: ${{ needs.plans-preview.outputs.review_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: _consumer
+          persist-credentials: false
+          fetch-depth: 0
+      - id: github-provider
+        uses: $/jobs/github-provider
+        with:
+          access: read
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+      - id: gate
+        uses: $/jobs/review-gate
+        with:
+          phase: effects
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
+          INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
+  apply:
+    needs: [trust-gate, plans-preview, scope-gate]
+    if: github.event_name != 'pull_request' && needs.trust-gate.outputs.decision == 'approve' && needs.scope-gate.outputs.decision == 'approve'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 45
+    environment: machines-executor
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    outputs:
+      outputs: ${{ steps.apply.outputs.outputs }}
+      state-commit: ${{ steps.apply.outputs.state-commit }}
+      state-blob: ${{ steps.apply.outputs.state-blob }}
+      failure-detail: ${{ steps.apply.outputs.failure-detail }}
+      failure: >-
+        ${{ steps.apply.outputs.failure
+            || (steps.checkout.outcome == 'failure' && '{"stage":"checkout"}')
+            || (steps.github-provider.outcome == 'failure' && '{"stage":"github_app"}')
+            || '' }}
+    env:
+      INFRA_PROJECT_AGE_RECIPIENT: ${{ inputs.project-age-recipient }}
+      INFRA_CONFIG_COMMIT: ${{ needs.trust-gate.outputs.config_commit }}
+      INFRA_AUTHORIZATION_BINDING: ${{ needs.trust-gate.outputs.authorization }}
+      INFRA_SOURCE_BINDING: ${{ needs.trust-gate.outputs.binding }}
+      # Apply runs only the saved plan whose digest and source the scope gate approved.
+      INFRA_PLAN_SHA256: ${{ needs.scope-gate.outputs.plan_sha256 }}
+      INFRA_REVIEWED_SOURCE_SHA: ${{ needs.scope-gate.outputs.source_sha }}
+      INFRA_PLAN_ARTIFACT_ID: ${{ needs.plans-preview.outputs.plan_artifact_id }}
+      INFRA_REVIEW_ARTIFACT_ID: ${{ needs.plans-preview.outputs.artifact_id }}
+      INFRA_REVIEW_SHA256: ${{ needs.plans-preview.outputs.review_sha256 }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: _consumer
+          persist-credentials: false
+      - id: github-provider
+        uses: $/jobs/github-provider
+        with:
+          access: write
+          allow-provider: 'true'
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+      - id: apply
+        uses: $/jobs/apply
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
+          INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
+          INFRA_PROJECT_INPUTS: ${{ secrets.project-inputs }}
+  report:
+    needs: [trust-gate, plans-preview, scope-gate, apply]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: $/jobs/report
+        env:
+          INFRA_STAGES: ${{ toJSON(needs) }}
+  failure-diagnostics:
+    needs: [trust-gate, plans-preview, scope-gate, apply, report]
+    if: always() && contains(needs.*.result, 'failure')
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - id: github-provider
+        uses: $/jobs/github-provider
+        continue-on-error: true
+        with:
+          access: read
+        env:
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+      - uses: $/jobs/failure-diagnostics
+        continue-on-error: true
+        env:
+          GH_TOKEN: ''
+          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
+          INFRA_TRUST_RESULT: ${{ needs.trust-gate.result }}
+          INFRA_PREVIEW_RESULT: ${{ needs.plans-preview.result }}
+          INFRA_SCOPE_RESULT: ${{ needs.scope-gate.result }}
+          INFRA_APPLY_RESULT: ${{ needs.apply.result }}
+          INFRA_REPORT_RESULT: ${{ needs.report.result }}
+          INFRA_PREVIEW_FAILURE: ${{ needs.plans-preview.outputs.failure }}
+          INFRA_APPLY_FAILURE: ${{ needs.apply.outputs.failure }}
+          INFRA_PREVIEW_FAILURE_DETAIL: ${{ needs.plans-preview.outputs.failure-detail }}
+          INFRA_APPLY_FAILURE_DETAIL: ${{ needs.apply.outputs.failure-detail }}

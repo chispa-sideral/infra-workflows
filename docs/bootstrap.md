@@ -1,0 +1,146 @@
+# Operator setup
+
+Each tenant (organization or trust domain) owns one private state repository,
+its GitHub Apps, and its optional custom runners. One organization may host
+multiple independent state repositories (for example, company and personal
+trust domains) by giving each consumer group its own `INFRA_BOOTSTRAP` secret
+and `state-repository`.
+
+## 1. Create the state repository
+
+Create a private GitHub repository (for example, `OWNER/infra-state`) with two
+branches:
+
+- `main`: holds tenant configuration under `config/` and `.sops.yaml`.
+  Protect `main` with a repository ruleset allowing only administrators to
+  push, with **no bypass** for the state-writer GitHub App.
+- `state` (orphan branch): holds encrypted consumer state files under `state/`.
+  Allow fast-forward pushes from the state-writer App; block force-pushes and
+  branch deletion.
+
+Initialize the orphan `state` branch:
+
+```sh
+git checkout --orphan state
+git rm -rf .
+git commit --allow-empty -m "Initialize state branch"
+git push -u origin state
+```
+
+## 2. Create GitHub Apps and bootstrap secret
+
+1. **State App** (required): register a private GitHub App owned by the tenant
+   with `Contents: Read & Write`, installed **only** on `OWNER/infra-state`.
+   Store its Client ID and private key in `INFRA_BOOTSTRAP` below.
+2. **State-reader App** (recommended for consumer `read-state` jobs): register
+   a private GitHub App with `Contents: Read` only, installed **only** on
+   `OWNER/infra-state`. Store its Client ID in `INFRA_STATE_READER_CLIENT_ID`
+   (variable) and private key in `INFRA_STATE_READER_PRIVATE_KEY` (secret),
+   scoped to enrolled consumer repositories.
+3. **State age identity**: generate an age keypair for this state repository:
+   ```sh
+   age-keygen -o state.agekey
+   age-keygen -y state.agekey
+   ```
+   Infra-workflows derives both `state_age_recipient` and the saved-plan master
+   key from `state_age_key` at runtime.
+4. **Bootstrap secret**: store `INFRA_BOOTSTRAP` as an organization secret
+   scoped to enrolled consumer repositories (or per-repository secret):
+   ```json
+   {
+     "state_repository": "OWNER/infra-state",
+     "state_age_key": "AGE-SECRET-KEY-1...",
+     "app_id": "Iv23li...",
+     "app_private_key": "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
+   }
+   ```
+   Every consumer repository that receives `INFRA_BOOTSTRAP` shares this state
+   repository's trust domain; create a separate state repository and
+   `INFRA_BOOTSTRAP` secret for any separate trust domain.
+
+## 3. Populate `config/` on `main`
+
+Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
+(and optional off-host `recovery_recipient` so operators can edit files with
+`sops`):
+
+| File | Required | Purpose |
+| --- | --- | --- |
+| `config/allowed_signers` | Yes | Plain SSH public keys limited to `namespaces="infra-workflows-scope"`. |
+| `config/settings.json` | No | Plain JSON: optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "github-models" \| "codex", "model": "..."}`). |
+| `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
+| `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
+| `config/reviewer.sops.json` | For `claude` / `codex` | SOPS-encrypted JSON holding `claude_oauth_token` (or `anthropic_api_key`) for `claude`, or `openai_api_key` for `codex`. Not needed for `github-models`. |
+| `config/github-provider.sops.json` | For `integrations/github` | SOPS-encrypted JSON `{"client_id": "...", "private_key": "..."}` for a separate GitHub App granted `Secrets`, `Environments`, and `Administration` read/write on consumer repos. Never falls back to the bootstrap App. |
+| `config/sentry.sops.json` | No | SOPS-encrypted JSON `{"dsn": "https://..."}` for optional failure diagnostics. |
+
+## 4. Provider logins and OIDC
+
+Each phase file (`config/providers-preview.sops.json` and
+`config/providers-apply.sops.json`) maps lowercase `namespace/name` provider
+addresses from the OpenTofu lockfile to either `env` or `oidc` variables:
+
+```json
+{
+  "example/dns": {
+    "env": {"DNS_API_TOKEN": "<token>"}
+  },
+  "example/service": {
+    "oidc": {
+      "SERVICE_CLIENT_ID": "example-client-id",
+      "SERVICE_AUDIENCE": "example-audience"
+    }
+  }
+}
+```
+
+Keep `integrations/github` out of these files (`shared/providers.py` rejects it
+there; configure `config/github-provider.sops.json` instead).
+
+### Cloud OIDC trust policies across major upgrades
+
+Always bind cloud OIDC trust policies to **both** the tenant's caller identity
+(`sub` / `repository_owner_id` + environment `machines-planner` or
+`machines-executor`) **and** `job_workflow_ref`. Never trust `job_workflow_ref`
+alone on a public reusable workflow.
+
+- **Wildcard-capable clouds (AWS IAM, GCP WIF, Tailscale WIF):** match
+  `job_workflow_ref` against
+  `chispa-sideral/infra-workflows/.github/workflows/infra.yml@refs/tags/v*`
+  (with `refs/tags/v*` protected by a tag ruleset). Consumers can upgrade
+  `@v1` -> `@v2` without editing cloud OIDC policies.
+- **Exact-match systems (standard Azure Entra FIC, GitHub Runner Group
+  `selected_workflows`):** bind to `@refs/tags/stable` and have consumers call
+  `chispa-sideral/infra-workflows/.github/workflows/infra.yml@stable` so major
+  promotions do not require updating every federation rule.
+
+## 5. Optional custom runners
+
+By default `infra.yml` runs on GitHub-hosted `ubuntu-24.04`. When a tenant
+needs fixed egress IPs (for example, IP-allowlisted Cloudflare API tokens) or
+private network connectivity, provision stateless Linux x64 self-hosted runners
+and pass `runs-on` from the consumer workflow:
+
+```yaml
+with:
+  runs-on: '{"group":"infra-workflows-machines","labels":["infra-workflows-machines"]}'
+```
+
+No host credential mount is required. Note that GitHub Actions restricts
+organization self-hosted runner groups to reusable workflows owned by the same
+organization.
+
+## 6. Reviewer adapters
+
+Configure `reviewer` in `config/settings.json`:
+
+- `claude` (default): uses `anthropics/claude-code-action/base-action` with
+  `claude_oauth_token` or `anthropic_api_key` in `config/reviewer.sops.json`.
+- `github-models`: calls `https://models.github.ai/inference/chat/completions`
+  with `GITHUB_TOKEN` (`models: read`, zero secrets in `config/`). Default
+  model: `openai/gpt-4.1`. Note that GitHub Models' free tier caps input at
+  8,000 tokens; real OpenTofu roots typically require paid GitHub Models org
+  billing (128K+ context).
+- `codex`: uses `openai/codex-action@v1` in `read-only` sandbox and
+  `safety-strategy: read-only` (preserving reused custom runners) with
+  `openai_api_key` in `config/reviewer.sops.json`.

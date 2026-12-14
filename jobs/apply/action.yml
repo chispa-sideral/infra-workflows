@@ -1,0 +1,62 @@
+name: apply
+description: Native apply of the approved, natively encrypted saved plan
+outputs:
+  failure-detail:
+    description: Failure detail with known secret values removed
+    value: ${{ steps.operation.outputs.failure-detail }}
+  failure:
+    description: Sanitized failure metadata for the terminal diagnostics job
+    value: >-
+      ${{ steps.operation.outputs.failure
+          || ((steps.uv.outcome == 'failure' || steps.tofu.outcome == 'failure') && '{"stage":"setup"}')
+          || (steps.plan.outcome == 'failure' && '{"stage":"artifact_download"}')
+          || ((steps.receipt.outcome == 'failure' || steps.recovery.outcome == 'failure') && '{"stage":"artifact_upload"}')
+          || '' }}
+  outputs:
+    description: Public infrastructure outputs
+    value: ${{ steps.operation.outputs.outputs }}
+  state-commit:
+    value: ${{ steps.operation.outputs.state-commit }}
+  state-blob:
+    value: ${{ steps.operation.outputs.state-blob }}
+runs:
+  using: composite
+  steps:
+    - id: uv
+      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        python-version: '3.12'
+        enable-cache: false
+    - id: tofu
+      uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+      with:
+        tofu_version: 1.12.3
+        tofu_wrapper: false
+    # The saved plan and its redacted review from this run's preview, by exact artifact ID.
+    - id: plan
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ env.INFRA_PLAN_ARTIFACT_ID }},${{ env.INFRA_REVIEW_ARTIFACT_ID }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/infra-plan-${{ github.run_id }}-${{ github.run_attempt }}
+    - id: operation
+      shell: bash
+      env:
+        INFRA_PLAN_DIRECTORY: ${{ steps.plan.outputs.download-path }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/apply.py"
+    - id: receipt
+      if: always() && steps.operation.outputs.area != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: infra-apply-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.operation.outputs.area }}/apply-receipt.json
+        if-no-files-found: warn
+        retention-days: 14
+    - id: recovery
+      if: failure() && steps.operation.outputs.area != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: infra-state-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.operation.outputs.area }}/recovery.sops.json
+        if-no-files-found: ignore
+        retention-days: 14

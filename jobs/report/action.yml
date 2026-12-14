@@ -1,0 +1,31 @@
+name: Report infrastructure result
+description: Update the PR comment and Actions summary without cloud or model credentials
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        python-version: '3.12'
+        enable-cache: false
+    # Each pattern names one artifact of this run attempt; an absent artifact downloads nothing.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: infra-source-decision-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/infra-records/source-decision
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: infra-review-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/infra-records/review
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: infra-effects-decision-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/infra-records/effects-decision
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: infra-apply-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/infra-records/apply-receipt
+    - shell: bash
+      env:
+        INFRA_RECORDS: ${{ runner.temp }}/infra-records
+      run: |
+        PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/report.py"

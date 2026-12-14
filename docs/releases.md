@@ -1,0 +1,47 @@
+# Releases and migration
+
+## Versioning and tags
+
+Releases are tagged with semantic versions (`v1.0.0`, `v1.1.0`, ...) plus two
+moving channel tags maintained by project maintainers under tag rulesets:
+
+- `@v1`: fast-forwarded on non-breaking `v1.x.y` releases. Recommended for most
+  consumers; pair with cloud OIDC policies matching `@refs/tags/v*`.
+- `@stable`: promoted deliberately by maintainers across major versions. Use
+  with exact-match OIDC policies or runner-group `selected_workflows` rules
+  that cannot match tag wildcards.
+
+Consumers do not need commit-SHA pins; `run_identity` validates the resolved
+40-character `job.workflow_sha` across every stage of a run automatically.
+
+## v1.0.0 breaking changes (migrating from pre-v1)
+
+`v1.0.0` turns `infra-workflows` into a tenant-neutral, releasable product:
+
+1. **Workflow renamed and consolidated:**
+   - Replace `.../common-machines.yml@main` with
+     `chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1` (or
+     `@stable`). `common-review.yml` has been inlined and removed.
+   - Remove the retired `toolset: tofu` input from calling workflows.
+   - Add `models: read` to the calling `infra` job's `permissions:`.
+   - Pass `secrets.bootstrap: ${{ secrets.INFRA_BOOTSTRAP }}`.
+   - Pass `runs-on` only if you require a custom runner pool (defaults to
+     `'["ubuntu-24.04"]'`).
+2. **State repository separated from code:**
+   - **Preserve existing state first:** push your existing `state` branch into
+     `<state-repo>` (`git push <state-repo> refs/heads/state:refs/heads/state`)
+     rather than creating an empty `state` branch, and verify each consumer's
+     state blob decrypts via `read-state` before enabling `infra.yml`.
+     An empty `state` branch would make preview treat existing resources as new.
+   - Pass `state-repository: OWNER/infra-state` to `read-state@v1` when not
+     using the default `<owner>/infra-state`.
+   - Move `signers/*.allowed_signers`, optional `recovery_recipient`, and
+     SOPS-encrypted provider/reviewer/Sentry/GitHub-provider config into
+     `<state-repo>` protected `main` under `config/`.
+   - Remove host-mounted `/run/infra-workflows` files; provision the single
+     `INFRA_BOOTSTRAP` secret instead.
+3. **Existing signed scopes and encrypted state:**
+   - Existing `infra/scope.md` + `infra/scope.md.sig` files and existing
+     `state/*.enc.tfstate` blobs remain compatible without re-signing or
+     migrating state, provided the same signing keys and age keys are placed in
+     `<state-repo>` `config/allowed_signers` and `INFRA_BOOTSTRAP`.

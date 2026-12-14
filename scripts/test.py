@@ -1,0 +1,26 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["PyYAML==6.0.3", "python-hcl2==8.1.4", "simplejson==3.20.2", "sentry-sdk==3.0.0", "cryptography==46.0.5"]
+# ///
+"""Run behavioral checks from their owning directories."""
+
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    directories = sorted({p.parent for base in ['jobs', 'shared', 'scripts']
+                          for p in (ROOT / base).rglob('test_*.py')})
+    sys.path[:0] = [str(ROOT), *map(str, directories)]
+    suite = unittest.TestSuite()
+    for directory in directories:
+        suite.addTests(unittest.TestLoader().discover(str(directory)))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1,0 +1,143 @@
+"""Evaluate the actual workflow's gate predicates against refusal combinations.
+
+This covers the workflow contract locally; hosted example refusals separately
+establish GitHub's actual scheduling and credential boundaries.
+"""
+
+import copy
+from pathlib import Path
+import re
+import unittest
+
+import yaml
+
+from shared.contracts import UniqueLoader
+
+
+class SchedulingTests(unittest.TestCase):
+    def test_one_root_per_repository_no_toolset_and_no_environment_input(self):
+        root = Path(__file__).resolve().parents[3]
+        workflow = yaml.load((root / ".github/workflows/infra.yml").read_text(), Loader=UniqueLoader)
+        self.assertFalse((root / ".github/workflows/common-review.yml").exists())
+        self.assertEqual(set(workflow["on"]["workflow_call"]["inputs"]),
+                         {"paths", "state-commit", "project-age-recipient", "runs-on"})
+        self.assertEqual(workflow["on"]["workflow_call"]["inputs"]["runs-on"]["default"], '["ubuntu-24.04"]')
+        self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), {"bootstrap", "project-inputs"})
+        self.assertNotIn("INFRA_ENVIRONMENT", workflow["env"])
+        self.assertNotIn("INFRA_TOOLSET", workflow["env"])
+        # Pull requests and the admitted branch queue apart; neither cancels the other.
+        self.assertEqual(workflow["concurrency"], {
+            "group": "infra-${{ github.repository_id }}-${{ github.event_name == 'pull_request'"
+                     " && 'preview' || 'main' }}", "cancel-in-progress": False, "queue": "max"})
+
+    def setUp(self):
+        path = Path(__file__).resolve().parents[3] / ".github/workflows/infra.yml"
+        self.jobs = yaml.load(path.read_text(), Loader=UniqueLoader)["jobs"]
+        self.needs = {"trust-gate": {"result": "success", "outputs": {"decision": "approve"}},
+                      "plans-preview": {"result": "success", "outputs": {"artifact_id": "123"}},
+                      "scope-gate": {"result": "success", "outputs": {"decision": "approve"}}}
+
+    def scheduled(self, name, needs, event="push"):
+        job = self.jobs[name]
+        dependencies = job["needs"]
+        if isinstance(dependencies, str):
+            dependencies = [dependencies]
+        if any(needs[stage]["result"] != "success" for stage in dependencies):
+            return False  # Job conditions have an implicit success() guard.
+        def value(match):
+            stage, output, field = match.groups()
+            context = needs[stage]["outputs"] if output else needs[stage]
+            return repr(context.get(field, ""))
+        expression = re.sub(r"needs\.([a-z-]+)\.(outputs\.)?([a-z_]+)", value, job["if"])
+        expression = expression.replace("github.event_name", repr(event)).replace("&&", " and ").replace("||", " or ")
+        return bool(eval(expression, {"__builtins__": {}}, {}))
+
+    def test_source_refusal_never_schedules_preview(self):
+        self.assertTrue(self.scheduled("plans-preview", self.needs))
+        for decision in ["reject", "escalate", "", "APPROVE"]:
+            changed = copy.deepcopy(self.needs)
+            changed["trust-gate"]["outputs"] = {"decision": decision}
+            with self.subTest(decision=decision):
+                self.assertFalse(self.scheduled("plans-preview", changed))
+
+    def test_maintained_jobs_use_configurable_runner_bounded_time_and_provenance(self):
+        root = Path(__file__).resolve().parents[3]
+        expected_runs_on = "${{ fromJSON(inputs.runs-on) }}"
+        for job, minutes in [("trust-gate", 20), ("plans-preview", 30), ("scope-gate", 20), ("apply", 45)]:
+            self.assertEqual(self.jobs[job]["runs-on"], expected_runs_on)
+            self.assertEqual(self.jobs[job]["timeout-minutes"], minutes)
+        for job, phase in [("plans-preview", "planner"), ("apply", "executor")]:
+            self.assertEqual(self.jobs[job]["environment"], "machines-" + phase)
+        for gate in ("trust-gate", "scope-gate"):
+            self.assertEqual(self.jobs[gate]["permissions"]["models"], "read")
+            step = next(s for s in self.jobs[gate]["steps"] if s.get("id") == "gate")
+            self.assertEqual(step["env"]["INFRA_WORKFLOW_REF"], "${{ job.workflow_ref }}")
+            self.assertEqual(step["env"]["INFRA_IMPLEMENTATION_SHA"], "${{ job.workflow_sha }}")
+        for job, step_id, access in [("plans-preview", "preview", "read"), ("apply", "apply", "write")]:
+            login = next(s for s in self.jobs[job]["steps"] if s.get("id") == "github-provider")
+            self.assertEqual(login["with"]["access"], access)
+            self.assertEqual(login["with"]["allow-provider"], "true")
+            op = next(s for s in self.jobs[job]["steps"] if s.get("id") == step_id)
+            self.assertEqual(op["env"]["INFRA_WORKFLOW_REF"], "${{ job.workflow_ref }}")
+            self.assertEqual(op["env"]["INFRA_IMPLEMENTATION_SHA"], "${{ job.workflow_sha }}")
+            self.assertEqual(self.jobs[job]["env"]["INFRA_CONFIG_COMMIT"], "${{ needs.trust-gate.outputs.config_commit }}")
+        app = yaml.load((root / "jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader)
+        state_login = next(step for step in app["runs"]["steps"] if step.get("id") == "state")
+        self.assertEqual(state_login["with"]["repositories"], "${{ steps.app.outputs.repo }}")
+        self.assertEqual(state_login["with"]["permission-contents"], "${{ inputs.access }}")
+        self.assertNotIn("issue", self.jobs)
+        # Report holds no custody and stays on a hosted runner.
+        self.assertEqual(self.jobs["report"]["runs-on"], "ubuntu-24.04")
+
+    def test_consumer_state_login_requests_contents_read_on_configured_state_repository(self):
+        root = Path(__file__).resolve().parents[3]
+        action = yaml.load((root / ".github/actions/read-state/action.yml").read_text(), Loader=UniqueLoader)
+        steps = {step.get("id"): step for step in action["runs"]["steps"]}
+        self.assertEqual(steps["login"]["with"], {
+            "client-id": "${{ inputs.app-client-id }}",
+            "private-key": "${{ inputs.app-private-key }}",
+            "owner": "${{ steps.target.outputs.owner }}",
+            "repositories": "${{ steps.target.outputs.repo }}",
+            "permission-contents": "read",
+        })
+        self.assertEqual(steps["state"]["env"]["INFRA_STATE_REPOSITORY"], "${{ steps.target.outputs.repository }}")
+        self.assertEqual(steps["state"]["env"]["INFRA_STATE_READ_TOKEN"], "${{ steps.login.outputs.token }}")
+
+    def test_failure_diagnostics_observe_all_job_results_with_read_only_permissions(self):
+        job = self.jobs["failure-diagnostics"]
+        self.assertEqual(set(job["needs"]), self.jobs.keys() - {"failure-diagnostics"})
+        self.assertEqual(job["if"], "always() && contains(needs.*.result, 'failure')")
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertEqual(job["runs-on"], self.jobs["plans-preview"]["runs-on"])
+        login, step = job["steps"]
+        self.assertEqual(login["uses"], "$/jobs/github-provider")
+        self.assertEqual(login["with"]["access"], "read")
+        self.assertEqual(step["uses"], "$/jobs/failure-diagnostics")
+        self.assertTrue(step["continue-on-error"])
+        self.assertEqual(set(step["env"]), {"GH_TOKEN", "INFRA_BOOTSTRAP", "INFRA_STATE_TOKEN",
+                                            "INFRA_TRUST_RESULT", "INFRA_PREVIEW_RESULT",
+                                            "INFRA_SCOPE_RESULT", "INFRA_APPLY_RESULT", "INFRA_REPORT_RESULT",
+                                            "INFRA_PREVIEW_FAILURE", "INFRA_APPLY_FAILURE",
+                                            "INFRA_PREVIEW_FAILURE_DETAIL", "INFRA_APPLY_FAILURE_DETAIL"})
+        self.assertEqual(step["env"]["GH_TOKEN"], "")
+
+    def test_failed_stage_cannot_reuse_outputs_to_schedule_dependents(self):
+        for name in ["plans-preview", "scope-gate", "apply"]:
+            dependencies = self.jobs[name]["needs"]
+            for stage in [dependencies] if isinstance(dependencies, str) else dependencies:
+                for result in ["failure", "cancelled", "skipped"]:
+                    changed = copy.deepcopy(self.needs)
+                    changed[stage]["result"] = result
+                    with self.subTest(job=name, stage=stage, result=result):
+                        self.assertFalse(self.scheduled(name, changed))
+
+    def test_effect_refusal_missing_preview_or_pr_cannot_schedule_apply(self):
+        self.assertTrue(self.scheduled("apply", self.needs))
+        self.assertFalse(self.scheduled("apply", self.needs, "pull_request"))
+        for decision in ["reject", "escalate", "", "APPROVE"]:
+            changed = copy.deepcopy(self.needs)
+            changed["scope-gate"]["outputs"]["decision"] = decision
+            self.assertFalse(self.scheduled("apply", changed))
+        changed = copy.deepcopy(self.needs)
+        changed["plans-preview"]["outputs"] = {}
+        self.assertFalse(self.scheduled("scope-gate", changed))
