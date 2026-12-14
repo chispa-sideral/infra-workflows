@@ -67,7 +67,7 @@ Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
 | File | Required | Purpose |
 | --- | --- | --- |
 | `config/allowed_signers` | Yes | Plain SSH public keys limited to `namespaces="infra-workflows-scope"`. |
-| `config/settings.json` | No | Plain JSON: optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "github-models" \| "codex", "model": "..."}`). |
+| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "github-models" \| "codex", "model": "..."}`). |
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
 | `config/reviewer.sops.json` | For `claude` / `codex` | SOPS-encrypted JSON holding `claude_oauth_token` (or `anthropic_api_key`) for `claude`, or `openai_api_key` for `codex`. Not needed for `github-models`. |
@@ -96,6 +96,35 @@ addresses from the OpenTofu lockfile to either `env` or `oidc` variables:
 
 Keep `integrations/github` out of these files (`shared/providers.py` rejects it
 there). Ordinary consumers use `config/github-provider.sops.json`.
+
+### Tailscale connectivity
+
+Create a Tailscale federated identity for the GitHub Actions issuer
+(`https://token.actions.githubusercontent.com`). Grant writable `auth_keys`
+scope for the CI tags. Bind the identity to the tenant caller (repository,
+owner ID and the planner/executor environment subjects) and to the protected
+`job_workflow_ref` described below. Tailnet policy controls which private
+services and exit nodes those tags can reach.
+
+Add the public client ID and authorized tags to `config/settings.json` on
+the state repository's protected `main`.
+
+```json
+{
+  "tailscale": {
+    "oauth_client_id": "example-client-id",
+    "tags": ["tag:ci"],
+    "exit_node": "egress.example.ts.net"
+  }
+}
+```
+
+The optional `audience` defaults to Tailscale's generated
+`api.tailscale.com/<oauth_client_id>`. Set it explicitly for a custom audience.
+Preview and apply each join as an ephemeral node using GitHub OIDC. No static
+Tailscale secret is needed. To use fixed egress, configure `exit_node` with
+the approved exit node's Tailscale IP or hostname and pass
+`tailscale-exit-node: true` to `infra.yml`.
 
 ### Cloud OIDC trust policies across major upgrades
 

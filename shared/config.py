@@ -1,6 +1,7 @@
 """Tenant configuration loaded from `<state-repo>` protected `main` branch under `config/`."""
 
 from dataclasses import dataclass
+import ipaddress
 import json
 import re
 
@@ -12,8 +13,59 @@ from .signed_scope import parse_signers
 DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
 REVIEWER_ADAPTERS = {"claude", "github-models", "codex"}
 DEFAULT_GITHUB_MODELS_MODEL = "openai/gpt-4.1"
-SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer"}
+SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
+
+
+@dataclass(frozen=True)
+class TailscaleConfig:
+    oauth_client_id: str
+    tags: tuple[str, ...]
+    audience: str
+    exit_node: str | None
+
+
+def valid_exit_node(value):
+    if not isinstance(value, str) or "%" in value:
+        return False
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        hostname = value.removesuffix(".")
+        return (
+            0 < len(hostname) <= 253
+            and not re.fullmatch(r"[0-9.]+", hostname)
+            and all(
+                re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label) for label in hostname.split(".")
+            )
+        )
+    return address in ipaddress.ip_network("100.64.0.0/10") or address in ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
+def parse_tailscale(data):
+    require(
+        isinstance(data, dict) and set(data) <= {"oauth_client_id", "tags", "audience", "exit_node"},
+        "invalid tailscale fields in config/settings.json",
+    )
+    client_id = data.get("oauth_client_id")
+    require(
+        isinstance(client_id, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", client_id),
+        "invalid tailscale.oauth_client_id",
+    )
+    tags = data.get("tags")
+    require(
+        isinstance(tags, list)
+        and tags
+        and all(isinstance(tag, str) and re.fullmatch(r"tag:[a-zA-Z][a-zA-Z0-9-]*", tag) for tag in tags),
+        "invalid tailscale.tags",
+    )
+    audience = data.get("audience", f"api.tailscale.com/{client_id}")
+    require(
+        isinstance(audience, str) and audience and audience.isprintable() and not re.search(r"\s", audience),
+        "invalid tailscale.audience",
+    )
+    require("exit_node" not in data or valid_exit_node(data["exit_node"]), "invalid tailscale.exit_node")
+    return TailscaleConfig(client_id, tuple(tags), audience, data.get("exit_node"))
 
 
 @dataclass(frozen=True)
@@ -26,6 +78,7 @@ class TenantConfig:
     reviewer_adapter: str
     reviewer_model: str
     files: dict[str, bytes]
+    tailscale: TailscaleConfig | None = None
 
     def decrypt_json(self, filename, executable, state_age_key):
         raw = self.files.get(filename)
@@ -46,7 +99,7 @@ class TenantConfig:
 
 def parse_settings(raw):
     if raw is None:
-        return DEFAULT_WORKFLOW_REPOSITORY, None, "claude", ""
+        return DEFAULT_WORKFLOW_REPOSITORY, None, "claude", "", None
     try:
         data = json.loads(raw)
     except ValueError:
@@ -76,7 +129,8 @@ def parse_settings(raw):
     )
     if adapter == "github-models" and not model:
         model = DEFAULT_GITHUB_MODELS_MODEL
-    return workflow_repository, recovery_recipient, adapter, model
+    tailscale = parse_tailscale(data["tailscale"]) if "tailscale" in data else None
+    return workflow_repository, recovery_recipient, adapter, model, tailscale
 
 
 def load_config(store, commit=""):
@@ -84,7 +138,7 @@ def load_config(store, commit=""):
     selected_commit, files = store.read_config(commit)
     require("allowed_signers" in files, "config/allowed_signers missing in state repository")
     allowed_signers = parse_signers(files["allowed_signers"])
-    workflow_repository, recovery_recipient, adapter, model = parse_settings(files.get("settings.json"))
+    workflow_repository, recovery_recipient, adapter, model, tailscale = parse_settings(files.get("settings.json"))
     return TenantConfig(
         state_repository=store.state_repository,
         config_commit=selected_commit,
@@ -94,4 +148,5 @@ def load_config(store, commit=""):
         reviewer_adapter=adapter,
         reviewer_model=model,
         files=files,
+        tailscale=tailscale,
     )

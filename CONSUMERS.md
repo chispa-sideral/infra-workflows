@@ -186,6 +186,8 @@ Notes on the example:
 
 - `state-repository` in `read-state` defaults to `${{ github.repository_owner }}/infra-state`; set it explicitly whenever an organization holds multiple state repositories (for example, company vs. personal).
 - `read-state` needs a Linux x64 runner. Its `path` output exists only in the job that ran it; its `commit` and `blob` outputs can cross jobs.
+- When the tenant sets `tailscale` in the state repository’s `config/settings.json`, preview and apply join its tailnet as ephemeral nodes. Grant `id-token: write` on the calling job. The tenant binds GitHub OIDC to the caller identity and `job_workflow_ref`, with no static Tailscale secrets.
+- Set `with.tailscale-exit-node: true` to require the tenant’s configured exit node for both jobs. The default is `false`. See [Tailscale connectivity](docs/bootstrap.md#tailscale-connectivity).
 - `runs-on` defaults to `["ubuntu-24.04"]`. Pass a JSON runner label array or `{group, labels}` object when a tenant uses custom self-hosted runners.
 - `INFRA_PROJECT_INPUTS` is optional and only for project-exclusive secret input variables. Omit `secrets.project-inputs` when the root needs none; see [OpenTofu execution](docs/adapters.md).
 - Pin consumer workflows to the major tag `@v1` (or `@stable` if you want zero-touch major promotions).
