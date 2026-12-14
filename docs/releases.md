@@ -14,6 +14,17 @@ moving channel tags maintained by project maintainers under tag rulesets:
 Consumers do not need commit-SHA pins; `run_identity` validates the resolved
 40-character `job.workflow_sha` across every stage of a run automatically.
 
+## v1.1 releases
+
+- **`v1.1.1`**: removed the retired `github-models` reviewer adapter and the
+  `models: read` permission requirement. Tenants use `claude` (default) or
+  `codex` with `config/reviewer.sops.json`.
+- **`v1.1.0`**: added self-managed `infra/` support for tenant state
+  repositories (optional `project-age-recipient`, skipped consumer-shared
+  `github-provider`, and native `import {}` adoption) and optional Tailscale
+  OIDC connectivity with `tailscale-exit-node` routing for `plans-preview` and
+  `apply`.
+
 ## v1.0.0 breaking changes (migrating from pre-v1)
 
 `v1.0.0` turns `infra-workflows` into a tenant-neutral, releasable product:

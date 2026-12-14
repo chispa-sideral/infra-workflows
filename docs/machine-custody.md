@@ -15,7 +15,7 @@ are derived from `state_age_key` in memory.
 
 Non-secret policy (`config/allowed_signers`, `config/settings.json`) and
 SOPS-encrypted control-plane secrets (`providers-preview.sops.json`,
-`providers-apply.sops.json`, optional `reviewer.sops.json`, optional
+`providers-apply.sops.json`, `reviewer.sops.json`, optional
 `github-provider.sops.json`, optional `sentry.sops.json`) live on the protected
 `main` branch of `<state-repo>`. `trust-gate` pins the `main` commit SHA and
 binds `state_repository`, `config_commit`, and `workflow_repository` into the
