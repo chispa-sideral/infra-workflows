@@ -92,7 +92,7 @@ uses the project's identity to decrypt it in the project's own jobs.
 
 This example workflow reads state, decides whether `infra/` changed, calls
 `infra.yml@v1` (or `@stable`) when it did, and then runs the project's release.
-Grant `id-token: write` and `models: read` on the calling `infra` job (GitHub
+Grant `id-token: write` on the calling `infra` job (GitHub
 validates permissions at startup and cannot elevate them inside a reusable
 workflow).
 
@@ -142,7 +142,6 @@ jobs:
       actions: read
       pull-requests: write
       id-token: write
-      models: read
     uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1
     with:
       state-commit: ${{ needs.prepare.outputs.state_commit }}

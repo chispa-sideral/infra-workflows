@@ -42,13 +42,8 @@ def main():
             and error["kind"] == "syntax-check"
             and error["message"].startswith('unexpected key "queue" for "concurrency" section')
         )
-        models_perm = (
-            line == "models: read"
-            and error["kind"] == "syntax-check"
-            and 'unknown permission scope "models"' in error["message"]
-        )
         runs_on_json = line == "runs-on: ${{ fromJSON(inputs.runs-on) }}" and error["kind"] == "expression"
-        if self_reference or workflow_context or concurrency_queue or models_perm or runs_on_json:
+        if self_reference or workflow_context or concurrency_queue or runs_on_json:
             recognized += 1
         else:
             remaining.append(error)

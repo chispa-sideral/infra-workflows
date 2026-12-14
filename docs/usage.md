@@ -66,7 +66,7 @@ reviews the redacted plan, including imports, moves, replacements, drift and
 output changes, against the scope prose. Either gate can approve, reject or
 escalate; only two approvals lead to apply.
 
-The reviewer adapter (`claude`, `github-models`, or `codex`) and optional model
+The reviewer adapter (`claude` or `codex`) and optional model
 are configured in `<state-repo>` `config/settings.json`, not in consumer
 workflow inputs.
 

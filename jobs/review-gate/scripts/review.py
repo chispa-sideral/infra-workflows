@@ -7,11 +7,10 @@
 import sys
 
 from shared.job import guarded
-from shared.reviewer import decide, prepare_review, run_github_models
+from shared.reviewer import decide, prepare_review
 
 MODES = {
     "prepare": prepare_review,
-    "github-models": run_github_models,
     "decide": decide,
 }
 
@@ -19,5 +18,5 @@ MODES = {
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) == 2 else ""
     if mode not in MODES:
-        raise SystemExit("expected one argument: prepare, github-models, or decide")
+        raise SystemExit("expected one argument: prepare or decide")
     guarded(MODES[mode])

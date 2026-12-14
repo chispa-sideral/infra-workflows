@@ -33,7 +33,7 @@ class ProtocolTests(unittest.TestCase):
             safety_assessment="Safe to process with credentials",
             reasons=["Pinned dependencies; no credential exfiltration"],
         )
-        for adapter in ("claude", "github-models", "codex"):
+        for adapter in ("claude", "codex"):
             self.assertEqual(
                 adapter_result(adapter, "success", json.dumps(decision), review),
                 decision | {"binding": review["binding"]},

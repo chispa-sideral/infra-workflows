@@ -1,19 +1,15 @@
-"""Review packet custody and all three reviewer adapters (claude, github-models, codex)."""
+"""Review packet custody and both reviewer adapters (claude, codex)."""
 
-from email.message import Message
-from io import BytesIO
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-import urllib.error
 
 from shared import reviewer
-from shared.config import TenantConfig
+from shared.config import TenantConfig, parse_settings
 from shared.contracts import Rejected, encoded, sha256
-from shared.github import HTTPFailure
 from shared.review import packet
 from shared.runtime import Bootstrap
 
@@ -47,20 +43,6 @@ def make_config(adapter, model="", files=None):
         reviewer_model=model,
         files=files or {},
     )
-
-
-class FakeResponse:
-    def __init__(self, payload):
-        self.stream = BytesIO(payload)
-
-    def read(self, n=-1):
-        return self.stream.read(n)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
 
 
 class ReviewerCustodyTests(unittest.TestCase):
@@ -106,63 +88,11 @@ class ReviewerCustodyTests(unittest.TestCase):
             output.assert_any_call("model", "gpt-5.4")
             output.assert_any_call("openai_api_key", "sk-codex-secret")
 
-    def test_github_models_adapter_sends_prompt_and_packet_and_fails_closed(self):
-        decision = dict(decision="approve", safety_assessment="Safe", reasons=["Reviewed source"])
-        ok_body = json.dumps(
-            {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(decision)}}]}
-        ).encode()
-        captured = {}
+    def test_retired_github_models_adapter_is_rejected(self):
+        with self.assertRaisesRegex(Rejected, "unsupported reviewer adapter"):
+            parse_settings(json.dumps({"reviewer": {"adapter": "github-models"}}).encode())
 
-        class Opener:
-            def __init__(self, body=None, error=None):
-                self.body, self.error = body, error
-
-            def open(self, req, timeout=0):
-                captured["url"] = req.full_url
-                captured["payload"] = json.loads(req.data.decode())
-                if self.error:
-                    raise self.error
-                return FakeResponse(self.body)
-
-        with patch("urllib.request.build_opener", return_value=Opener(body=ok_body)):
-            out = reviewer.call_github_models("source", b'{"phase":"source"}', "openai/gpt-4.1", "gh-token")
-        self.assertEqual(json.loads(out), decision)
-        self.assertEqual(captured["url"], reviewer.GITHUB_MODELS_URL)
-        self.assertEqual(captured["payload"]["messages"][0]["role"], "system")
-        self.assertIn("OpenTofu", captured["payload"]["messages"][0]["content"])
-        self.assertEqual(captured["payload"]["messages"][1]["content"], '{"phase":"source"}')
-        self.assertEqual(captured["payload"]["max_tokens"], reviewer.GITHUB_MODELS_MAX_TOKENS)
-
-        # Oversize input fails closed without truncating.
-        with self.assertRaisesRegex(Rejected, "exceeds github-models budget"):
-            reviewer.call_github_models(
-                "source", b"x" * (reviewer.GITHUB_MODELS_INPUT_LIMIT + 1), "openai/gpt-4.1", "gh-token"
-            )
-
-        # HTTP 413 / 429 fail closed.
-        for code in (413, 429):
-            err = urllib.error.HTTPError(reviewer.GITHUB_MODELS_URL, code, "err", Message(), BytesIO(b""))
-            with (
-                self.subTest(code=code),
-                patch("urllib.request.build_opener", return_value=Opener(error=err)),
-                self.assertRaises(HTTPFailure),
-            ):
-                reviewer.call_github_models("source", b"{}", "openai/gpt-4.1", "gh-token")
-
-        # Truncated finish_reason or refusal fail closed.
-        for bad in [
-            {"choices": [{"finish_reason": "length", "message": {"content": json.dumps(decision)}}]},
-            {"choices": [{"finish_reason": "stop", "message": {"refusal": "cannot comply", "content": ""}}]},
-            {"choices": []},
-        ]:
-            with (
-                self.subTest(bad=bad),
-                patch("urllib.request.build_opener", return_value=Opener(body=json.dumps(bad).encode())),
-                self.assertRaises(Rejected),
-            ):
-                reviewer.call_github_models("source", b"{}", "openai/gpt-4.1", "gh-token")
-
-    def test_decide_validates_all_three_adapters_and_checks_packet_digest(self):
+    def test_decide_validates_both_adapters_and_checks_packet_digest(self):
         prepared = packet(
             "source", IDENTITY, {"stacks": [{"id": "default"}]}, {"scope": "approved"}, {"infra/main.tf": "# source"}
         )
@@ -170,15 +100,12 @@ class ReviewerCustodyTests(unittest.TestCase):
         for adapter, extra_env in [
             ("claude", {"INFRA_CLAUDE_CONCLUSION": "success", "INFRA_CLAUDE_OUTPUT": json.dumps(decision)}),
             ("codex", {"INFRA_CODEX_CONCLUSION": "success", "INFRA_CODEX_OUTPUT": json.dumps(decision)}),
-            ("github-models", {"INFRA_GITHUB_MODELS_CONCLUSION": "success"}),
         ]:
             with self.subTest(adapter=adapter), tempfile.TemporaryDirectory() as root:
                 area = Path(root) / "infra-fixture"
                 area.mkdir()
                 path = area / "review-packet.json"
                 path.write_bytes(encoded(prepared))
-                if adapter == "github-models":
-                    (area / "model-output.json").write_text(json.dumps(decision), encoding="utf-8")
                 env = (
                     dict(
                         RUNNER_TEMP=root,

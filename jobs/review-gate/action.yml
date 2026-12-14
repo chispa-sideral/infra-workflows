@@ -61,17 +61,6 @@ runs:
         prompt: ${{ steps.prepare.outputs.prompt }}
         claude_args: ${{ steps.prepare.outputs.claude_args }}
         settings: '{"disableAllHooks":true}'
-    - id: github-models
-      if: success() && steps.prepare.outputs.adapter == 'github-models'
-      shell: bash
-      env:
-        INFRA_BOOTSTRAP: ''
-        INFRA_STATE_TOKEN: ''
-        INFRA_REVIEW_PHASE: ${{ inputs.phase }}
-        INFRA_REVIEW_AREA: ${{ steps.prepare.outputs.area }}
-        INFRA_REVIEW_PACKET_SHA256: ${{ steps.prepare.outputs.packet_sha256 }}
-        INFRA_REVIEW_MODEL: ${{ steps.prepare.outputs.model }}
-      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" github-models
     - id: codex
       if: success() && steps.prepare.outputs.adapter == 'codex'
       uses: openai/codex-action@v1
@@ -100,7 +89,6 @@ runs:
         INFRA_CLAUDE_OUTPUT: ${{ steps.claude.outputs.structured_output }}
         INFRA_CLAUDE_CONCLUSION: ${{ steps.claude.outputs.conclusion }}
         INFRA_CLAUDE_SESSION: ${{ steps.claude.outputs.session_id }}
-        INFRA_GITHUB_MODELS_CONCLUSION: ${{ steps.github-models.outputs.conclusion }}
         INFRA_CODEX_OUTPUT: ${{ steps.codex.outputs.final-message }}
         INFRA_CODEX_CONCLUSION: ${{ steps.codex.outcome }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" decide

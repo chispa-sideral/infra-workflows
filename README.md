@@ -37,9 +37,9 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
        }
      }
      ```
-     (`recovery_recipient` and `tailscale` are optional; `tailscale.audience` and `tailscale.exit_node` are optional; `reviewer.adapter` accepts `claude`, `github-models`, or `codex` with optional `model`.)
+     (`recovery_recipient` and `tailscale` are optional; `tailscale.audience` and `tailscale.exit_node` are optional; `reviewer.adapter` accepts `claude` or `codex` with optional `model`.)
    - `config/providers-preview.sops.json` and `config/providers-apply.sops.json` (optional; SOPS-encrypted to `state_age_recipient` + optional recovery key).
-   - `config/reviewer.sops.json` (required for `claude` or `codex`; not needed for `github-models`).
+   - `config/reviewer.sops.json` (SOPS-encrypted reviewer token for `claude` or `codex`).
    - `config/github-provider.sops.json` (optional; only if consumers use the `integrations/github` OpenTofu provider).
    - `config/sentry.sops.json` (optional; `{"dsn": "https://..."}` for failure diagnostics).
 4. Store the single bootstrap secret `INFRA_BOOTSTRAP` (set org secret visibility to `private` so every private repo in the org can onboard with zero org or state-repo changes, or use `selected` / repo secrets for narrower trust domains):
