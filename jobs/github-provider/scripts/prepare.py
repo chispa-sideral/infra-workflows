@@ -36,8 +36,10 @@ def prepare_state():
     output("client-id", boot.app_id)
     _multiline_output("private-key", boot.app_private_key)
     lockfile = Path(env.get("INFRA_CONSUMER", "_consumer")) / "infra" / ".terraform.lock.hcl"
-    needs_provider = lockfile.is_file() and bool(
-        LOCKFILE_PATTERN.search(lockfile.read_text(encoding="utf-8", errors="replace"))
+    needs_provider = (
+        env["GITHUB_REPOSITORY"].lower() != boot.state_repository.lower()
+        and lockfile.is_file()
+        and bool(LOCKFILE_PATTERN.search(lockfile.read_text(encoding="utf-8", errors="replace")))
     )
     output("needs-provider", "true" if needs_provider else "false")
 

@@ -26,6 +26,13 @@ class SchedulingTests(unittest.TestCase):
         )
         self.assertEqual(workflow["on"]["workflow_call"]["inputs"]["runs-on"]["default"], '["ubuntu-24.04"]')
         self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), {"bootstrap", "project-inputs"})
+        recipient = workflow["on"]["workflow_call"]["inputs"]["project-age-recipient"]
+        self.assertEqual(recipient["default"], "")
+        self.assertFalse(recipient.get("required", False))
+        for job in ("plans-preview", "apply"):
+            self.assertEqual(
+                self.jobs[job]["env"]["INFRA_PROJECT_AGE_RECIPIENT"], "${{ inputs.project-age-recipient }}"
+            )
         self.assertNotIn("INFRA_ENVIRONMENT", workflow["env"])
         self.assertNotIn("INFRA_TOOLSET", workflow["env"])
         # Pull requests and the admitted branch queue apart; neither cancels the other.

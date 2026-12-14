@@ -12,8 +12,8 @@ on:
         default: ''
         type: string
       project-age-recipient:
-        description: Public age recipient for this project's state
-        required: true
+        description: Public age recipient for this project's state (optional for the state repository itself)
+        default: ''
         type: string
       runs-on:
         description: JSON runner selector for managed jobs (default GitHub-hosted ubuntu-24.04)
@@ -107,6 +107,7 @@ jobs:
             || (steps.github-provider.outcome == 'failure' && '{"stage":"github_app"}')
             || '' }}
     env:
+      INFRA_PROJECT_AGE_RECIPIENT: ${{ inputs.project-age-recipient }}
       INFRA_STATE_COMMIT: ${{ inputs.state-commit }}
       INFRA_CONFIG_COMMIT: ${{ needs.trust-gate.outputs.config_commit }}
       INFRA_AUTHORIZATION_BINDING: ${{ needs.trust-gate.outputs.authorization }}

@@ -42,7 +42,7 @@ digest of the readable portion.
 
 Each state file is encrypted to:
 - the tenant's `state_age_recipient` (derived from `state_age_key`),
-- the project's `project-age-recipient`, and
+- the project's `project-age-recipient` (optional for a [self-managed state repository](bootstrap.md#self-managed-infra-in-state-repo)), and
 - the tenant's optional `recovery_recipient` from `config/settings.json`.
 
 Any one of the configured identities can decrypt the state file. Consumer

@@ -37,7 +37,7 @@ outputs are described in the prose, which the gates review.
 
 | Input | Use |
 | --- | --- |
-| `project-age-recipient` | The project's public age recipient, normally `vars.INFRA_STATE_AGE_RECIPIENT`. |
+| `project-age-recipient` | The project's public age recipient, normally `vars.INFRA_STATE_AGE_RECIPIENT`. Optional when the [state repository manages itself](bootstrap.md#self-managed-infra-in-state-repo). |
 | `state-commit` | The `commit` output of `read-state` in the caller. PR previews plan against it. |
 | `paths` | Optional include patterns for additional source files outside `infra/`. |
 | `runs-on` | Optional JSON runner selector (default `'["ubuntu-24.04"]'`). |
