@@ -15,6 +15,10 @@ on:
         description: Public age recipient for this project's state (optional for the state repository itself)
         default: ''
         type: string
+      tailscale-exit-node:
+        description: Route preview and apply through the exit node in tenant settings
+        default: false
+        type: boolean
       runs-on:
         description: JSON runner selector for managed jobs (default GitHub-hosted ubuntu-24.04)
         default: '["ubuntu-24.04"]'
@@ -59,6 +63,7 @@ jobs:
       models: read
     outputs:
       authorization: ${{ steps.gate.outputs.authorization }}
+      has_tailscale: ${{ steps.gate.outputs.has_tailscale }}
       config_commit: ${{ steps.gate.outputs.config_commit }}
       decision: ${{ steps.gate.outputs.decision }}
       binding: ${{ steps.gate.outputs.binding }}
@@ -124,6 +129,8 @@ jobs:
         with:
           access: read
           allow-provider: 'true'
+          prepare-tailscale: ${{ needs.trust-gate.outputs.has_tailscale != 'false' || inputs.tailscale-exit-node }}
+          tailscale-exit-node: ${{ inputs.tailscale-exit-node }}
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
       - id: preview
@@ -220,6 +227,8 @@ jobs:
         with:
           access: write
           allow-provider: 'true'
+          prepare-tailscale: ${{ needs.trust-gate.outputs.has_tailscale != 'false' || inputs.tailscale-exit-node }}
+          tailscale-exit-node: ${{ inputs.tailscale-exit-node }}
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
       - id: apply

@@ -22,7 +22,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertFalse((root / ".github/workflows/common-review.yml").exists())
         self.assertEqual(
             set(workflow["on"]["workflow_call"]["inputs"]),
-            {"paths", "state-commit", "project-age-recipient", "runs-on"},
+            {"paths", "state-commit", "project-age-recipient", "runs-on", "tailscale-exit-node"},
         )
         self.assertEqual(workflow["on"]["workflow_call"]["inputs"]["runs-on"]["default"], '["ubuntu-24.04"]')
         self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), {"bootstrap", "project-inputs"})
@@ -110,6 +110,41 @@ class SchedulingTests(unittest.TestCase):
         self.assertNotIn("issue", self.jobs)
         # Report holds no custody and stays on a hosted runner.
         self.assertEqual(self.jobs["report"]["runs-on"], "ubuntu-24.04")
+
+    def test_tailscale_only_runs_for_configured_operations_or_explicit_exit_request(self):
+        root = Path(__file__).resolve().parents[3]
+        workflow = yaml.load((root / ".github/workflows/infra.yml").read_text(), Loader=UniqueLoader)
+        option = workflow["on"]["workflow_call"]["inputs"]["tailscale-exit-node"]
+        self.assertEqual(option["type"], "boolean")
+        self.assertIs(option["default"], False)
+        for job, spec in self.jobs.items():
+            operation = job in {"plans-preview", "apply"}
+            for step in spec["steps"]:
+                if step.get("uses") == "$/jobs/github-provider":
+                    inputs = step["with"]
+                    if operation:
+                        self.assertEqual(spec["permissions"]["id-token"], "write")
+                        self.assertEqual(inputs["tailscale-exit-node"], "${{ inputs.tailscale-exit-node }}")
+                        self.assertEqual(
+                            inputs["prepare-tailscale"],
+                            "${{ needs.trust-gate.outputs.has_tailscale != 'false' || inputs.tailscale-exit-node }}",
+                        )
+                    else:
+                        self.assertNotIn("prepare-tailscale", inputs)
+                self.assertFalse(step.get("uses", "").startswith("tailscale/"))
+        login = yaml.load((root / "jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader)
+        self.assertEqual(login["inputs"]["prepare-tailscale"]["default"], "false")
+        prepare = next(step for step in login["runs"]["steps"] if step.get("id") == "tailscale")
+        self.assertEqual(prepare["if"], "inputs.prepare-tailscale == 'true'")
+        join = next(step for step in login["runs"]["steps"] if step.get("uses", "").startswith("tailscale/"))
+        self.assertEqual(join["if"], "steps.tailscale.outputs.oauth-client-id != ''")
+        self.assertEqual(
+            join["with"],
+            {
+                key: "${{ steps.tailscale.outputs." + key + " }}"
+                for key in ["oauth-client-id", "audience", "tags", "args"]
+            },
+        )
 
     def test_consumer_state_login_requests_contents_read_on_configured_state_repository(self):
         root = Path(__file__).resolve().parents[3]

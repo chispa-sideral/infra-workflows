@@ -44,21 +44,39 @@ def prepare_state():
     output("needs-provider", "true" if needs_provider else "false")
 
 
+def pinned_config(root, boot):
+    env = os.environ
+    config_commit = env.get("INFRA_CONFIG_COMMIT", "")
+    require(bool(re.fullmatch(r"[0-9a-f]{40}", config_commit)), "pinned config commit required")
+    store = GitState(
+        root / "git",
+        env["GITHUB_REPOSITORY_ID"],
+        env["GITHUB_REPOSITORY"],
+        state_repository=boot.state_repository,
+        token=env["INFRA_STATE_TOKEN"],
+    )
+    return load_config(store, commit=config_commit)
+
+
+def prepare_tailscale():
+    env = os.environ
+    with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="infra-tailscale-") as workspace:
+        settings = pinned_config(Path(workspace), runtime.bootstrap(env)).tailscale
+    use_exit_node = env["INFRA_TAILSCALE_EXIT_NODE"] == "true"
+    require(settings is not None, "tailscale must be configured in pinned tenant settings")
+    require(not use_exit_node or settings.exit_node, "tailscale.exit_node must be configured")
+    output("oauth-client-id", settings.oauth_client_id)
+    output("audience", settings.audience)
+    output("tags", ",".join(settings.tags))
+    output("args", f"--exit-node={settings.exit_node}" if use_exit_node else "")
+
+
 def prepare_provider():
     env = os.environ
     boot = runtime.bootstrap(env)
-    config_commit = env.get("INFRA_CONFIG_COMMIT", "")
-    require(bool(re.fullmatch(r"[0-9a-f]{40}", config_commit)), "pinned config commit required for GitHub provider")
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="infra-gh-provider-") as workspace:
         root = Path(workspace)
-        store = GitState(
-            root / "git",
-            env["GITHUB_REPOSITORY_ID"],
-            env["GITHUB_REPOSITORY"],
-            state_repository=boot.state_repository,
-            token=env["INFRA_STATE_TOKEN"],
-        )
-        config = load_config(store, commit=config_commit)
+        config = pinned_config(root, boot)
         require(
             "github-provider.sops.json" in config.files,
             "config/github-provider.sops.json is required when using integrations/github",
@@ -91,7 +109,9 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) == 2 else ""
     if mode == "state":
         guarded(prepare_state)
+    elif mode == "tailscale":
+        guarded(prepare_tailscale)
     elif mode == "provider":
         guarded(prepare_provider)
     else:
-        raise SystemExit("expected one argument: state or provider")
+        raise SystemExit("expected one argument: state, tailscale, or provider")

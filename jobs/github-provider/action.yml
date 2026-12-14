@@ -7,6 +7,12 @@ inputs:
   allow-provider:
     description: Whether this job may mint a consumer-repo integrations/github token
     default: 'false'
+  prepare-tailscale:
+    description: Load pinned Tailscale settings for preview or apply
+    default: 'false'
+  tailscale-exit-node:
+    description: Require and select the configured exit node
+    default: 'false'
 outputs:
   state-token:
     description: Contents credential for the configured state repository
@@ -49,3 +55,20 @@ runs:
         permission-secrets: ${{ inputs.access }}
         permission-environments: ${{ inputs.access }}
         permission-administration: ${{ inputs.access }}
+    - id: tailscale
+      if: inputs.prepare-tailscale == 'true'
+      shell: bash
+      env:
+        INFRA_STATE_TOKEN: ${{ steps.state.outputs.token }}
+        INFRA_TAILSCALE_EXIT_NODE: ${{ inputs.tailscale-exit-node }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" tailscale
+    - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+      if: steps.tailscale.outputs.oauth-client-id != ''
+      env:
+        INFRA_BOOTSTRAP: ''
+        GH_TOKEN: ''
+      with:
+        oauth-client-id: ${{ steps.tailscale.outputs.oauth-client-id }}
+        audience: ${{ steps.tailscale.outputs.audience }}
+        tags: ${{ steps.tailscale.outputs.tags }}
+        args: ${{ steps.tailscale.outputs.args }}

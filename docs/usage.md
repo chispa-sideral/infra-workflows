@@ -40,9 +40,17 @@ outputs are described in the prose, which the gates review.
 | `project-age-recipient` | The project's public age recipient, normally `vars.INFRA_STATE_AGE_RECIPIENT`. Optional when the [state repository manages itself](bootstrap.md#self-managed-infra-in-state-repo). |
 | `state-commit` | The `commit` output of `read-state` in the caller. PR previews plan against it. |
 | `paths` | Optional include patterns for additional source files outside `infra/`. |
+| `tailscale-exit-node` | Boolean, default `false`. Set to `true` to route preview and apply through the tenant’s configured exit node. The job fails before OpenTofu runs if the exit node or Tailscale configuration is missing. |
 | `runs-on` | Optional JSON runner selector (default `'["ubuntu-24.04"]'`). |
 | `bootstrap` secret | Required JSON bootstrap credential (`INFRA_BOOTSTRAP`) for the tenant's state repository and age identity. |
 | `project-inputs` secret | Optional JSON map of project-exclusive secret input variables; see [OpenTofu execution](adapters.md). |
+
+Tenants enable private connectivity with the optional `tailscale` block in
+the pinned state repository's `config/settings.json`. With the default input,
+configured jobs join the tailnet and keep their usual internet route. Only
+`plans-preview` and `apply` join. The caller grants `id-token: write` for
+short-lived OIDC authentication. See [Tailscale connectivity](bootstrap.md#tailscale-connectivity)
+for the required caller and reusable workflow claim bindings.
 
 It returns `state-commit` and `state-blob` for the state that apply published,
 and `outputs`, the root's nonsensitive outputs as JSON. All three are empty

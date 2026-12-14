@@ -1,9 +1,13 @@
 from importlib import import_module
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+
+from shared.config import parse_settings
+from shared.contracts import Rejected
 
 prepare = import_module("jobs.github-provider.scripts.prepare")
 
@@ -25,3 +29,45 @@ class PrepareTests(unittest.TestCase):
                     bootstrap.return_value.state_repository = "owner/state"
                     prepare.prepare_state()
                     output.assert_any_call("needs-provider", needed)
+
+    def tailscale_outputs(self, settings, exit_requested):
+        with tempfile.TemporaryDirectory() as area:
+            outputs = Path(area) / "outputs"
+            pin = "a" * 40
+            with (
+                patch.dict(
+                    os.environ,
+                    RUNNER_TEMP=area,
+                    GITHUB_OUTPUT=str(outputs),
+                    INFRA_CONFIG_COMMIT=pin,
+                    GITHUB_REPOSITORY_ID="1",
+                    GITHUB_REPOSITORY="tenant/repo",
+                    INFRA_STATE_TOKEN="token",
+                    INFRA_TAILSCALE_EXIT_NODE=exit_requested,
+                ),
+                patch.object(prepare.runtime, "bootstrap"),
+                patch.object(prepare, "GitState") as store,
+                patch.object(prepare, "load_config") as load,
+            ):
+                load.return_value.tailscale = parse_settings(json.dumps(settings))[-1]
+                prepare.prepare_tailscale()
+                load.assert_called_once_with(store.return_value, commit=pin)
+            return dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+
+    def test_tailscale_action_outputs_from_pinned_settings(self):
+        settings = {"tailscale": {"oauth_client_id": "client", "tags": ["tag:ci", "tag:dev"], "exit_node": "egress"}}
+        for requested, args in [("false", ""), ("true", "--exit-node=egress")]:
+            self.assertEqual(
+                self.tailscale_outputs(settings, requested),
+                {
+                    "oauth-client-id": "client",
+                    "tags": "tag:ci,tag:dev",
+                    "audience": "api.tailscale.com/client",
+                    "args": args,
+                },
+            )
+
+    def test_exit_request_requires_tenant_and_exit_node(self):
+        for settings in [{}, {"tailscale": {"oauth_client_id": "client", "tags": ["tag:ci"]}}]:
+            with self.subTest(settings=settings), self.assertRaisesRegex(Rejected, "must be configured"):
+                self.tailscale_outputs(settings, "true")
