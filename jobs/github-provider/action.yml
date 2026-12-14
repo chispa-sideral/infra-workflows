@@ -25,7 +25,7 @@ runs:
       shell: bash
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" state
     - id: state
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
         client-id: ${{ steps.app.outputs.client-id }}
         private-key: ${{ steps.app.outputs.private-key }}
@@ -40,7 +40,7 @@ runs:
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" provider
     - id: login
       if: inputs.allow-provider == 'true' && steps.app.outputs.needs-provider == 'true'
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
         client-id: ${{ steps.provider.outputs.client-id }}
         private-key: ${{ steps.provider.outputs.private-key }}

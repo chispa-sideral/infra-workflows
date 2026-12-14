@@ -15,9 +15,26 @@ from shared import redaction
 from shared.contracts import classify_plan, require
 
 
-BASE_ENVIRONMENT = {"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "RUNNER_TEMP",
-                    "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
-                    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
+BASE_ENVIRONMENT = {
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "RUNNER_TEMP",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NIX_SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+}
 
 
 def process_environment(env):
@@ -51,8 +68,10 @@ def run_plan_key(key, repository_id, run_id, source_sha):
     starts, such as providers and `local-exec`, see only this value: it decrypts
     plans of this run, never the long-lived key or another run's plans.
     """
-    require(all(isinstance(v, str) and v and "\n" not in v for v in [repository_id, run_id, source_sha]),
-            "run identity required for the plan passphrase")
+    require(
+        all(isinstance(v, str) and v and "\n" not in v for v in [repository_id, run_id, source_sha]),
+        "run identity required for the plan passphrase",
+    )
     info = "infra-workflows saved plan\n" + "\n".join([repository_id, run_id, source_sha])
     pseudorandom = hmac.new(b"\0" * 32, key_bytes(key), hashlib.sha256).digest()
     derived = hmac.new(pseudorandom, info.encode() + b"\x01", hashlib.sha256).digest()
@@ -66,9 +85,11 @@ def plan_encryption(key):
     256-bit key is the PBKDF2 passphrase. `enforced` requires plan encryption.
     """
     key_bytes(key)
-    return ('key_provider "pbkdf2" "saved_plans" {\n  passphrase = "' + key + '"\n}\n'
-            'method "aes_gcm" "saved_plans" {\n  keys = key_provider.pbkdf2.saved_plans\n}\n'
-            'plan {\n  method = method.aes_gcm.saved_plans\n  enforced = true\n}\n')
+    return (
+        'key_provider "pbkdf2" "saved_plans" {\n  passphrase = "' + key + '"\n}\n'
+        'method "aes_gcm" "saved_plans" {\n  keys = key_provider.pbkdf2.saved_plans\n}\n'
+        "plan {\n  method = method.aes_gcm.saved_plans\n  enforced = true\n}\n"
+    )
 
 
 def redact(value, sensitive):
@@ -80,11 +101,15 @@ def redact(value, sensitive):
     if sensitive is True:
         return value if value in (None, "", [], {}) else {"redacted": True}
     if isinstance(value, dict):
-        return {key: redact(item, sensitive.get(key, False) if isinstance(sensitive, dict) else False)
-                for key, item in value.items()}
+        return {
+            key: redact(item, sensitive.get(key, False) if isinstance(sensitive, dict) else False)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
-        return [redact(item, sensitive[i] if isinstance(sensitive, list) and i < len(sensitive) else False)
-                for i, item in enumerate(value)]
+        return [
+            redact(item, sensitive[i] if isinstance(sensitive, list) and i < len(sensitive) else False)
+            for i, item in enumerate(value)
+        ]
     return value
 
 
@@ -95,22 +120,33 @@ def reviewable_changes(plan):
         before, after, unknown = detail.get("before"), detail.get("after"), detail.get("after_unknown", {})
         before = redact(before, detail.get("before_sensitive", False))
         after = redact(after, detail.get("after_sensitive", False))
-        return {"address": item["address"], "type": item.get("type"),
-                "provider_name": item.get("provider_name"), "mode": item.get("mode"),
-                "actions": detail["actions"],
-                **({"importing": {"id": {"redacted": True}}} if detail.get("importing") is not None else {}),
-                **({"previous_address": item["previous_address"]} if "previous_address" in item else {}),
-                "before": before,
-                "after": after,
-                "after_unknown": unknown,
-                "replace_paths": detail.get("replace_paths", [])}
-    return {"resources": [change(item) for item in plan.get("resource_changes", [])],
-            "drift": [change(item) for item in plan.get("resource_drift", [])],
-            "outputs": {name: {"actions": item["actions"],
-                               "before": redact(item.get("before"), item.get("before_sensitive", False)),
-                               "after": redact(item.get("after"), item.get("after_sensitive", False)),
-                               "after_unknown": item.get("after_unknown", False)}
-                        for name, item in plan.get("output_changes", {}).items()}}
+        return {
+            "address": item["address"],
+            "type": item.get("type"),
+            "provider_name": item.get("provider_name"),
+            "mode": item.get("mode"),
+            "actions": detail["actions"],
+            **({"importing": {"id": {"redacted": True}}} if detail.get("importing") is not None else {}),
+            **({"previous_address": item["previous_address"]} if "previous_address" in item else {}),
+            "before": before,
+            "after": after,
+            "after_unknown": unknown,
+            "replace_paths": detail.get("replace_paths", []),
+        }
+
+    return {
+        "resources": [change(item) for item in plan.get("resource_changes", [])],
+        "drift": [change(item) for item in plan.get("resource_drift", [])],
+        "outputs": {
+            name: {
+                "actions": item["actions"],
+                "before": redact(item.get("before"), item.get("before_sensitive", False)),
+                "after": redact(item.get("after"), item.get("after_sensitive", False)),
+                "after_unknown": item.get("after_unknown", False),
+            }
+            for name, item in plan.get("output_changes", {}).items()
+        },
+    }
 
 
 def diagnostics(stdout):
@@ -134,11 +170,18 @@ def failure_stage(diagnostic):
     detail = re.sub(r"^Error [a-z]+ [a-z ]+: ", "", detail, count=1)
     detail = re.sub(r'^[A-Za-z]+ "[^"\r\n]+": ', "", detail, count=1)
     if detail.startswith(("failed to fetch ID token: ", "fetched ID token is invalid: ")):
-        status = re.match(r"failed to fetch ID token: github oidc token endpoint returned ([1-5][0-9]{2})(?:[ :]|$)",
-                          detail)
+        status = re.match(
+            r"failed to fetch ID token: github oidc token endpoint returned ([1-5][0-9]{2})(?:[ :]|$)", detail
+        )
         return "oidc_request", status[1] if status else None
-    if detail.startswith(("token exchange failed with status ", "unexpected token exchange request error: ",
-                          "failed to create token exchange request: ", "failed to decode token exchange response: ")):
+    if detail.startswith(
+        (
+            "token exchange failed with status ",
+            "unexpected token exchange request error: ",
+            "failed to create token exchange request: ",
+            "failed to decode token exchange response: ",
+        )
+    ):
         status = re.match(r"token exchange failed with status ([1-5][0-9]{2}):", detail)
         return "token_exchange", status[1] if status else None
     # Provider API clients such as Tailscale's end their errors with the HTTP status: "<message> (403)".
@@ -157,8 +200,11 @@ def command(args, cwd, env, allowed=(0,)):
         for name, value in env.items():
             if name not in BASE_ENVIRONMENT and name not in redaction.PUBLIC_NAMES and name != "TF_DATA_DIR":
                 redaction.protect(value, mask=False)
-        summaries = [line.strip() for line in result.stderr.decode("utf-8", "replace").splitlines()
-                     if line.strip().startswith("Error: ")][:3]
+        summaries = [
+            line.strip()
+            for line in result.stderr.decode("utf-8", "replace").splitlines()
+            if line.strip().startswith("Error: ")
+        ][:3]
         native_json = args[0] == "tofu" and args[1] in {"plan", "apply"} and "-json" in args
         diagnostic, details = None, []
         if native_json:
@@ -167,21 +213,25 @@ def command(args, cwd, env, allowed=(0,)):
             details = [detail for detail in details if detail]
             if details:
                 summaries = []
-            stage, status = next((cause for error in errors if (cause := failure_stage(error))[0] != "opentofu"),
-                                 ("opentofu", None))
+            stage, status = next(
+                (cause for error in errors if (cause := failure_stage(error))[0] != "opentofu"), ("opentofu", None)
+            )
             diagnostic = {"stage": stage, "exit_code": result.returncode}
             if status:
                 diagnostic["http_status"] = int(status)
         reported = [shorten(redaction.redacted(line), 200) for line in summaries] + details
-        failure = ToolFailure(f"{Path(args[0]).name} {args[1]} failed (exit {result.returncode}); effects require inspection"
-                              + "".join("; " + line for line in reported), diagnostic)
+        failure = ToolFailure(
+            f"{Path(args[0]).name} {args[1]} failed (exit {result.returncode}); effects require inspection"
+            + "".join("; " + line for line in reported),
+            diagnostic,
+        )
         failure.detail = shorten(" | ".join(details), 1000) if details else None
         raise failure
     return result
 
 
 def shorten(text, limit):
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def error_detail(error):
@@ -214,47 +264,71 @@ class OpenTofu:
 
     def initialize(self):
         version = json.loads(self.run("version", "-json").stdout)["terraform_version"]
-        require(version == "1.12.3", "unsupported OpenTofu version")
+        require(version == "1.12.5", "unsupported OpenTofu version")
         self.run("init", "-backend=false", "-input=false", "-no-color", "-lockfile=readonly")
         self.run("validate", "-no-color")
 
     def set_inputs(self, values):
-        require(isinstance(values, dict) and all(name.isascii() and name.isidentifier() for name in values),
-                'project provider inputs require native variable names')
-        self.env.update({f'TF_VAR_{name}': value if isinstance(value, str) else json.dumps(value, allow_nan=False)
-                         for name, value in values.items()})
+        require(
+            isinstance(values, dict) and all(name.isascii() and name.isidentifier() for name in values),
+            "project provider inputs require native variable names",
+        )
+        self.env.update(
+            {
+                f"TF_VAR_{name}": value if isinstance(value, str) else json.dumps(value, allow_nan=False)
+                for name, value in values.items()
+            }
+        )
 
     def preview(self):
         """Write the saved plan and describe it; with `plan_key` the file is ciphertext."""
         self.plan.unlink(missing_ok=True)
-        result = self.run("plan", "-input=false", "-no-color", "-json", "-lock-timeout=60s", "-detailed-exitcode",
-                          "-out=" + str(self.plan), allowed=(0, 2))
+        result = self.run(
+            "plan",
+            "-input=false",
+            "-no-color",
+            "-json",
+            "-lock-timeout=60s",
+            "-detailed-exitcode",
+            "-out=" + str(self.plan),
+            allowed=(0, 2),
+        )
         data = json.loads(self.run("show", "-json", str(self.plan)).stdout)
         status = classify_plan(result.returncode, data)
         effects = reviewable_changes(data)
+
         def unknown(value):
             if isinstance(value, dict):
                 return any(unknown(item) for item in value.values())
             if isinstance(value, list):
                 return any(unknown(item) for item in value)
             return value is True
-        unresolved = any(unknown(item["after_unknown"]) for item in
-                         [*effects["resources"], *effects["drift"], *effects["outputs"].values()])
-        return {"status": status, "plan_sha256": hashlib.sha256(self.plan.read_bytes()).hexdigest(),
-                "drift_observed": bool(effects["drift"]),
-                "effects": effects,
-                "limitations": (["Unknown provider values are resolved during apply."] if unresolved else [])
-                    + (["Import adopts an existing resource into this repository state; import identifiers are redacted."]
-                       if any("importing" in change for change in effects["resources"]) else [])
-}
 
+        unresolved = any(
+            unknown(item["after_unknown"])
+            for item in [*effects["resources"], *effects["drift"], *effects["outputs"].values()]
+        )
+        return {
+            "status": status,
+            "plan_sha256": hashlib.sha256(self.plan.read_bytes()).hexdigest(),
+            "drift_observed": bool(effects["drift"]),
+            "effects": effects,
+            "limitations": (["Unknown provider values are resolved during apply."] if unresolved else [])
+            + (
+                ["Import adopts an existing resource into this repository state; import identifiers are redacted."]
+                if any("importing" in change for change in effects["resources"])
+                else []
+            ),
+        }
 
     def apply(self):
         """Apply exactly the saved plan. OpenTofu refuses a stale plan, another
         configuration's plan and, with `plan_key`, a plan it cannot decrypt."""
         require(self.plan.is_file(), "apply requires a saved plan")
-        require(not self.scratch.resolve().is_relative_to(self.directory.resolve()),
-                "private apply scratch must be outside native source")
+        require(
+            not self.scratch.resolve().is_relative_to(self.directory.resolve()),
+            "private apply scratch must be outside native source",
+        )
         self.run("apply", "-input=false", "-no-color", "-json", str(self.plan))
 
     def outputs(self):
@@ -265,13 +339,19 @@ class OpenTofu:
     def resources(self, view=None):
         state = json.loads(self.run("show", "-json").stdout if view is None else view)
         result = []
+
         def visit(module):
             for resource in module.get("resources", []):
                 if resource.get("mode") == "managed":
                     sensitive = resource.get("sensitive_values", {})
-                    identifier = None if sensitive is True or sensitive.get("id") is True else resource.get("values", {}).get("id")
+                    identifier = (
+                        None
+                        if sensitive is True or sensitive.get("id") is True
+                        else resource.get("values", {}).get("id")
+                    )
                     result.append({"address": resource["address"], "type": resource["type"], "id": identifier})
             for child in module.get("child_modules", []):
                 visit(child)
+
         visit(state.get("values", {}).get("root_module", {}))
         return result

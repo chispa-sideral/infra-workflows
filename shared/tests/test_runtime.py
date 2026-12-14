@@ -16,11 +16,16 @@ from shared.opentofu import run_plan_key
 
 SAMPLE_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMdsSyntheticKeyForTestsOnly000000000000000"
 SIGNERS = f'owner namespaces="infra-workflows-scope" {SAMPLE_KEY}\n'.encode()
-PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEKEYLINE1111111111\nMIIEFAKEKEYLINE2222222222\n-----END RSA PRIVATE KEY-----"
+PEM = (
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEKEYLINE1111111111\n"
+    "MIIEFAKEKEYLINE2222222222\n-----END RSA PRIVATE KEY-----"
+)
 
 
 def git(root, *args, data=None):
-    return subprocess.check_output(["git", "-C", str(root), *args], input=data, stderr=subprocess.DEVNULL).decode().strip()
+    return (
+        subprocess.check_output(["git", "-C", str(root), *args], input=data, stderr=subprocess.DEVNULL).decode().strip()
+    )
 
 
 def commit_files(remote, branch, files, parent=None):
@@ -58,12 +63,14 @@ class RuntimeAndConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "checksum"):
             runtime.decode_age_secret(secret[:-1] + bad_char)
 
-        payload = json.dumps({
-            "state_repository": "chispa-sideral/infra-state",
-            "state_age_key": secret,
-            "app_id": "Iv23liExampleAppId",
-            "app_private_key": PEM,
-        })
+        payload = json.dumps(
+            {
+                "state_repository": "chispa-sideral/infra-state",
+                "state_age_key": secret,
+                "app_id": "Iv23liExampleAppId",
+                "app_private_key": PEM,
+            }
+        )
         boot = runtime.bootstrap({"INFRA_BOOTSTRAP": payload})
         self.assertEqual(boot.state_repository, "chispa-sideral/infra-state")
         self.assertEqual(boot.state_age_recipient, expected_recipient)
@@ -74,12 +81,14 @@ class RuntimeAndConfigTests(unittest.TestCase):
 
     def test_redaction_masks_bootstrap_pem_derived_key_and_sentry_dsn(self):
         secret, _ = self.make_age_key()
-        payload = json.dumps({
-            "state_repository": "chispa-sideral/infra-state",
-            "state_age_key": secret,
-            "app_id": "12345",
-            "app_private_key": PEM,
-        })
+        payload = json.dumps(
+            {
+                "state_repository": "chispa-sideral/infra-state",
+                "state_age_key": secret,
+                "app_id": "12345",
+                "app_private_key": PEM,
+            }
+        )
         master = runtime.derive_saved_plans_master(secret)
         dsn = "https://sentinel-dsn-secret@o123.ingest.sentry.io/456"
         redaction.protect_process_secrets({"INFRA_BOOTSTRAP": payload})
@@ -98,29 +107,54 @@ class RuntimeAndConfigTests(unittest.TestCase):
             exe = shutil.which("sops") or sops.binary(root)
             providers_plain = json.dumps({"example/dns": {"env": {"DNS_API_TOKEN": "secret-dns-token"}}}).encode()
             providers_enc = subprocess.check_output(
-                [str(exe), "--config", "/dev/null", "encrypt", "--age", recipient,
-                 "--input-type", "json", "--output-type", "json", "/dev/stdin"],
-                input=providers_plain, env={},
+                [
+                    str(exe),
+                    "--config",
+                    "/dev/null",
+                    "encrypt",
+                    "--age",
+                    recipient,
+                    "--input-type",
+                    "json",
+                    "--output-type",
+                    "json",
+                    "/dev/stdin",
+                ],
+                input=providers_plain,
+                env={},
             )
-            settings_v1 = json.dumps({
-                "recovery_recipient": recovery,
-                "workflow_repository": "chispa-sideral/infra-workflows",
-                "reviewer": {"adapter": "github-models", "model": "openai/gpt-4.1"},
-            }).encode()
-            c1 = commit_files(remote, "refs/heads/main", {
-                "config/allowed_signers": SIGNERS,
-                "config/settings.json": settings_v1,
-                "config/providers-preview.sops.json": providers_enc,
-            })
+            settings_v1 = json.dumps(
+                {
+                    "recovery_recipient": recovery,
+                    "workflow_repository": "chispa-sideral/infra-workflows",
+                    "reviewer": {"adapter": "github-models", "model": "openai/gpt-4.1"},
+                }
+            ).encode()
+            c1 = commit_files(
+                remote,
+                "refs/heads/main",
+                {
+                    "config/allowed_signers": SIGNERS,
+                    "config/settings.json": settings_v1,
+                    "config/providers-preview.sops.json": providers_enc,
+                },
+            )
             # Advance main to a second commit with a different reviewer adapter.
             settings_v2 = json.dumps({"reviewer": {"adapter": "codex", "model": "gpt-5.4"}}).encode()
-            c2 = commit_files(remote, "refs/heads/main", {
-                "config/allowed_signers": SIGNERS,
-                "config/settings.json": settings_v2,
-            }, parent=c1)
+            c2 = commit_files(
+                remote,
+                "refs/heads/main",
+                {
+                    "config/allowed_signers": SIGNERS,
+                    "config/settings.json": settings_v2,
+                },
+                parent=c1,
+            )
             self.assertNotEqual(c1, c2)
 
-            store = GitState(root / "git", "123", "org/consumer", state_repository="org/infra-state", remote=str(remote))
+            store = GitState(
+                root / "git", "123", "org/consumer", state_repository="org/infra-state", remote=str(remote)
+            )
             pinned = tenant_config.load_config(store, commit=c1)
             self.assertEqual(pinned.config_commit, c1)
             self.assertEqual(pinned.recovery_recipient, recovery)
@@ -146,14 +180,19 @@ class RuntimeAndConfigTests(unittest.TestCase):
             self.assertFalse(target_dir.exists())
             fake_bin = b"fake-sops"
             import hashlib
+
             digest = hashlib.sha256(fake_bin).hexdigest()
+
             class FakeResp:
                 def read(self, _n=-1):
                     return fake_bin
+
                 def __enter__(self):
                     return self
+
                 def __exit__(self, *args):
                     return False
+
             with patch.object(sops, "SOPS_SHA256", digest), patch.object(sops, "urlopen", return_value=FakeResp()):
                 exe = sops.binary(target_dir)
             self.assertTrue(target_dir.is_dir())
@@ -161,6 +200,7 @@ class RuntimeAndConfigTests(unittest.TestCase):
 
     def test_github_provider_refuses_missing_config_without_bootstrap_fallback(self):
         from importlib import import_module
+
         prep = import_module("jobs.github-provider.scripts.prepare")
         secret, _ = self.make_age_key()
         with tempfile.TemporaryDirectory() as area:
@@ -169,12 +209,14 @@ class RuntimeAndConfigTests(unittest.TestCase):
             remote.mkdir()
             git(remote, "init", "--bare", "--quiet")
             c1 = commit_files(remote, "refs/heads/main", {"config/allowed_signers": SIGNERS})
-            boot_json = json.dumps({
-                "state_repository": "org/infra-state",
-                "state_age_key": secret,
-                "app_id": "12345",
-                "app_private_key": PEM,
-            })
+            boot_json = json.dumps(
+                {
+                    "state_repository": "org/infra-state",
+                    "state_age_key": secret,
+                    "app_id": "12345",
+                    "app_private_key": PEM,
+                }
+            )
             env = {
                 "PATH": os.environ["PATH"],
                 "INFRA_BOOTSTRAP": boot_json,
@@ -184,7 +226,15 @@ class RuntimeAndConfigTests(unittest.TestCase):
                 "GITHUB_REPOSITORY_ID": "123",
                 "GITHUB_REPOSITORY": "org/consumer",
             }
-            with patch.dict(os.environ, env, clear=True), \
-                    patch.object(prep, "GitState", side_effect=lambda p, i, r, **_: GitState(p, i, r, state_repository="org/infra-state", remote=str(remote))), \
-                    self.assertRaisesRegex(Rejected, "github-provider.sops.json is required"):
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(
+                    prep,
+                    "GitState",
+                    side_effect=lambda p, i, r, **_: GitState(
+                        p, i, r, state_repository="org/infra-state", remote=str(remote)
+                    ),
+                ),
+                self.assertRaisesRegex(Rejected, "github-provider.sops.json is required"),
+            ):
                 prep.prepare_provider()

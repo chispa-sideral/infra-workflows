@@ -67,6 +67,7 @@ def protect_bootstrap(raw):
     if isinstance(age_key, str):
         try:
             from .runtime import derive_saved_plans_master
+
             protect(derive_saved_plans_master(age_key), mask=True)
         except Exception:
             pass
@@ -74,8 +75,14 @@ def protect_bootstrap(raw):
 
 def protect_process_secrets(env):
     """Tokens and inputs the workflow hands this job."""
-    for name in ("GH_TOKEN", "INFRA_STATE_TOKEN", "INFRA_GITHUB_PROVIDER_TOKEN", "INFRA_PROJECT_AGE_KEY",
-                 "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_RUNTIME_TOKEN"):
+    for name in (
+        "GH_TOKEN",
+        "INFRA_STATE_TOKEN",
+        "INFRA_GITHUB_PROVIDER_TOKEN",
+        "INFRA_PROJECT_AGE_KEY",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "ACTIONS_RUNTIME_TOKEN",
+    ):
         protect(env.get(name))
     protect_bootstrap(env.get("INFRA_BOOTSTRAP", ""))
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
@@ -97,8 +104,13 @@ def protect_credentials(credentials):
 def forms(secret):
     """The value as it may appear quoted in a provider's response body."""
     escaped = json.dumps(secret)[1:-1]
-    return {secret, escaped, json.dumps(escaped)[1:-1], escaped.replace("/", "\\/"),
-            escaped.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")}
+    return {
+        secret,
+        escaped,
+        json.dumps(escaped)[1:-1],
+        escaped.replace("/", "\\/"),
+        escaped.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e"),
+    }
 
 
 def redacted(text):

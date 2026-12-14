@@ -24,14 +24,15 @@ def reviewed_plan(directory, prepared, plan_sha256, source_sha, review_sha256):
     directory = Path(directory)
     plan = (directory / "plan.tfplan").read_bytes()
     review = review_document((directory / "review.json").read_bytes(), review_sha256)
-    require(isinstance(review, dict) and source_sha == prepared["identity"]["source_sha"] == review.get("source_sha"),
-            "approved preview belongs to another source")
+    require(
+        isinstance(review, dict) and source_sha == prepared["identity"]["source_sha"] == review.get("source_sha"),
+        "approved preview belongs to another source",
+    )
     require(sha256(plan) == plan_sha256 == review.get("plan_sha256"), "saved plan differs from the approved plan")
     return plan, review
 
 
 class Apply(Executor):
-
     def publish(self, instance, recovery_file):
         if not self.state_file.is_file():
             return self.snapshot
@@ -39,7 +40,7 @@ class Apply(Executor):
         if self.initial is not None and state_codec.load(raw) == state_codec.load(self.initial):
             return self.snapshot
         private_write(recovery_file, sops.encrypt_recovery(self.executable, raw, self.recipients))
-        view = instance.run('show', '-json', str(self.state_file)).stdout
+        view = instance.run("show", "-json", str(self.state_file)).stdout
         self._state_view = (sha256(raw), view)
         encrypted = state_codec.encrypt_state(self.executable, raw, state_codec.load(view), self.recipients)
         published = self.store.publish(self.snapshot, encrypted)
@@ -48,20 +49,26 @@ class Apply(Executor):
 
     def apply(self, plan, review, result, recovery):
         specification = only_stack(self.prepared)
-        instance = self.stack(specification, expected=review['state_blob'])
-        result['state_setup'] = {'status': 'succeeded', 'blob': self.snapshot.blob}
+        instance = self.stack(specification, expected=review["state_blob"])
+        result["state_setup"] = {"status": "succeeded", "blob": self.snapshot.blob}
         private_write(instance.plan, plan)
-        outcome = {'id': specification['id'], 'apply': 'unknown', 'readback': 'not_run',
-                   'effects': 'unknown', 'resources': [], 'plan_sha256': sha256(plan)}
-        result['stacks'].append(outcome)
+        outcome = {
+            "id": specification["id"],
+            "apply": "unknown",
+            "readback": "not_run",
+            "effects": "unknown",
+            "resources": [],
+            "plan_sha256": sha256(plan),
+        }
+        result["stacks"].append(outcome)
         self._state_view = None
         try:
             instance.apply()
-            outcome['apply'] = 'succeeded'
+            outcome["apply"] = "succeeded"
         finally:
             try:
                 published = self.publish(instance, recovery)
-                result['state_setup']['published_blob'] = published.blob
+                result["state_setup"]["published_blob"] = published.blob
             finally:
                 try:
                     snapshot, self._state_view = self._state_view, None
@@ -71,14 +78,14 @@ class Apply(Executor):
                         if sha256(self.state_file.read_bytes()) == state_digest:
                             view = candidate
                     resources, values = instance.resources(view), instance.outputs()
-                    outcome.update(readback='succeeded', resources=resources, outputs=values)
-                    if outcome['apply'] == 'succeeded':
-                        outcome['effects'] = 'resources_present'
+                    outcome.update(readback="succeeded", resources=resources, outputs=values)
+                    if outcome["apply"] == "succeeded":
+                        outcome["effects"] = "resources_present"
                 except Exception:
-                    outcome['readback'] = 'failed'
-        require(outcome['readback'] == 'succeeded', 'apply succeeded but state readback failed')
-        results = {specification['id']: values}
-        if self.prepared['specification'].get('verification') is not None:
+                    outcome["readback"] = "failed"
+        require(outcome["readback"] == "succeeded", "apply succeeded but state readback failed")
+        results = {specification["id"]: values}
+        if self.prepared["specification"].get("verification") is not None:
             self.verify(results, review, result)
         return results, published
 
@@ -89,10 +96,17 @@ class Apply(Executor):
         try:
             verification = self.prepared["specification"]["verification"]
             path = self.scratch / "verification-input.json"
-            path.write_bytes(encoded({"operation": self.identity["operation"], "outputs": results,
-                "context": {"github.repository_id": self.identity["repository_id"]},
-                "specification": self.prepared["specification"],
-                "preview": review}))
+            path.write_bytes(
+                encoded(
+                    {
+                        "operation": self.identity["operation"],
+                        "outputs": results,
+                        "context": {"github.repository_id": self.identity["repository_id"]},
+                        "specification": self.prepared["specification"],
+                        "preview": review,
+                    }
+                )
+            )
             path.chmod(0o600)
             credentials = self.provider_credentials
             environment = process_environment(self.env) | credentials
@@ -118,7 +132,9 @@ class Apply(Executor):
             failure = "invalid_json"
             evidence = json.loads(response.stdout)
             failure = "invalid_evidence"
-            require(isinstance(evidence, dict) and evidence.get("passed") is True, "consuming verification did not pass")
+            require(
+                isinstance(evidence, dict) and evidence.get("passed") is True, "consuming verification did not pass"
+            )
         except Exception:
             receipt["verification"] = {"status": "failed", "failure": failure}
             raise
@@ -127,30 +143,43 @@ class Apply(Executor):
 
 def main():
     env, prepared, area, _, boot, config = context(require_config_pin=True)
-    require(prepared['identity']['operation'] == 'apply', 'only the authorized branch may apply')
-    approved(env['INFRA_SOURCE_BINDING'], prepared)
-    plan, review = reviewed_plan(env['INFRA_PLAN_DIRECTORY'], prepared, env['INFRA_PLAN_SHA256'],
-                                 env['INFRA_REVIEWED_SOURCE_SHA'], env['INFRA_REVIEW_SHA256'])
-    output('area', str(area))
-    identity = prepared['identity']
-    result = {'schema_version': 1, 'identity': identity, 'phase': 'apply',
-              **{key: identity[key] for key in ['repository_id', 'operation_id', 'run_id', 'run_attempt']},
-              'inventory': {'complete': False}, 'source_binding': prepared['binding'],
-              'status': 'unknown', 'state_setup': None, 'stacks': [], 'verification': {'status': 'not_run'}}
+    require(prepared["identity"]["operation"] == "apply", "only the authorized branch may apply")
+    approved(env["INFRA_SOURCE_BINDING"], prepared)
+    plan, review = reviewed_plan(
+        env["INFRA_PLAN_DIRECTORY"],
+        prepared,
+        env["INFRA_PLAN_SHA256"],
+        env["INFRA_REVIEWED_SOURCE_SHA"],
+        env["INFRA_REVIEW_SHA256"],
+    )
+    output("area", str(area))
+    identity = prepared["identity"]
+    result = {
+        "schema_version": 1,
+        "identity": identity,
+        "phase": "apply",
+        **{key: identity[key] for key in ["repository_id", "operation_id", "run_id", "run_attempt"]},
+        "inventory": {"complete": False},
+        "source_binding": prepared["binding"],
+        "status": "unknown",
+        "state_setup": None,
+        "stacks": [],
+        "verification": {"status": "not_run"},
+    }
     try:
-        executor = Apply(prepared, env, area / 'apply', 'apply', bootstrap=boot, config=config)
-        values, published = executor.apply(plan, review, result, area / 'recovery.sops.json')
-        output('outputs', encoded(values).decode())
-        output('state-commit', published.commit)
-        output('state-blob', published.blob)
-        result['status'] = 'succeeded'
-        result['inventory']['complete'] = True
+        executor = Apply(prepared, env, area / "apply", "apply", bootstrap=boot, config=config)
+        values, published = executor.apply(plan, review, result, area / "recovery.sops.json")
+        output("outputs", encoded(values).decode())
+        output("state-commit", published.commit)
+        output("state-blob", published.blob)
+        result["status"] = "succeeded"
+        result["inventory"]["complete"] = True
     except Exception:
-        result['status'] = 'failed'
+        result["status"] = "failed"
         raise
     finally:
-        private_write(area / 'apply-receipt.json', encoded(result))
+        private_write(area / "apply-receipt.json", encoded(result))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     guarded(main, diagnostics=True)

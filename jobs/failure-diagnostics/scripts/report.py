@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from typing import cast
 
 import sentry_sdk
 from sentry_sdk import logger
+from sentry_sdk.types import Event
 
 from shared import redaction, runtime, sops
 from shared.config import load_config
@@ -49,8 +51,10 @@ def failure_tags(raw):
     if not isinstance(stage, str) or stage not in STAGES:
         return {}
     tags = {"stage": stage}
-    for field, tag, minimum, maximum in [("exit_code", "exit_code", -255, 255),
-                                         ("http_status", "http.status_code", 100, 599)]:
+    for field, tag, minimum, maximum in [
+        ("exit_code", "exit_code", -255, 255),
+        ("http_status", "http.status_code", 100, 599),
+    ]:
         if field in details:
             number = details[field]
             if type(number) is not int or not minimum <= number <= maximum:
@@ -78,8 +82,11 @@ def load_sentry_dsn(env):
     with tempfile.TemporaryDirectory(dir=env.get("RUNNER_TEMP"), prefix="infra-sentry-") as workspace:
         root = Path(workspace)
         store = GitState(
-            root / "git", env.get("GITHUB_REPOSITORY_ID", "1"), env.get("GITHUB_REPOSITORY", "owner/repo"),
-            state_repository=boot.state_repository, token=env["INFRA_STATE_TOKEN"],
+            root / "git",
+            env.get("GITHUB_REPOSITORY_ID", "1"),
+            env.get("GITHUB_REPOSITORY", "owner/repo"),
+            state_repository=boot.state_repository,
+            token=env["INFRA_STATE_TOKEN"],
         )
         config = load_config(store)
         if "sentry.sops.json" not in config.files:
@@ -102,11 +109,15 @@ def _emit_failure(client, environment, common, job, tags, detail):
     attributes = common | {"job": job} | tags
     if detail:
         title += ": " + detail
-    client.capture_event({
-        "message": title, "level": "error", "tags": attributes,
-        "environment": environment,
-        "fingerprint": ["infra-workflows", job, stage],
-    })
+    client.capture_event(
+        {
+            "message": title,
+            "level": "error",
+            "tags": attributes,
+            "environment": environment,
+            "fingerprint": ["infra-workflows", job, stage],
+        }
+    )
     message = title
     if stage == "authorization":
         message += ". Use Re-run all jobs to regenerate the plan and approvals for this attempt."
@@ -115,29 +126,62 @@ def _emit_failure(client, environment, common, job, tags, detail):
 
 def report(env):
     redaction.protect_process_secrets(env)
-    failures = [(job, failure_tags(env.get(f"INFRA_{key}_FAILURE", "")),
-                 failure_detail(env.get(f"INFRA_{key}_FAILURE_DETAIL", "")))
-                for job, key in MANAGED_JOBS.items() if env.get(f"INFRA_{key}_RESULT") == "failure"]
+    failures = [
+        (
+            job,
+            failure_tags(env.get(f"INFRA_{key}_FAILURE", "")),
+            failure_detail(env.get(f"INFRA_{key}_FAILURE_DETAIL", "")),
+        )
+        for job, key in MANAGED_JOBS.items()
+        if env.get(f"INFRA_{key}_RESULT") == "failure"
+    ]
     # The hosted report also fails when it summarizes an upstream failure.
     if not failures and env.get("INFRA_REPORT_RESULT") == "failure":
         failures = [("report", {}, None)]
     if not failures:
         return
-    common = {tag: env.get(name, "") for tag, name in (("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"))
-              if re.fullmatch(r"[0-9]{1,20}", env.get(name, ""))}
+    common = {
+        tag: env.get(name, "")
+        for tag, name in (("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"))
+        if re.fullmatch(r"[0-9]{1,20}", env.get(name, ""))
+    }
     environment = "managed" if env.get("GITHUB_ACTIONS") == "true" else "local"
     try:
         dsn = load_sentry_dsn(env)
         if not dsn:
             return
-        with sentry_sdk.Client(
-            dsn=dsn, environment=environment, default_integrations=False, data_collection={}, attach_stacktrace=False,
-            max_breadcrumbs=0, auto_session_tracking=False, send_client_reports=False, shutdown_timeout=2,
-            before_send=lambda event, _: {key: event[key] for key in (
-                "event_id", "timestamp", "platform", "message", "level", "environment", "tags", "fingerprint"
-            ) if key in event},
-            before_send_log=scrub_log,
-        ) as client, sentry_sdk.new_scope() as scope:
+        with (
+            sentry_sdk.Client(
+                dsn=dsn,
+                environment=environment,
+                default_integrations=False,
+                data_collection={},
+                attach_stacktrace=False,
+                max_breadcrumbs=0,
+                auto_session_tracking=False,
+                send_client_reports=False,
+                shutdown_timeout=2,
+                before_send=lambda event, _: cast(
+                    Event,
+                    {
+                        key: event[key]
+                        for key in (
+                            "event_id",
+                            "timestamp",
+                            "platform",
+                            "message",
+                            "level",
+                            "environment",
+                            "tags",
+                            "fingerprint",
+                        )
+                        if key in event
+                    },
+                ),
+                before_send_log=scrub_log,
+            ) as client,
+            sentry_sdk.new_scope() as scope,
+        ):
             scope.set_client(client)
             for job, tags, detail in failures:
                 _emit_failure(client, environment, common, job, tags, detail)

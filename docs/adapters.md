@@ -1,6 +1,6 @@
 # OpenTofu execution
 
-Infra-workflows runs OpenTofu 1.12.3 from the consumer's one `infra/` root and
+Infra-workflows runs OpenTofu 1.12.5 from the consumer's one `infra/` root and
 its committed provider lockfile. Keep local modules and apply inputs under
 `infra/` when changes to them should trigger infrastructure review. The root
 uses the default local backend; the workflow supplies and publishes

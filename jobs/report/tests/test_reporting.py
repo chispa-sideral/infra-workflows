@@ -4,6 +4,7 @@ import copy
 import json
 from pathlib import Path
 import tempfile
+from typing import Any
 import unittest
 from unittest.mock import Mock
 
@@ -13,27 +14,62 @@ from jobs.report.scripts.report import collect, publish, render
 
 class ReportingTests(unittest.TestCase):
     def setUp(self):
-        self.env = {"GITHUB_REPOSITORY": "owner/consumer", "GITHUB_REPOSITORY_ID": "123",
-                    "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_NAME": "pull_request",
-                    "INFRA_SOURCE_SHA": "a" * 40}
-        self.stages = {key: {"result": "success", "outputs": {}}
-                       for key in ["trust-gate", "plans-preview", "scope-gate", "apply"]}
+        self.env = {
+            "GITHUB_REPOSITORY": "owner/consumer",
+            "GITHUB_REPOSITORY_ID": "123",
+            "GITHUB_RUN_ID": "7",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "INFRA_SOURCE_SHA": "a" * 40,
+        }
+        self.stages: dict[str, Any] = {
+            key: {"result": "success", "outputs": {}} for key in ["trust-gate", "plans-preview", "scope-gate", "apply"]
+        }
         for key in ["trust-gate", "scope-gate"]:
             self.stages[key]["outputs"]["decision"] = "approve"
-        self.records = {"review": {"source_sha": "a" * 40, "plan_sha256": "private-plan-digest",
-            "stacks": [{"preview": {"status": "changes",
-            "effects": {"resources": [{"address": "google_storage_bucket.example", "actions": ["create"],
-                                       "before": "not for publication"}]}}}]},
-            "effects-decision": {"decision": {"decision": "approve", "scope_assessment": "Covered",
-                "effects_assessment": "Private bucket", "reasons": ["A disposable resource"]}}}
-
+        self.records: dict[str, Any] = {
+            "review": {
+                "source_sha": "a" * 40,
+                "plan_sha256": "private-plan-digest",
+                "stacks": [
+                    {
+                        "preview": {
+                            "status": "changes",
+                            "effects": {
+                                "resources": [
+                                    {
+                                        "address": "google_storage_bucket.example",
+                                        "actions": ["create"],
+                                        "before": "not for publication",
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                ],
+            },
+            "effects-decision": {
+                "decision": {
+                    "decision": "approve",
+                    "scope_assessment": "Covered",
+                    "effects_assessment": "Private bucket",
+                    "reasons": ["A disposable resource"],
+                }
+            },
+        }
 
     def test_pr_reports_plan_and_reason_without_claiming_apply_or_exposing_plan_values(self):
         self.stages["apply"]["result"] = "skipped"
         body, passed = render(self.env, self.stages, self.records)
         self.assertTrue(passed)
-        for expected in ["google\\_storage\\_bucket.example", "create", "Private bucket",
-                         "PRs cannot apply", "fresh preview", "actions/runs/7"]:
+        for expected in [
+            "google\\_storage\\_bucket.example",
+            "create",
+            "Private bucket",
+            "PRs cannot apply",
+            "fresh preview",
+            "actions/runs/7",
+        ]:
             self.assertIn(expected, body)
         for private in ["not for publication", "private-plan-digest"]:
             self.assertNotIn(private, body)
@@ -50,9 +86,13 @@ class ReportingTests(unittest.TestCase):
         self.assertNotIn("**No infrastructure changes.**", body)
 
     def test_trust_gate_reports_only_execution_safety(self):
-        self.records["source-decision"] = {"decision": {
-            "decision": "approve", "safety_assessment": "No credential exfiltration or gate bypass found.",
-            "reasons": ["Detailed source evidence retained in receipt"]}}
+        self.records["source-decision"] = {
+            "decision": {
+                "decision": "approve",
+                "safety_assessment": "No credential exfiltration or gate bypass found.",
+                "reasons": ["Detailed source evidence retained in receipt"],
+            }
+        }
         body, passed = render(self.env, self.stages, self.records)
         self.assertTrue(passed)
         section = body.split("### Trust gate · approve")[1].split("### Scope gate")[0]
@@ -60,7 +100,9 @@ class ReportingTests(unittest.TestCase):
         self.assertNotIn("**Scope:**", section)
         self.assertNotIn("**Effects:**", section)
         self.assertNotIn("Detailed source evidence", section)
-        self.records["source-decision"]["decision"].update(decision="reject", reasons=["Untrusted hook reads credentials"])
+        self.records["source-decision"]["decision"].update(
+            decision="reject", reasons=["Untrusted hook reads credentials"]
+        )
         self.stages["trust-gate"]["outputs"]["decision"] = "reject"
         body, passed = render(self.env, self.stages, self.records)
         self.assertFalse(passed)
@@ -80,9 +122,12 @@ class ReportingTests(unittest.TestCase):
     def test_noop_never_hides_refusals_drift_or_preview_limitations(self):
         preview = self.records["review"]["stacks"][0]["preview"]
         preview.update(status="no_changes", effects={"resources": []})
-        for caveat in [{"status": "incomplete"}, {"drift_observed": True},
-                       {"limitations": ["Unknown provider effects"]},
-                       {"effects": {"resources": [{"address": "resource", "actions": ["delete"]}]}}]:
+        for caveat in [
+            {"status": "incomplete"},
+            {"drift_observed": True},
+            {"limitations": ["Unknown provider effects"]},
+            {"effects": {"resources": [{"address": "resource", "actions": ["delete"]}]}},
+        ]:
             records = copy.deepcopy(self.records)
             records["review"]["stacks"][0]["preview"].update(caveat)
             body, _ = render(self.env, self.stages, records)
@@ -105,13 +150,16 @@ class ReportingTests(unittest.TestCase):
             stages = copy.deepcopy(self.stages)
             stages["scope-gate"]["outputs"]["decision"] = decision
             self.assertFalse(render(self.env, stages, {})[1])
-        actual = {"status": "failed", "verification": {"status": "failed"}, "stacks": [
-            {"id": "default", "apply": "succeeded", "readback": "succeeded", "resources": ["owned"]}],
-            }
+        actual = {
+            "status": "failed",
+            "verification": {"status": "failed"},
+            "stacks": [{"id": "default", "apply": "succeeded", "readback": "succeeded", "resources": ["owned"]}],
+        }
         stages = copy.deepcopy(self.stages)
         stages["apply"]["result"] = "failure"
-        body, passed = render(self.env | {"GITHUB_EVENT_NAME": "push"}, stages,
-                              self.records | {"apply-receipt": actual})
+        body, passed = render(
+            self.env | {"GITHUB_EVENT_NAME": "push"}, stages, self.records | {"apply-receipt": actual}
+        )
         self.assertFalse(passed)
         self.assertIn("apply succeeded, readback succeeded", body)
         self.assertIn("verification: **failed**", body)
@@ -129,15 +177,22 @@ class ReportingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as area:
             root = Path(area)
             self.assertEqual(collect(root), {})
-            for kind, name, value in [("review", "review.json", self.records["review"]),
-                                      ("effects-decision", "decision.json", self.records["effects-decision"]),
-                                      ("source-decision", "failure.json", {"failure": "model unavailable"}),
-                                      ("apply-receipt", "unrelated.json", {"status": "ignored"})]:
+            for kind, name, value in [
+                ("review", "review.json", self.records["review"]),
+                ("effects-decision", "decision.json", self.records["effects-decision"]),
+                ("source-decision", "failure.json", {"failure": "model unavailable"}),
+                ("apply-receipt", "unrelated.json", {"status": "ignored"}),
+            ]:
                 (root / kind).mkdir()
                 (root / kind / name).write_text(json.dumps(value))
-            self.assertEqual(collect(root), {"review": self.records["review"],
-                                             "effects-decision": self.records["effects-decision"],
-                                             "source-decision": {"failure": "model unavailable"}})
+            self.assertEqual(
+                collect(root),
+                {
+                    "review": self.records["review"],
+                    "effects-decision": self.records["effects-decision"],
+                    "source-decision": {"failure": "model unavailable"},
+                },
+            )
             (root / "review" / "review.json").write_bytes(b" " * 2097153)
             with self.assertRaises(Rejected):
                 collect(root)
@@ -150,10 +205,14 @@ class ReportingTests(unittest.TestCase):
             client = Mock()
             client.get.return_value = {"state": "open", "head": {"sha": "a" * 40, "repo": {"id": 123}}}
             marker = "<!-- infra-workflows:123:12 -->"
-            client.pages.return_value = [{"id": 98, "user": {"login": "human"}, "body": marker},
-                                         {"id": 99, "user": {"login": "github-actions[bot]"}, "body": marker}]
+            client.pages.return_value = [
+                {"id": 98, "user": {"login": "human"}, "body": marker},
+                {"id": 99, "user": {"login": "github-actions[bot]"}, "body": marker},
+            ]
             self.assertEqual(publish(client, env, "results"), [12])
-            client.write.assert_called_once_with("repos/owner/consumer/issues/comments/99", marker + "\nresults", "PATCH")
+            client.write.assert_called_once_with(
+                "repos/owner/consumer/issues/comments/99", marker + "\nresults", "PATCH"
+            )
             client.reset_mock()
             client.get.return_value = {"state": "open", "head": {"sha": "b" * 40, "repo": {"id": 123}}}
             self.assertEqual(publish(client, env, "stale results"), [])
@@ -161,38 +220,91 @@ class ReportingTests(unittest.TestCase):
 
     def test_main_only_updates_prs_merged_as_this_exact_commit(self):
         client = Mock()
-        client.pages.side_effect = [[{"number": 12, "merged_at": "now", "merge_commit_sha": "a" * 40},
-                                     {"number": 13, "merged_at": "now", "merge_commit_sha": "b" * 40}], []]
+        client.pages.side_effect = [
+            [
+                {"number": 12, "merged_at": "now", "merge_commit_sha": "a" * 40},
+                {"number": 13, "merged_at": "now", "merge_commit_sha": "b" * 40},
+            ],
+            [],
+        ]
         self.assertEqual(publish(client, self.env | {"GITHUB_EVENT_NAME": "push"}, "deployed"), [12])
         self.assertIn("issues/12/comments", client.write.call_args.args[0])
 
     def test_deployment_report_layout_truncation_and_failures(self):
-        changes = [{"address": f"r.n{index}", "actions": ["create"]} for index in range(41)]
+        changes: list[dict[str, Any]] = [{"address": f"r.n{index}", "actions": ["create"]} for index in range(41)]
         changes[0] |= {"importing": {"id": {"redacted": True}}}
         changes[1] |= {"previous_address": "r.old"}
         records = {
-            "review": {"stacks": [{"preview": {
-                "status": "changes", "effects": {"resources": changes}, "drift_observed": True, "limitations": ["x"]}}]},
+            "review": {
+                "stacks": [
+                    {
+                        "preview": {
+                            "status": "changes",
+                            "effects": {"resources": changes},
+                            "drift_observed": True,
+                            "limitations": ["x"],
+                        }
+                    }
+                ]
+            },
             "source-decision": {"failure": "model unavailable"},
-            "effects-decision": {"decision": {"decision": "approve", "scope_assessment": "S",
-                                              "effects_assessment": "E", "reasons": ["r1"]}},
-            "apply-receipt": {"status": "succeeded", "verification": {"status": "passed"}, "stacks": []}}
+            "effects-decision": {
+                "decision": {
+                    "decision": "approve",
+                    "scope_assessment": "S",
+                    "effects_assessment": "E",
+                    "reasons": ["r1"],
+                }
+            },
+            "apply-receipt": {"status": "succeeded", "verification": {"status": "passed"}, "stacks": []},
+        }
         body, passed = render(self.env | {"GITHUB_EVENT_NAME": "push"}, self.stages, records)
-        rows = ["r.n0 | import (adopt existing resource), create", "r.n1 | move from r.old, create",
-                *[f"r.n{index} | create" for index in range(2, 40)]]
+        rows = [
+            "r.n0 | import (adopt existing resource), create",
+            "r.n1 | move from r.old, create",
+            *[f"r.n{index} | create" for index in range(2, 40)],
+        ]
         self.assertTrue(passed)
-        self.assertEqual(body, "\n".join([
-            "## Infrastructure deployment", "",
-            "Source `aaaaaaaaaaaa` · [Run and receipts](https://github.com/owner/consumer/actions/runs/7)", "",
-            "Stage | Result | Decision", "--- | --- | ---",
-            "Trust gate | success | approve",
-            "Infrastructure preview | success | —",
-            "Scope gate | success | approve", "Apply | success | —", "",
-            "### Proposed infrastructure", "", "Resource | Action", "--- | ---", *rows,
-            "… | 1 more in the plan review", "",
-            "**Provider drift observed.** See the plan review.", "",
-            "**Preview limitations.** See the plan review.", "",
-            "**Trust gate failed:** model unavailable", "",
-            "### Scope gate · approve", "", "**Scope:** S", "", "**Effects:** E", "", "- r1", "",
-            "### Actual result", "",
-            "Apply operation: **succeeded**. Consuming verification: **passed**.", ""]))
+        self.assertEqual(
+            body,
+            "\n".join(
+                [
+                    "## Infrastructure deployment",
+                    "",
+                    "Source `aaaaaaaaaaaa` · [Run and receipts](https://github.com/owner/consumer/actions/runs/7)",
+                    "",
+                    "Stage | Result | Decision",
+                    "--- | --- | ---",
+                    "Trust gate | success | approve",
+                    "Infrastructure preview | success | —",
+                    "Scope gate | success | approve",
+                    "Apply | success | —",
+                    "",
+                    "### Proposed infrastructure",
+                    "",
+                    "Resource | Action",
+                    "--- | ---",
+                    *rows,
+                    "… | 1 more in the plan review",
+                    "",
+                    "**Provider drift observed.** See the plan review.",
+                    "",
+                    "**Preview limitations.** See the plan review.",
+                    "",
+                    "**Trust gate failed:** model unavailable",
+                    "",
+                    "### Scope gate · approve",
+                    "",
+                    "**Scope:** S",
+                    "",
+                    "**Effects:** E",
+                    "",
+                    "- r1",
+                    "",
+                    "### Actual result",
+                    "",
+                    "Apply operation: **succeeded**. Consuming verification: **passed**.",
+                    "",
+                ]
+            ),
+        )

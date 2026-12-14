@@ -1,0 +1,16 @@
+# Tasks run on the editing host; CI runs the same check script.
+
+# Format, lint, dead-code, type, workflow and test checks. Needs OpenTofu, actionlint and age on PATH.
+check:
+    uv run --script scripts/verify.py
+
+# Create .venv with the language server and the dependencies it resolves, and enable the Claude Code Python plugin.
+claude-setup:
+    test -x .venv/bin/python || uv venv --python 3.12 .venv
+    uv pip install --quiet --python .venv --requirements scripts/test.py 'pyright==1.1.414'
+    claude plugin marketplace list --json | grep -q '"claude-plugins-official"' || claude plugin marketplace add anthropics/claude-plugins-official
+    claude plugin install pyright-lsp@claude-plugins-official --scope project
+
+# Start Claude Code with the project's language server and interpreter on PATH.
+claude *args:
+    PATH="{{justfile_directory()}}/.venv/bin:$PATH" command claude {{args}}

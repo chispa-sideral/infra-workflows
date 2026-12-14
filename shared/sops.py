@@ -36,10 +36,26 @@ def encrypt_recovery(executable, raw, recipients):
     """Keep a recoverable snapshot even when a provider schema cannot be loaded."""
     from .contracts import require
 
-    result = subprocess.run([str(executable), '--config', '/dev/null', 'encrypt', '--age', ','.join(recipients),
-                             '--input-type', 'binary', '--output-type', 'json', '/dev/stdin'],
-                            input=raw, capture_output=True, env={}, timeout=60)
-    require(result.returncode == 0, 'could not encrypt state recovery snapshot')
+    result = subprocess.run(
+        [
+            str(executable),
+            "--config",
+            "/dev/null",
+            "encrypt",
+            "--age",
+            ",".join(recipients),
+            "--input-type",
+            "binary",
+            "--output-type",
+            "json",
+            "/dev/stdin",
+        ],
+        input=raw,
+        capture_output=True,
+        env={},
+        timeout=60,
+    )
+    require(result.returncode == 0, "could not encrypt state recovery snapshot")
     return result.stdout
 
 
@@ -47,13 +63,26 @@ def decrypt_json(executable, ciphertext, identity):
     """Decrypt a SOPS-encrypted JSON config file using an age identity."""
     from .contracts import require
 
-    require(isinstance(ciphertext, bytes) and 0 < len(ciphertext) <= 131072,
-            'encrypted config missing or oversized')
-    result = subprocess.run([str(executable), '--config', '/dev/null', 'decrypt',
-                             '--input-type', 'json', '--output-type', 'json', '/dev/stdin'],
-                            input=ciphertext, capture_output=True, env={'SOPS_AGE_KEY': identity}, timeout=60)
-    require(result.returncode == 0, 'could not decrypt SOPS config')
+    require(isinstance(ciphertext, bytes) and 0 < len(ciphertext) <= 131072, "encrypted config missing or oversized")
+    result = subprocess.run(
+        [
+            str(executable),
+            "--config",
+            "/dev/null",
+            "decrypt",
+            "--input-type",
+            "json",
+            "--output-type",
+            "json",
+            "/dev/stdin",
+        ],
+        input=ciphertext,
+        capture_output=True,
+        env={"SOPS_AGE_KEY": identity},
+        timeout=60,
+    )
+    require(result.returncode == 0, "could not decrypt SOPS config")
     try:
         return json.loads(result.stdout)
     except ValueError:
-        require(False, 'decrypted SOPS config is not valid JSON')
+        require(False, "decrypted SOPS config is not valid JSON")

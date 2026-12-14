@@ -19,7 +19,7 @@ class GateTests(unittest.TestCase):
         self.git("init", "-q")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.test")
-        self.write("infra/main.tf", 'terraform {}\n')
+        self.write("infra/main.tf", "terraform {}\n")
         self.base = self.commit()
         self.event = self.root / ".git/event.json"
 
@@ -37,8 +37,10 @@ class GateTests(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def test_root_recurses_shared_local_modules_before_credentials(self):
-        self.write("infra/main.tf", 'module "test" { source = "../modules/shared" }\n'
-                                    'module "production" { source = "../modules/shared" }')
+        self.write(
+            "infra/main.tf",
+            'module "test" { source = "../modules/shared" }\nmodule "production" { source = "../modules/shared" }',
+        )
         self.write("modules/shared/main.tf", 'module "nested" { source = "../nested" }')
         self.write("modules/nested/main.tf", 'resource "terraform_data" "proof" {}')
         revision = self.commit()
@@ -55,7 +57,7 @@ class GateTests(unittest.TestCase):
             closure(self.root, self.commit())
 
     def test_dependencies_are_exact_and_unrelated_binary_is_excluded(self):
-        self.write("modules/m/main.tf", 'terraform {}')
+        self.write("modules/m/main.tf", "terraform {}")
         self.write("infra/main.tf", 'module "m" { source = "../modules/m" }')
         (self.root / "photo.bin").write_bytes(b"\xff")
         revision = self.commit()
@@ -63,25 +65,31 @@ class GateTests(unittest.TestCase):
         self.assertIn("modules/m/main.tf", selected)
         self.assertNotIn("photo.bin", selected)
         from shared.github import snapshot
+
         self.assertNotIn("photo.bin", snapshot(self.root, revision, selected))
         self.write("infra/main.tf", 'module "m" { source = "git::https://example.test/mod.git?ref=main" }')
         with self.assertRaises(Rejected):
             closure(self.root, self.commit())
 
     def test_remote_modules_fail_before_any_credential_or_model_access(self):
-        for source in ['source = "git::https://example.test/mod.git?ref=' + 'a' * 40 + '"',
-                       'source = "owner/module/provider"\n version = "1.2.3"']:
-            self.write("infra/main.tf", 'module "m" {\n' + source + '\n}')
+        for source in [
+            'source = "git::https://example.test/mod.git?ref=' + "a" * 40 + '"',
+            'source = "owner/module/provider"\n version = "1.2.3"',
+        ]:
+            self.write("infra/main.tf", 'module "m" {\n' + source + "\n}")
             with self.subTest(source=source), self.assertRaisesRegex(Rejected, "remote module bodies"):
                 closure(self.root, self.commit())
 
     def test_commented_hcl_and_json_discover_the_same_recursive_local_modules(self):
         self.write("modules/outer/main.tf", 'module "inner" { source = "../inner" }')
-        self.write("modules/inner/main.tf", 'terraform {}')
+        self.write("modules/inner/main.tf", "terraform {}")
         for name, body in [
-                ("infra/main.tf", '# module comment\nmodule "outer" {\n'
-                 '  # source comment\n  source = "../modules/outer" # inline\n}\n'),
-                ("infra/main.tf.json", json.dumps({"module": {"outer": {"source": "../modules/outer"}}}))]:
+            (
+                "infra/main.tf",
+                '# module comment\nmodule "outer" {\n  # source comment\n  source = "../modules/outer" # inline\n}\n',
+            ),
+            ("infra/main.tf.json", json.dumps({"module": {"outer": {"source": "../modules/outer"}}})),
+        ]:
             with self.subTest(name=name):
                 (self.root / "infra/main.tf").unlink(missing_ok=True)
                 (self.root / "infra/main.tf.json").unlink(missing_ok=True)
@@ -91,9 +99,11 @@ class GateTests(unittest.TestCase):
                 self.assertIn("modules/inner/main.tf", selected)
 
     def test_shared_module_is_read_once_and_only_native_files_are_parsed(self):
-        self.write("infra/main.tf", 'module "a" { source = "../modules/shared" }\n'
-                   'module "b" { source = "./../modules/shared" }')
-        self.write("modules/shared/main.tf", 'terraform {}')
+        self.write(
+            "infra/main.tf",
+            'module "a" { source = "../modules/shared" }\nmodule "b" { source = "./../modules/shared" }',
+        )
+        self.write("modules/shared/main.tf", "terraform {}")
         self.write("modules/shared/README.md", 'module "x" { source = "unreviewed/remote/module" }')
         self.write("modules/shared/nested/main.tf", 'module "x" { source = "unreviewed/remote/module" }')
         self.write("docs/notes.md", "unrelated")
@@ -102,14 +112,23 @@ class GateTests(unittest.TestCase):
             selected = closure(self.root, revision, "docs/**")
         shows = [call.args[2] for call in git.call_args_list if call.args[1] == "show"]
         self.assertEqual(shows, [revision + ":infra/main.tf", revision + ":modules/shared/main.tf"])
-        self.assertEqual(selected, {"infra/main.tf", "modules/shared/main.tf", "modules/shared/README.md",
-                                    "modules/shared/nested/main.tf", "docs/notes.md"})
+        self.assertEqual(
+            selected,
+            {
+                "infra/main.tf",
+                "modules/shared/main.tf",
+                "modules/shared/README.md",
+                "modules/shared/nested/main.tf",
+                "docs/notes.md",
+            },
+        )
 
     def test_module_sources_reject_dynamic_and_escaping_paths(self):
         for source, message in [
-                ('"${var.module_source}"', "module source must be literal"),
-                ('"../../outside"', "local module escapes repository")]:
+            ('"${var.module_source}"', "module source must be literal"),
+            ('"../../outside"', "local module escapes repository"),
+        ]:
             with self.subTest(source=source):
-                self.write("infra/main.tf", 'module "m" { source = ' + source + ' }')
+                self.write("infra/main.tf", 'module "m" { source = ' + source + " }")
                 with self.assertRaisesRegex(Rejected, message):
                     closure(self.root, self.commit())

@@ -9,16 +9,20 @@ import subprocess
 
 from .contracts import require
 
-BRANCH = 'refs/heads/state'
-CONFIG_BRANCH = 'refs/heads/main'
-OID = re.compile(r'[0-9a-f]{40}')
-REPO_PATTERN = re.compile(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+')
+BRANCH = "refs/heads/state"
+CONFIG_BRANCH = "refs/heads/main"
+OID = re.compile(r"[0-9a-f]{40}")
+REPO_PATTERN = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
 
 
 def remote_url(state_repository):
-    require(isinstance(state_repository, str) and REPO_PATTERN.fullmatch(state_repository)
-            and state_repository.split('/', 1)[1] not in {'.', '..'}, 'invalid state repository')
-    return f'https://github.com/{state_repository}.git'
+    require(
+        isinstance(state_repository, str)
+        and REPO_PATTERN.fullmatch(state_repository)
+        and state_repository.split("/", 1)[1] not in {".", ".."},
+        "invalid state repository",
+    )
+    return f"https://github.com/{state_repository}.git"
 
 
 @dataclass(frozen=True)
@@ -29,105 +33,136 @@ class Snapshot:
 
 
 def private_write(path, contents):
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
         stream.write(contents)
 
 
 class GitState:
     def __init__(self, workspace, repository_id, repository, *, state_repository, token=None, remote=None):
-        require(re.fullmatch(r'[1-9][0-9]*', repository_id), 'invalid state repository ID')
-        require(re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+', repository), 'invalid state repository')
+        require(re.fullmatch(r"[1-9][0-9]*", repository_id), "invalid state repository ID")
+        require(re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository), "invalid state repository")
         expected_remote = remote_url(state_repository)
         actual_remote = expected_remote if remote is None else remote
         self.state_repository = state_repository
-        self.prefix = f'state/{repository_id}-'
-        self.path = self.prefix + repository.replace('/', '-').lower() + '.enc.tfstate'
+        self.prefix = f"state/{repository_id}-"
+        self.path = self.prefix + repository.replace("/", "-").lower() + ".enc.tfstate"
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(mode=0o700)
-        self.env = {'PATH': os.environ['PATH'], 'GIT_TERMINAL_PROMPT': '0', 'GIT_CONFIG_NOSYSTEM': '1',
-                    'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_COUNT': '0'}
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_COUNT": "0",
+        }
         if token is not None:
-            require(actual_remote == expected_remote and token.strip() and '\n' not in token,
-                    'invalid Git state credential')
-            auth = b64encode(('x-access-token:' + token.strip()).encode()).decode()
-            self.env.update(GIT_CONFIG_COUNT='2', GIT_CONFIG_KEY_0='http.https://github.com/.extraHeader',
-                            GIT_CONFIG_VALUE_0='Authorization: Basic ' + auth,
-                            GIT_CONFIG_KEY_1='http.followRedirects', GIT_CONFIG_VALUE_1='false')
-        self.git('init', '--quiet')
-        self.git('remote', 'add', 'origin', actual_remote)
+            require(
+                actual_remote == expected_remote and token.strip() and "\n" not in token, "invalid Git state credential"
+            )
+            auth = b64encode(("x-access-token:" + token.strip()).encode()).decode()
+            self.env.update(
+                GIT_CONFIG_COUNT="2",
+                GIT_CONFIG_KEY_0="http.https://github.com/.extraHeader",
+                GIT_CONFIG_VALUE_0="Authorization: Basic " + auth,
+                GIT_CONFIG_KEY_1="http.followRedirects",
+                GIT_CONFIG_VALUE_1="false",
+            )
+        self.git("init", "--quiet")
+        self.git("remote", "add", "origin", actual_remote)
 
     def git(self, *args, data=None, can_fail=False):
-        result = subprocess.run(['git', *args], cwd=self.workspace, env=self.env, input=data,
-                                capture_output=True, timeout=90)
+        result = subprocess.run(
+            ["git", *args], cwd=self.workspace, env=self.env, input=data, capture_output=True, timeout=90
+        )
         if can_fail:
             return result.returncode == 0
-        require(result.returncode == 0, f'Git state {args[0]} failed')
+        require(result.returncode == 0, f"Git state {args[0]} failed")
         return result.stdout
 
-    def _fetch_branch(self, branch, commit=''):
-        require(not commit or OID.fullmatch(commit), 'invalid Git commit')
-        self.git('fetch', '--quiet', '--depth=1', 'origin', branch)
-        selected = self.git('rev-parse', 'FETCH_HEAD').decode().strip()
+    def _fetch_branch(self, branch, commit=""):
+        require(not commit or OID.fullmatch(commit), "invalid Git commit")
+        self.git("fetch", "--quiet", "--depth=1", "origin", branch)
+        selected = self.git("rev-parse", "FETCH_HEAD").decode().strip()
         if commit and commit != selected:
-            shallow = self.git('rev-parse', '--is-shallow-repository').strip() == b'true'
-            options = ['--unshallow'] if shallow else []
-            self.git('fetch', '--quiet', *options, 'origin', branch)
-            require(self.git('merge-base', '--is-ancestor', commit, 'FETCH_HEAD', can_fail=True),
-                    'requested commit is outside the branch history')
+            shallow = self.git("rev-parse", "--is-shallow-repository").strip() == b"true"
+            options = ["--unshallow"] if shallow else []
+            self.git("fetch", "--quiet", *options, "origin", branch)
+            require(
+                self.git("merge-base", "--is-ancestor", commit, "FETCH_HEAD", can_fail=True),
+                "requested commit is outside the branch history",
+            )
             selected = commit
         return selected
 
-    def read_config(self, commit=''):
+    def read_config(self, commit=""):
         """Fetch `config/` blobs from the protected `main` branch (at tip or pinned commit)."""
         selected = self._fetch_branch(CONFIG_BRANCH, commit)
         files = {}
-        for entry in self.git('ls-tree', '-rz', selected, '--', 'config/').split(b'\0'):
+        for entry in self.git("ls-tree", "-rz", selected, "--", "config/").split(b"\0"):
             if not entry:
                 continue
-            fields, path = entry.decode().split('\t', 1)
-            rel = path.removeprefix('config/')
-            if '/' in rel:
+            fields, path = entry.decode().split("\t", 1)
+            rel = path.removeprefix("config/")
+            if "/" in rel:
                 continue
             mode, kind, blob = fields.split()
-            require(mode == '100644' and kind == 'blob' and OID.fullmatch(blob), 'invalid Git config entry')
-            size = int(self.git('cat-file', '-s', blob).decode().strip())
-            require(0 <= size <= 131072, 'Git config file exceeds size limit')
-            files[rel] = self.git('cat-file', 'blob', blob)
+            require(mode == "100644" and kind == "blob" and OID.fullmatch(blob), "invalid Git config entry")
+            size = int(self.git("cat-file", "-s", blob).decode().strip())
+            require(0 <= size <= 131072, "Git config file exceeds size limit")
+            files[rel] = self.git("cat-file", "blob", blob)
         return selected, files
 
-    def snapshot(self, commit=''):
+    def snapshot(self, commit=""):
         selected = self._fetch_branch(BRANCH, commit)
         paths = []
-        for entry in self.git('ls-tree', '-rz', selected, '--', 'state/').split(b'\0'):
+        for entry in self.git("ls-tree", "-rz", selected, "--", "state/").split(b"\0"):
             if not entry:
                 continue
-            fields, path = entry.decode().split('\t', 1)
-            if path.startswith(self.prefix) and path.endswith('.enc.tfstate') and '/' not in path.removeprefix('state/'):
+            fields, path = entry.decode().split("\t", 1)
+            if (
+                path.startswith(self.prefix)
+                and path.endswith(".enc.tfstate")
+                and "/" not in path.removeprefix("state/")
+            ):
                 mode, kind, blob = fields.split()
-                require(mode == '100644' and kind == 'blob' and OID.fullmatch(blob), 'invalid Git state entry')
+                require(mode == "100644" and kind == "blob" and OID.fullmatch(blob), "invalid Git state entry")
                 paths.append((path, blob))
-        require(len(paths) < 2, 'multiple state files use the same repository ID')
-        path, blob = paths[0] if paths else (self.path, '')
+        require(len(paths) < 2, "multiple state files use the same repository ID")
+        path, blob = paths[0] if paths else (self.path, "")
         return Snapshot(selected, blob, path)
 
     def read(self, snapshot):
-        return self.git('cat-file', 'blob', snapshot.blob) if snapshot.blob else None
+        return self.git("cat-file", "blob", snapshot.blob) if snapshot.blob else None
 
     def publish(self, expected, data):
         """Retry only branch advances that leave the consumer's blob unchanged."""
-        new_blob = self.git('hash-object', '-w', '--stdin', data=data).decode().strip()
+        new_blob = self.git("hash-object", "-w", "--stdin", data=data).decode().strip()
         for _ in range(4):
             current = self.snapshot()
             if current.blob == new_blob and current.path == self.path:
                 return current
-            require(current.blob == expected.blob, 'consumer state changed while publishing')
-            self.git('read-tree', current.commit)
+            require(current.blob == expected.blob, "consumer state changed while publishing")
+            self.git("read-tree", current.commit)
             if current.blob and current.path != self.path:
-                self.git('update-index', '--force-remove', '--', current.path)
-            self.git('update-index', '--add', '--cacheinfo', '100644', new_blob, self.path)
-            tree = self.git('write-tree').decode().strip()
-            commit = self.git('-c', 'user.name=infra-workflows', '-c', 'user.email=infra-workflows@users.noreply.github.com',
-                              'commit-tree', tree, '-p', current.commit, '-m', 'Store ' + self.path).decode().strip()
-            if self.git('push', '--quiet', 'origin', commit + ':' + BRANCH, can_fail=True):
+                self.git("update-index", "--force-remove", "--", current.path)
+            self.git("update-index", "--add", "--cacheinfo", "100644", new_blob, self.path)
+            tree = self.git("write-tree").decode().strip()
+            commit = (
+                self.git(
+                    "-c",
+                    "user.name=infra-workflows",
+                    "-c",
+                    "user.email=infra-workflows@users.noreply.github.com",
+                    "commit-tree",
+                    tree,
+                    "-p",
+                    current.commit,
+                    "-m",
+                    "Store " + self.path,
+                )
+                .decode()
+                .strip()
+            )
+            if self.git("push", "--quiet", "origin", commit + ":" + BRANCH, can_fail=True):
                 return Snapshot(commit, new_blob, self.path)
-        require(False, 'could not publish encrypted state')
+        require(False, "could not publish encrypted state")

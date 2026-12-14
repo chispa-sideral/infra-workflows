@@ -253,7 +253,7 @@ committed file already holds the same values, it uploads nothing.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: {persist-credentials: false}
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
-        with: {tofu_version: 1.12.3, tofu_wrapper: false}
+        with: {tofu_version: 1.12.5, tofu_wrapper: false}
       - name: Install SOPS
         run: |
           install -d "$RUNNER_TEMP/bin"
@@ -454,7 +454,7 @@ target directory and renames it into place once the transfer succeeded.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: {persist-credentials: false}
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
-        with: {tofu_version: 1.12.3, tofu_wrapper: false}
+        with: {tofu_version: 1.12.5, tofu_wrapper: false}
       # Install SOPS with the same step as in the SOPS example.
       - env:
           STATE: ${{ steps.state.outputs.path }}

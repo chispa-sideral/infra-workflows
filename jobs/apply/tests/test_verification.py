@@ -28,24 +28,29 @@ class VerificationTests(unittest.TestCase):
         self.private = "private-output-sentinel"
         self.token = "provider-token-sentinel"
         self.executor = object.__new__(apply.Apply)
-        self.executor.prepared = {"specification": {
-            "verification": {"tool": "python", "file": "infra/verify.py"}}}
+        self.executor.prepared = {"specification": {"verification": {"tool": "python", "file": "infra/verify.py"}}}
         self.executor.root = root / "apply-source"
         (self.executor.root / "infra").mkdir(parents=True)
         self.executor.scratch = root
         self.executor.identity = {"operation": "apply", "repository_id": "123"}
-        self.executor.env = dict(os.environ, INFRA_STATE_TOKEN="native-state-test-capability-000000000",
-                                 INFRA_PLAN_KEY="unselected-plan-key-sentinel",
-                                 EXAMPLE_API_TOKEN="ambient-token", GH_TOKEN="unselected-token-sentinel",
-                                 ACTIONS_ID_TOKEN_REQUEST_TOKEN="unselected-oidc-bearer")
+        self.executor.env = dict(
+            os.environ,
+            INFRA_STATE_TOKEN="native-state-test-capability-000000000",
+            INFRA_PLAN_KEY="unselected-plan-key-sentinel",
+            EXAMPLE_API_TOKEN="ambient-token",
+            GH_TOKEN="unselected-token-sentinel",
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN="unselected-oidc-bearer",
+        )
         self.executor.provider_credentials = {"EXAMPLE_API_TOKEN": self.token}
-        self.receipt = {"stacks": [{"apply": "succeeded", "readback": "succeeded",
-                                   "state": {"after": "acknowledged-generation"}}],
-                        "verification": {"status": "not_run"}}
+        self.receipt = {
+            "stacks": [{"apply": "succeeded", "readback": "succeeded", "state": {"after": "acknowledged-generation"}}],
+            "verification": {"status": "not_run"},
+        }
 
     def invoke(self):
-        self.executor.prepared["sources"] = {"infra/verify.py": self.verifier.read_text()} \
-            if self.verifier.is_file() else {}
+        self.executor.prepared["sources"] = (
+            {"infra/verify.py": self.verifier.read_text()} if self.verifier.is_file() else {}
+        )
         self.executor.verify({"default": {"public": "output"}}, {}, self.receipt)
 
     def assert_failure(self, exception, category):
@@ -62,10 +67,11 @@ class VerificationTests(unittest.TestCase):
 
     def test_child_failure_cannot_publish_stdout_stderr_or_exception_text(self):
         self.verifier.write_text(
-            'import os, sys\n'
+            "import os, sys\n"
             'print(os.environ["EXAMPLE_API_TOKEN"])\n'
             'print("private-output-sentinel", file=sys.stderr)\n'
-            'sys.exit(17)\n')
+            "sys.exit(17)\n"
+        )
         self.assert_failure(ToolFailure, "process_failed")
         stderr = io.StringIO()
         with redirect_stderr(stderr), self.assertRaises(SystemExit):
@@ -80,10 +86,13 @@ class VerificationTests(unittest.TestCase):
             ('print("not-json")\n', ValueError, "invalid_json"),
             ('import sys; sys.stdout.buffer.write(b"\\xff")\n', UnicodeError, "invalid_json"),
             ('print("[]")\n', Rejected, "invalid_evidence"),
-            ('print(\'{"passed": false}\')\n', Rejected, "invalid_evidence"),
+            ("print('{\"passed\": false}')\n", Rejected, "invalid_evidence"),
             ('print("x" * 65537)\n', Rejected, "evidence_too_large"),
-            ('import json, os; print(json.dumps({"passed": True, "leak": os.environ["EXAMPLE_API_TOKEN"]}))\n',
-             Rejected, "private_evidence_rejected"),
+            (
+                'import json, os; print(json.dumps({"passed": True, "leak": os.environ["EXAMPLE_API_TOKEN"]}))\n',
+                Rejected,
+                "private_evidence_rejected",
+            ),
         ]
         for source, exception, category in cases:
             with self.subTest(category=category, source=source):
@@ -91,11 +100,15 @@ class VerificationTests(unittest.TestCase):
                 self.assert_failure(exception, category)
 
     def test_process_start_timeout_and_unexpected_failures_do_not_serialize_diagnostics(self):
-        self.verifier.write_text('print(\'{"passed": true}\')\n')
-        timeout = subprocess.TimeoutExpired([self.token], 1200, output=self.token.encode(), stderr=self.private.encode())
-        for error, category in [(OSError(self.token), "process_start_failed"),
-                                (timeout, "process_timeout"),
-                                (RuntimeError(self.private), "verification_failed")]:
+        self.verifier.write_text("print('{\"passed\": true}')\n")
+        timeout = subprocess.TimeoutExpired(
+            [self.token], 1200, output=self.token.encode(), stderr=self.private.encode()
+        )
+        for error, category in [
+            (OSError(self.token), "process_start_failed"),
+            (timeout, "process_timeout"),
+            (RuntimeError(self.private), "verification_failed"),
+        ]:
             with self.subTest(category=category), patch.object(apply, "command", side_effect=error):
                 self.assert_failure(type(error), category)
 
@@ -110,12 +123,12 @@ class VerificationTests(unittest.TestCase):
         (self.executor.root / "infra/verify.py").write_text("raise SystemExit(19)\n")
         (self.executor.root / "infra/terraform.tfstate").touch()
         self.verifier.write_text(
-            'import json, os, pathlib, stat, sys\n'
+            "import json, os, pathlib, stat, sys\n"
             'assert pathlib.Path("infra/verify.py").resolve() == pathlib.Path(__file__).resolve()\n'
             'assert not pathlib.Path("infra/terraform.tfstate").exists()\n'
-            'path = pathlib.Path(sys.argv[1])\n'
-            'assert stat.S_IMODE(path.stat().st_mode) == 0o600\n'
-            'value = json.loads(path.read_text())\n'
+            "path = pathlib.Path(sys.argv[1])\n"
+            "assert stat.S_IMODE(path.stat().st_mode) == 0o600\n"
+            "value = json.loads(path.read_text())\n"
             'assert "private_outputs" not in value\n'
             'assert value["outputs"]["default"]["public"] == "output"\n'
             'assert value["operation"] == "apply"\n'
@@ -124,11 +137,13 @@ class VerificationTests(unittest.TestCase):
             'assert "INFRA_STATE_TOKEN" not in os.environ\n'
             'assert "INFRA_PLAN_KEY" not in os.environ and "TF_ENCRYPTION" not in os.environ\n'
             'assert "GH_TOKEN" not in os.environ\n'
-            'print(json.dumps({"passed": True, "readback": "confirmed"}))\n')
+            'print(json.dumps({"passed": True, "readback": "confirmed"}))\n'
+        )
         with patch.object(apply, "command", wraps=apply.command) as command:
             self.invoke()
         _, cwd, environment = command.call_args.args
         self.assertNotEqual(cwd, self.executor.root)
         self.assertEqual(environment, process_environment(self.executor.env) | self.executor.provider_credentials)
-        self.assertEqual(self.receipt["verification"],
-                         {"status": "succeeded", "evidence": {"passed": True, "readback": "confirmed"}})
+        self.assertEqual(
+            self.receipt["verification"], {"status": "succeeded", "evidence": {"passed": True, "readback": "confirmed"}}
+        )

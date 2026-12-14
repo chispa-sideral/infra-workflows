@@ -3,12 +3,90 @@
   "extends": [
     "config:recommended"
   ],
+  "pep723": {
+    "managerFilePatterns": [
+      "/\\.py$/"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "OpenTofu version pinned in the adapter and workflow/action setup steps",
+      "managerFilePatterns": [
+        "/^shared/opentofu\\.py$/",
+        "/^\\.github/workflows/checks\\.yml$/",
+        "/^jobs/(?:apply|plans-preview)/action\\.yml$/"
+      ],
+      "matchStrings": [
+        "version == \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\", \"unsupported OpenTofu version\"",
+        "tofu_version:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "opentofu",
+      "packageNameTemplate": "opentofu/opentofu",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "description": "Python version pinned on astral-sh/setup-uv steps",
+      "managerFilePatterns": [
+        "/^\\.github/(?:workflows|actions)/.+\\.yml$/",
+        "/^jobs/.+/action\\.yml$/"
+      ],
+      "matchStrings": [
+        "python-version:\\s*'(?<currentValue>\\d+\\.\\d+)'"
+      ],
+      "depNameTemplate": "python",
+      "datasourceTemplate": "python-version"
+    },
+    {
+      "customType": "regex",
+      "description": "actionlint installed by the checks workflow",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/checks\\.yml$/"
+      ],
+      "matchStrings": [
+        "go install github\\.com/(?<depName>rhysd/actionlint)/cmd/actionlint@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "SOPS release binary and its SHA-256",
+      "managerFilePatterns": [
+        "/^shared/sops\\.py$/"
+      ],
+      "matchStrings": [
+        "SOPS_ASSET = \"https://github\\.com/(?<depName>getsops/sops)/releases/download/(?<currentValue>v[^/\"]+)/sops-v[^/\"]+\\.linux\\.amd64\"\\nSOPS_SHA256 = \"(?<currentDigest>[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "autoReplaceStringTemplate": "SOPS_ASSET = \"https://github.com/{{{depName}}}/releases/download/{{{newValue}}}/sops-{{{newValue}}}.linux.amd64\"\nSOPS_SHA256 = \"{{{newDigest}}}\""
+    },
+    {
+      "customType": "regex",
+      "description": "Python tools pinned in justfile recipes",
+      "managerFilePatterns": [
+        "/^justfile$/"
+      ],
+      "matchStrings": [
+        "'(?<depName>[A-Za-z0-9._-]+)==(?<currentValue>[^']+)'"
+      ],
+      "datasourceTemplate": "pypi"
+    }
+  ],
   "packageRules": [
     {
       "matchManagers": [
         "github-actions"
       ],
       "groupName": "GitHub Actions"
+    },
+    {
+      "description": "One PR moves the installed and the accepted OpenTofu version together",
+      "matchDepNames": [
+        "opentofu"
+      ],
+      "groupName": "OpenTofu"
     }
   ]
 }
