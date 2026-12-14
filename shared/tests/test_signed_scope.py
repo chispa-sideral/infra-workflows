@@ -1,5 +1,6 @@
 """Native signature and Git-tree authority negatives, without live credentials."""
 
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,13 +20,20 @@ class SignedScopeTests(unittest.TestCase):
         cls.root = Path(cls.area.name)
         cls.key = cls.root / "signing-key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(cls.key)], check=True)
-        cls.signers = b"owner namespaces=\"" + NAMESPACE.encode() + b"\" " + cls.key.with_suffix(".pub").read_bytes()
-        cls.expected = {"repository": "example/project", "repository_id": "123", "owner_id": "456",
-                        "ref": "refs/heads/main"}
+        cls.signers = b'owner namespaces="' + NAMESPACE.encode() + b'" ' + cls.key.with_suffix(".pub").read_bytes()
+        cls.expected = {
+            "repository": "example/project",
+            "repository_id": "123",
+            "owner_id": "456",
+            "ref": "refs/heads/main",
+        }
         # Already-signed scopes carry both fields: `environment` is ignored, the root is always infra.
         cls.fixed = {"environment": "production", "infrastructure_path": "infra"}
-        cls.raw = ("---\n" + yaml.safe_dump({"schema_version": 1, **cls.expected, **cls.fixed})
-                   + "---\nMaintain the disposable fixture and issue its scoped credentials.\n").encode()
+        cls.raw = (
+            "---\n"
+            + yaml.safe_dump({"schema_version": 1, **cls.expected, **cls.fixed})
+            + "---\nMaintain the disposable fixture and issue its scoped credentials.\n"
+        ).encode()
         cls.signature = cls.sign(cls.raw)
 
     @classmethod
@@ -34,8 +42,12 @@ class SignedScopeTests(unittest.TestCase):
 
     @classmethod
     def sign(cls, raw):
-        result = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(cls.key), "-n", NAMESPACE],
-                                input=raw, capture_output=True, check=True)
+        result = subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-f", str(cls.key), "-n", NAMESPACE],
+            input=raw,
+            capture_output=True,
+            check=True,
+        )
         return result.stdout
 
     def test_exact_document_and_every_context_field_are_bound(self):
@@ -53,8 +65,11 @@ class SignedScopeTests(unittest.TestCase):
 
     def test_ref_rule_and_signed_ref_binding(self):
         for ref in ["refs/heads/-x", "refs/heads/a//b", "refs/heads/./x", "refs/heads/x.lock", "refs/tags/v1"]:
-            raw = ("---\n" + yaml.safe_dump({"schema_version": 1, **self.expected, **self.fixed, "ref": ref})
-                   + "---\nScope.\n").encode()
+            raw = (
+                "---\n"
+                + yaml.safe_dump({"schema_version": 1, **self.expected, **self.fixed, "ref": ref})
+                + "---\nScope.\n"
+            ).encode()
             with self.subTest(ref=ref), self.assertRaisesRegex(Rejected, "invalid scope ref"):
                 document(raw, {k: v for k, v in self.expected.items() if k != "ref"})
         with self.assertRaisesRegex(Rejected, "another execution context"):
@@ -67,17 +82,26 @@ class SignedScopeTests(unittest.TestCase):
 
     def test_environment_is_ignored_and_the_root_is_always_infra(self):
         for environment in ["default", "production", "Anything"]:
-            raw = ("---\n" + yaml.safe_dump({"schema_version": 1, **self.expected, **self.fixed,
-                                             "environment": environment}) + "---\nScope.\n").encode()
+            raw = (
+                "---\n"
+                + yaml.safe_dump({"schema_version": 1, **self.expected, **self.fixed, "environment": environment})
+                + "---\nScope.\n"
+            ).encode()
             with self.subTest(environment=environment):
                 self.assertEqual(document(raw, self.expected)[0]["environment"], environment)
         for root in ["infra/production", "infra/", "other", ""]:
-            raw = ("---\n" + yaml.safe_dump({"schema_version": 1, **self.expected, **self.fixed,
-                                             "infrastructure_path": root}) + "---\nScope.\n").encode()
+            raw = (
+                "---\n"
+                + yaml.safe_dump({"schema_version": 1, **self.expected, **self.fixed, "infrastructure_path": root})
+                + "---\nScope.\n"
+            ).encode()
             with self.subTest(root=root), self.assertRaisesRegex(Rejected, "infrastructure_path must be infra"):
                 document(raw, self.expected)
-        without = ("---\n" + yaml.safe_dump({"schema_version": 1, **self.expected, "infrastructure_path": "infra"})
-                   + "---\nScope.\n").encode()
+        without = (
+            "---\n"
+            + yaml.safe_dump({"schema_version": 1, **self.expected, "infrastructure_path": "infra"})
+            + "---\nScope.\n"
+        ).encode()
         with self.assertRaisesRegex(Rejected, "frontmatter fields"):
             document(without, self.expected)
         with self.assertRaisesRegex(Rejected, "complete admitted scope context"):
@@ -89,28 +113,40 @@ class SignedScopeTests(unittest.TestCase):
         wrong = b"owner " + other.with_suffix(".pub").read_bytes()
         with self.assertRaises(Rejected):
             verify(self.raw, self.signature, wrong, self.expected)
-        result = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(self.key), "-n", "another-product"],
-                                input=self.raw, capture_output=True, check=True)
+        result = subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-f", str(self.key), "-n", "another-product"],
+            input=self.raw,
+            capture_output=True,
+            check=True,
+        )
         with self.assertRaises(Rejected):
             verify(self.raw, result.stdout, self.signers, self.expected)
 
     def test_duplicate_extra_untyped_and_unbounded_scope_refused(self):
-        for raw in [self.raw.replace(b"schema_version: 1", b"schema_version: 1\nschema_version: 1"),
-                    self.raw.replace(b"schema_version: 1", b"schema_version: true"),
-                    self.raw.replace(b"schema_version: 1", b"schema_version: 1\ncredentials: broad"),
-                    self.raw.replace(b"'123'", b"123"), b"x" * 16385, b"\xff", b"unsigned text"]:
+        for raw in [
+            self.raw.replace(b"schema_version: 1", b"schema_version: 1\nschema_version: 1"),
+            self.raw.replace(b"schema_version: 1", b"schema_version: true"),
+            self.raw.replace(b"schema_version: 1", b"schema_version: 1\ncredentials: broad"),
+            self.raw.replace(b"'123'", b"123"),
+            b"x" * 16385,
+            b"\xff",
+            b"unsigned text",
+        ]:
             with self.subTest(raw=raw[:80]), self.assertRaises(Rejected):
                 document(raw, self.expected)
 
     def test_signed_scopes_reject_retired_issuer_fields(self):
-        for version, retired in [(2, {"credentials": [], "adopt": {}, "provider_secret_inputs": []}),
-                                 (3, {"tokens_sha256": "a" * 64})]:
+        for version, retired in [
+            (2, {"credentials": [], "adopt": {}, "provider_secret_inputs": []}),
+            (3, {"tokens_sha256": "a" * 64}),
+        ]:
             header = {"schema_version": version, **self.expected, **self.fixed}
             scope = ("---\n" + yaml.safe_dump(header) + "---\nManage project infrastructure.\n").encode()
             self.assertEqual(verify(scope, self.sign(scope), self.signers, self.expected)["context"], header)
             for field, value in retired.items():
-                raw = ("---\n" + yaml.safe_dump(header | {field: value})
-                       + "---\nManage project infrastructure.\n").encode()
+                raw = (
+                    "---\n" + yaml.safe_dump(header | {field: value}) + "---\nManage project infrastructure.\n"
+                ).encode()
                 with self.subTest(field=field), self.assertRaisesRegex(Rejected, "invalid scope frontmatter fields"):
                     verify(raw, self.sign(raw), self.signers, self.expected)
 
@@ -123,11 +159,23 @@ class SignedScopeTests(unittest.TestCase):
             scope.with_suffix(".md.sig").write_bytes(self.signature)
 
             def git(*args):
-                return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.DEVNULL).decode().strip()
+                return (
+                    subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.DEVNULL).decode().strip()
+                )
 
             git("init", "-q")
             git("add", ".")
-            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+            git(
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "fixture",
+            )
             revision = git("rev-parse", "HEAD")
             scope.write_text("dirty and unapproved")
             grant = from_commit(root, revision, self.signers, self.expected)
@@ -143,18 +191,28 @@ class SignedScopeTests(unittest.TestCase):
                 reviewer_model="",
                 files={},
             )
-            env = {"INFRA_IMPLEMENTATION_SHA": "b" * 40, "INFRA_OPERATION": "apply",
-                   "GITHUB_REPOSITORY": "example/project", "INFRA_CONSUMER": str(root),
-                   "GITHUB_REPOSITORY_OWNER_ID": "456", "GITHUB_REF": "refs/heads/main"}
+            env = {
+                "INFRA_IMPLEMENTATION_SHA": "b" * 40,
+                "INFRA_OPERATION": "apply",
+                "GITHUB_REPOSITORY": "example/project",
+                "INFRA_CONSUMER": str(root),
+                "GITHUB_REPOSITORY_OWNER_ID": "456",
+                "GITHUB_REF": "refs/heads/main",
+            }
 
             class GitHub:
                 head = revision
                 tree = []
 
                 def run_identity(self, _env, _impl, _op, *, workflow_repository, state_repository, config_commit):
-                    return {"source_sha": revision, "repository_id": "123", "operation": "apply",
-                            "workflow_repository": workflow_repository, "state_repository": state_repository,
-                            "config_commit": config_commit}
+                    return {
+                        "source_sha": revision,
+                        "repository_id": "123",
+                        "operation": "apply",
+                        "workflow_repository": workflow_repository,
+                        "state_repository": state_repository,
+                        "config_commit": config_commit,
+                    }
 
                 def get(self, path):
                     if "/git/trees/" in path:
@@ -168,18 +226,25 @@ class SignedScopeTests(unittest.TestCase):
             # Downstream stages must require non-empty matching binding and config commit.
             with self.assertRaisesRegex(Rejected, "authorization differs"):
                 authorize(env, github, cfg, require_binding=True)
-            self.assertEqual(authorize(env | {"INFRA_AUTHORIZATION_BINDING": binding}, github, cfg, require_binding=True)[2], binding)
-            cfg_other_commit = TenantConfig(**(cfg.__dict__ | {"config_commit": "f" * 40}))
+            self.assertEqual(
+                authorize(env | {"INFRA_AUTHORIZATION_BINDING": binding}, github, cfg, require_binding=True)[2], binding
+            )
+            cfg_other_commit = replace(cfg, config_commit="f" * 40)
             with self.assertRaisesRegex(Rejected, "authorization differs"):
-                authorize(env | {"INFRA_AUTHORIZATION_BINDING": binding}, github, cfg_other_commit, require_binding=True)
+                authorize(
+                    env | {"INFRA_AUTHORIZATION_BINDING": binding}, github, cfg_other_commit, require_binding=True
+                )
 
             with self.assertRaisesRegex(Rejected, "another execution context"):
                 authorize(env | {"GITHUB_REPOSITORY_OWNER_ID": "789"}, github, cfg)
             with self.assertRaisesRegex(Rejected, "outside standing authority"):
                 authorize(env | {"GITHUB_REF": "refs/heads/other"}, github, cfg)
             with self.assertRaisesRegex(Rejected, "outside standing authority"):
-                authorize(env | {"INFRA_OPERATION": "preview", "GITHUB_REF": "refs/pull/1/merge",
-                                 "GITHUB_BASE_REF": "other"}, github, cfg)
+                authorize(
+                    env | {"INFRA_OPERATION": "preview", "GITHUB_REF": "refs/pull/1/merge", "GITHUB_BASE_REF": "other"},
+                    github,
+                    cfg,
+                )
             github.head = "c" * 40
             with self.assertRaisesRegex(Rejected, "reviewed infrastructure changed"):
                 authorize(env, github, cfg)
@@ -188,38 +253,56 @@ class SignedScopeTests(unittest.TestCase):
             scope.unlink()
             scope.symlink_to("outside")
             git("add", ".")
-            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "symlink")
+            git(
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "symlink",
+            )
             with self.assertRaisesRegex(Rejected, "regular Git blobs"):
                 from_commit(root, git("rev-parse", "HEAD"), self.signers, self.expected)
 
 
-KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMdsSyntheticKeyForTestsOnly000000000000000'
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMdsSyntheticKeyForTestsOnly000000000000000"
 
 
 class AuthorityTests(unittest.TestCase):
     def test_load_needs_a_checkout_and_valid_repository(self):
         valid = f'owner namespaces="infra-workflows-scope" {KEY}\n'.encode()
-        with self.assertRaisesRegex(Rejected, 'consumer checkout required'):
-            load(valid, 'example/consumer')
-        for repository in ['../project', 'example/..', 'example']:
+        with self.assertRaisesRegex(Rejected, "consumer checkout required"):
+            load(valid, "example/consumer")
+        for repository in ["../project", "example/..", "example"]:
             with self.subTest(repository=repository), self.assertRaises(Rejected):
-                load(valid, repository, consumer='/nonexistent')
+                load(valid, repository, consumer="/nonexistent")
 
     def test_parse_signers_refuses_empty_comment_only_and_unscoped_entries(self):
-        for empty in [b'', b'# only comment\n']:
+        for empty in [b"", b"# only comment\n"]:
             with self.subTest(empty=empty), self.assertRaises(Rejected):
                 parse_signers(empty)
         good = f'# owners\nann namespaces="infra-workflows-scope" {KEY}'.encode()
-        self.assertTrue(parse_signers(good).endswith(b'\n'))
+        self.assertTrue(parse_signers(good).endswith(b"\n"))
         scoped = 'carl namespaces="infra-workflows-scope" '
-        for entry in ['carl ' + KEY, 'carl cert-authority,namespaces="infra-workflows-scope" ' + KEY,
-                      'carl namespaces="git" ' + KEY, scoped + 'cert-authority ' + KEY, scoped + 'garbage zz',
-                      '\x1f#x ' + KEY, '\x0c#x ' + KEY, '\x1f' + scoped + KEY, ' ' + scoped + KEY,
-                      scoped + KEY + '\r']:
+        for entry in [
+            "carl " + KEY,
+            'carl cert-authority,namespaces="infra-workflows-scope" ' + KEY,
+            'carl namespaces="git" ' + KEY,
+            scoped + "cert-authority " + KEY,
+            scoped + "garbage zz",
+            "\x1f#x " + KEY,
+            "\x0c#x " + KEY,
+            "\x1f" + scoped + KEY,
+            " " + scoped + KEY,
+            scoped + KEY + "\r",
+        ]:
             with self.subTest(entry=entry), self.assertRaises(Rejected):
-                parse_signers(entry.encode() + b'\n')
+                parse_signers(entry.encode() + b"\n")
         with self.assertRaises(Rejected):
-            parse_signers(b'\xff\n')
+            parse_signers(b"\xff\n")
 
 
 if __name__ == "__main__":

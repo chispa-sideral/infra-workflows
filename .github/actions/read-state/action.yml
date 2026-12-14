@@ -43,7 +43,7 @@ runs:
         [[ $name != "." && $name != ".." ]]
         printf 'repository=%s\nowner=%s\nrepo=%s\n' "$repo" "$owner" "$name" >> "$GITHUB_OUTPUT"
     - id: login
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
         client-id: ${{ inputs.app-client-id }}
         private-key: ${{ inputs.app-private-key }}

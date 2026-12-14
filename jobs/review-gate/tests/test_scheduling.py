@@ -7,6 +7,7 @@ establish GitHub's actual scheduling and credential boundaries.
 import copy
 from pathlib import Path
 import re
+from typing import Any
 import unittest
 
 import yaml
@@ -19,23 +20,33 @@ class SchedulingTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         workflow = yaml.load((root / ".github/workflows/infra.yml").read_text(), Loader=UniqueLoader)
         self.assertFalse((root / ".github/workflows/common-review.yml").exists())
-        self.assertEqual(set(workflow["on"]["workflow_call"]["inputs"]),
-                         {"paths", "state-commit", "project-age-recipient", "runs-on"})
+        self.assertEqual(
+            set(workflow["on"]["workflow_call"]["inputs"]),
+            {"paths", "state-commit", "project-age-recipient", "runs-on"},
+        )
         self.assertEqual(workflow["on"]["workflow_call"]["inputs"]["runs-on"]["default"], '["ubuntu-24.04"]')
         self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), {"bootstrap", "project-inputs"})
         self.assertNotIn("INFRA_ENVIRONMENT", workflow["env"])
         self.assertNotIn("INFRA_TOOLSET", workflow["env"])
         # Pull requests and the admitted branch queue apart; neither cancels the other.
-        self.assertEqual(workflow["concurrency"], {
-            "group": "infra-${{ github.repository_id }}-${{ github.event_name == 'pull_request'"
-                     " && 'preview' || 'main' }}", "cancel-in-progress": False, "queue": "max"})
+        self.assertEqual(
+            workflow["concurrency"],
+            {
+                "group": "infra-${{ github.repository_id }}-${{ github.event_name == 'pull_request'"
+                " && 'preview' || 'main' }}",
+                "cancel-in-progress": False,
+                "queue": "max",
+            },
+        )
 
     def setUp(self):
         path = Path(__file__).resolve().parents[3] / ".github/workflows/infra.yml"
         self.jobs = yaml.load(path.read_text(), Loader=UniqueLoader)["jobs"]
-        self.needs = {"trust-gate": {"result": "success", "outputs": {"decision": "approve"}},
-                      "plans-preview": {"result": "success", "outputs": {"artifact_id": "123"}},
-                      "scope-gate": {"result": "success", "outputs": {"decision": "approve"}}}
+        self.needs: dict[str, Any] = {
+            "trust-gate": {"result": "success", "outputs": {"decision": "approve"}},
+            "plans-preview": {"result": "success", "outputs": {"artifact_id": "123"}},
+            "scope-gate": {"result": "success", "outputs": {"decision": "approve"}},
+        }
 
     def scheduled(self, name, needs, event="push"):
         job = self.jobs[name]
@@ -44,10 +55,12 @@ class SchedulingTests(unittest.TestCase):
             dependencies = [dependencies]
         if any(needs[stage]["result"] != "success" for stage in dependencies):
             return False  # Job conditions have an implicit success() guard.
+
         def value(match):
             stage, output, field = match.groups()
             context = needs[stage]["outputs"] if output else needs[stage]
             return repr(context.get(field, ""))
+
         expression = re.sub(r"needs\.([a-z-]+)\.(outputs\.)?([a-z_]+)", value, job["if"])
         expression = expression.replace("github.event_name", repr(event)).replace("&&", " and ").replace("||", " or ")
         return bool(eval(expression, {"__builtins__": {}}, {}))
@@ -80,7 +93,9 @@ class SchedulingTests(unittest.TestCase):
             op = next(s for s in self.jobs[job]["steps"] if s.get("id") == step_id)
             self.assertEqual(op["env"]["INFRA_WORKFLOW_REF"], "${{ job.workflow_ref }}")
             self.assertEqual(op["env"]["INFRA_IMPLEMENTATION_SHA"], "${{ job.workflow_sha }}")
-            self.assertEqual(self.jobs[job]["env"]["INFRA_CONFIG_COMMIT"], "${{ needs.trust-gate.outputs.config_commit }}")
+            self.assertEqual(
+                self.jobs[job]["env"]["INFRA_CONFIG_COMMIT"], "${{ needs.trust-gate.outputs.config_commit }}"
+            )
         app = yaml.load((root / "jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader)
         state_login = next(step for step in app["runs"]["steps"] if step.get("id") == "state")
         self.assertEqual(state_login["with"]["repositories"], "${{ steps.app.outputs.repo }}")
@@ -93,13 +108,16 @@ class SchedulingTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         action = yaml.load((root / ".github/actions/read-state/action.yml").read_text(), Loader=UniqueLoader)
         steps = {step.get("id"): step for step in action["runs"]["steps"]}
-        self.assertEqual(steps["login"]["with"], {
-            "client-id": "${{ inputs.app-client-id }}",
-            "private-key": "${{ inputs.app-private-key }}",
-            "owner": "${{ steps.target.outputs.owner }}",
-            "repositories": "${{ steps.target.outputs.repo }}",
-            "permission-contents": "read",
-        })
+        self.assertEqual(
+            steps["login"]["with"],
+            {
+                "client-id": "${{ inputs.app-client-id }}",
+                "private-key": "${{ inputs.app-private-key }}",
+                "owner": "${{ steps.target.outputs.owner }}",
+                "repositories": "${{ steps.target.outputs.repo }}",
+                "permission-contents": "read",
+            },
+        )
         self.assertEqual(steps["state"]["env"]["INFRA_STATE_REPOSITORY"], "${{ steps.target.outputs.repository }}")
         self.assertEqual(steps["state"]["env"]["INFRA_STATE_READ_TOKEN"], "${{ steps.login.outputs.token }}")
 
@@ -114,11 +132,23 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(login["with"]["access"], "read")
         self.assertEqual(step["uses"], "$/jobs/failure-diagnostics")
         self.assertTrue(step["continue-on-error"])
-        self.assertEqual(set(step["env"]), {"GH_TOKEN", "INFRA_BOOTSTRAP", "INFRA_STATE_TOKEN",
-                                            "INFRA_TRUST_RESULT", "INFRA_PREVIEW_RESULT",
-                                            "INFRA_SCOPE_RESULT", "INFRA_APPLY_RESULT", "INFRA_REPORT_RESULT",
-                                            "INFRA_PREVIEW_FAILURE", "INFRA_APPLY_FAILURE",
-                                            "INFRA_PREVIEW_FAILURE_DETAIL", "INFRA_APPLY_FAILURE_DETAIL"})
+        self.assertEqual(
+            set(step["env"]),
+            {
+                "GH_TOKEN",
+                "INFRA_BOOTSTRAP",
+                "INFRA_STATE_TOKEN",
+                "INFRA_TRUST_RESULT",
+                "INFRA_PREVIEW_RESULT",
+                "INFRA_SCOPE_RESULT",
+                "INFRA_APPLY_RESULT",
+                "INFRA_REPORT_RESULT",
+                "INFRA_PREVIEW_FAILURE",
+                "INFRA_APPLY_FAILURE",
+                "INFRA_PREVIEW_FAILURE_DETAIL",
+                "INFRA_APPLY_FAILURE_DETAIL",
+            },
+        )
         self.assertEqual(step["env"]["GH_TOKEN"], "")
 
     def test_failed_stage_cannot_reuse_outputs_to_schedule_dependents(self):

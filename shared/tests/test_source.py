@@ -13,8 +13,9 @@ class SpecificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as area:
             root = Path(area)
             (root / "infra/env").mkdir(parents=True)
-            (root / "infra/main.tf").write_text('module "test" { source = "./env" }\n'
-                                                'module "production" { source = "./env" }\n')
+            (root / "infra/main.tf").write_text(
+                'module "test" { source = "./env" }\nmodule "production" { source = "./env" }\n'
+            )
             (root / "infra/env/main.tf").write_text('resource "terraform_data" "site" {}')
             (root / "infra/test").mkdir()
             (root / "infra/test/main.tf").write_text("terraform {}")
@@ -45,7 +46,7 @@ class SpecificationTests(unittest.TestCase):
             with self.assertRaises(Rejected):
                 discover(root)
             # Keep the root for a native plan which destroys removed resources.
-            (root / "infra/main.tf").write_text('terraform { required_version = "= 1.12.3" }')
+            (root / "infra/main.tf").write_text('terraform { required_version = "= 1.12.5" }')
             self.assertEqual(len(discover(root)["stacks"]), 1)
 
     def test_locked_provider_addresses_are_normalized_and_symlinked_inputs_are_refused(self):
@@ -54,10 +55,12 @@ class SpecificationTests(unittest.TestCase):
             (root / "infra").mkdir()
             (root / "infra/main.tf.json").write_text("{}")
             lock = root / "infra/.terraform.lock.hcl"
-            lock.write_text('provider "registry.terraform.io/example/DNS" {}\n'
-                            'provider "registry.opentofu.org/example/dns" {}\n'
-                            'provider "registry.opentofu.org/other/dns" {}\n'
-                            'provider "registry.example.org/example/service" {}')
+            lock.write_text(
+                'provider "registry.terraform.io/example/DNS" {}\n'
+                'provider "registry.opentofu.org/example/dns" {}\n'
+                'provider "registry.opentofu.org/other/dns" {}\n'
+                'provider "registry.example.org/example/service" {}'
+            )
             self.assertEqual(discover(root)["providers"], ["example/dns", "other/dns"])
             lock.write_text('provider "registry.example.org/example/dns" {}')
             self.assertNotIn("providers", discover(root))

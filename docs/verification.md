@@ -1,6 +1,6 @@
 # Verification
 
-Run the product check with OpenTofu 1.12.3 and `actionlint` on `PATH`:
+Run the product check with OpenTofu 1.12.5 and `actionlint` on `PATH`:
 
 ```sh
 uv run --script scripts/verify.py

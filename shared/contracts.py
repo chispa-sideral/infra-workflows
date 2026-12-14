@@ -37,7 +37,7 @@ def mapping(loader, node):
     return result
 
 
-UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+UniqueLoader.add_constructor(UniqueLoader.DEFAULT_MAPPING_TAG, mapping)
 
 
 def encoded(value):
@@ -59,23 +59,34 @@ def source_path(root, value, directory=False):
     require(target.is_relative_to(root.resolve()) and target != root.resolve(), "path escapes checkout")
     require(target.is_dir() if directory else target.is_file(), "source path missing")
     # Symlinked inputs undermine fixed-source review even when the destination is inside root.
-    require(not any(p.is_symlink() for p in [root / value, *(root / value).parents] if p != root),
-            "symlinked source path")
+    require(
+        not any(p.is_symlink() for p in [root / value, *(root / value).parents] if p != root), "symlinked source path"
+    )
     return target
 
 
 def classify_plan(exit_code, plan):
     require(exit_code in {0, 2}, "preview failed")
-    if not (isinstance(plan, dict) and plan.get("errored") is False
-            and plan.get("format_version") == "1.2" and "planned_values" in plan
-            and "configuration" in plan):
+    if not (
+        isinstance(plan, dict)
+        and plan.get("errored") is False
+        and plan.get("format_version") == "1.2"
+        and "planned_values" in plan
+        and "configuration" in plan
+    ):
         raise Rejected("preview incomplete: missing/unsupported status")
     if plan.get("deferred_changes") or plan.get("complete", True) is not True:
         raise Rejected("preview incomplete or deferred")
-    changes = any((r.get("change", {}).get("actions", ["unknown"]) != ["no-op"]
-                   or r.get("change", {}).get("importing") is not None or "previous_address" in r)
-                  for r in plan.get("resource_changes", []))
-    changes = changes or any(r.get("actions", ["unknown"]) != ["no-op"]
-                             for r in plan.get("output_changes", {}).values())
+    changes = any(
+        (
+            r.get("change", {}).get("actions", ["unknown"]) != ["no-op"]
+            or r.get("change", {}).get("importing") is not None
+            or "previous_address" in r
+        )
+        for r in plan.get("resource_changes", [])
+    )
+    changes = changes or any(
+        r.get("actions", ["unknown"]) != ["no-op"] for r in plan.get("output_changes", {}).values()
+    )
     require((exit_code == 2) == bool(changes), "preview status disagrees with detailed exit code")
     return "changes" if changes else "no_changes"

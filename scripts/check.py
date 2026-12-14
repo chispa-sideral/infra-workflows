@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 INSTRUCTION_FILES = {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md"}
 SUFFIXES = {".md", ".py", ".yml", ".yaml", ".json", ".tf", ".hcl", ".mjs", ".allowed_signers", ".sig"}
-NAMES = {".gitignore", "ruff.toml"}
+NAMES = {".gitignore", "justfile", "ruff.toml"}
 
 
 def admission(name, path):
@@ -66,10 +66,14 @@ def file_errors(root, name):
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    paths = subprocess.check_output(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-        cwd=root,
-    ).decode().split("\0")
+    paths = (
+        subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=root,
+        )
+        .decode()
+        .split("\0")
+    )
     errors = []
     for name in sorted(set(filter(None, paths))):
         errors += file_errors(root, name)

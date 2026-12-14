@@ -1,5 +1,8 @@
+line-length = 120
+extend-exclude = [".scratch"]
+
 [lint]
-select = ["C901"]
+select = ["E", "F", "C901"]
 
 [lint.mccabe]
 max-complexity = 10

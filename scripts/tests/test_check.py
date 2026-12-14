@@ -29,8 +29,7 @@ class CheckTests(unittest.TestCase):
             path.write_text(content, encoding="utf-8")
 
     def check(self):
-        result = subprocess.run([sys.executable, "scripts/check.py"], cwd=self.root,
-                                capture_output=True, text=True)
+        result = subprocess.run([sys.executable, "scripts/check.py"], cwd=self.root, capture_output=True, text=True)
         return result.returncode, result.stdout, result.stderr.splitlines()
 
     def test_known_types_valid_links_and_deleted_tracked_files_pass(self):
@@ -38,6 +37,7 @@ class CheckTests(unittest.TestCase):
         self.write("docs/a.md", "[back](../README.md) [space](<b%20c.md>)\n")
         self.write("docs/b c.md", "text\n")
         self.write("ruff.toml", "[lint]\n")
+        self.write("justfile", "check:\n")
         self.write(".gitignore", "ignored.bin\n")
         self.write("ignored.bin", b"\xff")
         self.write("gone.md", "tracked then deleted\n")
@@ -56,17 +56,20 @@ class CheckTests(unittest.TestCase):
         os.symlink("links.md", self.root / "alias.md")
         code, stdout, errors = self.check()
         self.assertEqual((code, stdout), (1, ""))
-        self.assertEqual(errors, [
-            "AGENTS.md: use project procedures and native skills instead of standing instruction files",
-            "CLAUDE.md: use project procedures and native skills instead of standing instruction files",
-            "alias.md: symlink requires explicit validation coverage",
-            "broken.py:1: invalid syntax",
-            "conflict.yml: unresolved conflict marker",
-            "latin.md: expected UTF-8 text",
-            "links.md: unresolved local link missing.md",
-            "links.md: unresolved local link ../outside.md",
-            "other.toml: add validation for this source type",
-        ])
+        self.assertEqual(
+            errors,
+            [
+                "AGENTS.md: use project procedures and native skills instead of standing instruction files",
+                "CLAUDE.md: use project procedures and native skills instead of standing instruction files",
+                "alias.md: symlink requires explicit validation coverage",
+                "broken.py:1: invalid syntax",
+                "conflict.yml: unresolved conflict marker",
+                "latin.md: expected UTF-8 text",
+                "links.md: unresolved local link missing.md",
+                "links.md: unresolved local link ../outside.md",
+                "other.toml: add validation for this source type",
+            ],
+        )
 
 
 if __name__ == "__main__":

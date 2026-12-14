@@ -30,7 +30,7 @@ state-reader credentials (`INFRA_STATE_READER_CLIENT_ID` variable and
 Put infrastructure in one root at `infra/` and keep the default local backend.
 The workflow supplies `terraform.tfstate`. Place local modules and other files
 whose changes should trigger infrastructure review under `infra/`. With
-OpenTofu 1.12.3 installed:
+OpenTofu 1.12.5 installed:
 
 ```sh
 tofu -chdir=infra init -backend=false
@@ -174,7 +174,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - uses: opentofu/setup-opentofu@v2
-        with: {tofu_version: 1.12.3, tofu_wrapper: false}
+        with: {tofu_version: 1.12.5, tofu_wrapper: false}
       - env:
           STATE: ${{ steps.state.outputs.path }}
         run: |
