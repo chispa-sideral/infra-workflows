@@ -2,7 +2,7 @@
 
 Run ordinary OpenTofu for a repository's `infra/` root behind two signed-scope review gates (`trust-gate` and `scope-gate`), with SOPS/age-encrypted state stored in a private Git repository.
 
-Works out of the box on GitHub-hosted runners (`ubuntu-24.04`) across organizations and personal accounts. Optional custom runners (`runs-on`) are supported when you need private network access or fixed egress IPs (note that GitHub Actions restricts organization self-hosted runner groups to reusable workflows owned by the same organization).
+Works out of the box on GitHub-hosted runners (`ubuntu-24.04`) across organizations and personal accounts. For private network access or fixed egress IPs without custom runners, configure optional Tailscale OIDC in `<state-repo>` `config/settings.json` (and pass `tailscale-exit-node: true` on `infra.yml` when exit-node routing is needed). Optional custom runners (`runs-on`) remain supported (note that GitHub Actions restricts organization self-hosted runner groups to reusable workflows owned by the same organization).
 
 **Providers and SOPS are cleanly split by ownership:**
 - **Providers:** `infra-workflows` is provider-agnostic. Providers listed in `<state-repo>` `config/providers-{preview,apply}.sops.json` receive shared logins automatically (`infra-state` level); any other provider is skipped without error so consumers can use keyless providers or supply their own logins via `secrets.project-inputs` (consumer repo level). The one exception is `integrations/github`, which mints a per-repo GitHub App token from `<state-repo>` `config/github-provider.sops.json`.
@@ -29,15 +29,20 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
      {
        "recovery_recipient": "age1...",
        "workflow_repository": "chispa-sideral/infra-workflows",
-       "reviewer": { "adapter": "claude" }
+       "reviewer": { "adapter": "claude" },
+       "tailscale": {
+         "oauth_client_id": "k...",
+         "tags": ["tag:ci"],
+         "exit_node": "exit-node.ts.net"
+       }
      }
      ```
-     (`recovery_recipient` is optional; `reviewer.adapter` accepts `claude`, `github-models`, or `codex` with optional `model`.)
+     (`recovery_recipient` and `tailscale` are optional; `tailscale.audience` and `tailscale.exit_node` are optional; `reviewer.adapter` accepts `claude`, `github-models`, or `codex` with optional `model`.)
    - `config/providers-preview.sops.json` and `config/providers-apply.sops.json` (optional; SOPS-encrypted to `state_age_recipient` + optional recovery key).
    - `config/reviewer.sops.json` (required for `claude` or `codex`; not needed for `github-models`).
    - `config/github-provider.sops.json` (optional; only if consumers use the `integrations/github` OpenTofu provider).
    - `config/sentry.sops.json` (optional; `{"dsn": "https://..."}` for failure diagnostics).
-4. Store the single bootstrap secret `INFRA_BOOTSTRAP` (org secret scoped to enrolled repos, or repo secret):
+4. Store the single bootstrap secret `INFRA_BOOTSTRAP` (set org secret visibility to `private` so every private repo in the org can onboard with zero org or state-repo changes, or use `selected` / repo secrets for narrower trust domains):
    ```json
    {
      "state_repository": "OWNER/infra-state",
@@ -46,7 +51,9 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
      "app_private_key": "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
    }
    ```
-   See [Operator setup](docs/bootstrap.md) for branch rulesets, OIDC trust policies, and custom runners.
+   If consumers use `read-state`, also store `INFRA_STATE_READER_CLIENT_ID` (org variable) and `INFRA_STATE_READER_PRIVATE_KEY` (org secret) with the same visibility.
+
+   `OWNER/infra-state` itself can also carry its own `infra/` root on `main` (omitting `project-age-recipient`, skipping consumer-shared `github-provider`, and adopting manually bootstrapped resources with native OpenTofu `import {}` blocks). See [Operator setup](docs/bootstrap.md) for branch rulesets, self-managed state repos, Tailscale OIDC, and custom runners.
 
 ### 2. Onboard a consumer repository
 
@@ -60,7 +67,7 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
    gh variable set INFRA_STATE_AGE_RECIPIENT --repo OWNER/REPO --body "$(age-keygen -y project.agekey)"
    rm project.agekey
    ```
-4. Add `.github/workflows/release.yml` calling `chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1` (or `@stable`) and `chispa-sideral/infra-workflows/.github/actions/read-state@v1`.
+4. Add `.github/workflows/release.yml` calling `chispa-sideral/infra-workflows/.github/workflows/infra.yml@stable` (or `@v1`) and `chispa-sideral/infra-workflows/.github/actions/read-state@stable` (or `@v1`).
 
 See [Consumer setup](CONSUMERS.md) for the complete copy-paste workflow.
 
