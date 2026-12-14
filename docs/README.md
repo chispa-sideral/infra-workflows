@@ -17,9 +17,10 @@ and [releases and migration](releases.md) describe their interfaces.
 
 Use `mafe-si:deliver-change`, pass this file as the project delivery procedure,
 and record judge calls in `.scratch/judge.md`. Open a PR against `main` in
-`chispa-sideral/infra-workflows`. CI runs `uv run --script scripts/verify.py`.
-Changes to consumer-facing workflows require a coordinated release note when
-their contract changes.
+`chispa-sideral/infra-workflows`. Run `just check` locally (which runs
+`uv run --script scripts/verify.py`, the same command CI runs). Changes to
+consumer-facing workflows require a coordinated release note when their
+contract changes.
 
 ## Judge notes
 

@@ -21,9 +21,12 @@ keeps one private state repository with two branches:
 | `report` | Publish the result to the Actions summary and PR on `ubuntu-24.04`. |
 | `failure-diagnostics` | Optionally send sanitized stage failures to Sentry when `config/sentry.sops.json` is configured. |
 
-All managed jobs run on `inputs.runs-on` (default `["ubuntu-24.04"]`). Tenants
-that need fixed egress IPs or private network connectivity can pass a custom
-runner selector. The approval binds the caller identity, `state_repository`,
+Managed jobs run on `inputs.runs-on` (default `["ubuntu-24.04"]`); `report`
+always runs on `ubuntu-24.04`. For private network connectivity or fixed egress
+IPs, configure optional Tailscale OIDC (and optional `exit_node` routing) in
+`<state-repo>` `config/settings.json` so `plans-preview` and `apply` join the
+tenant tailnet as ephemeral nodes, or pass a custom runner selector in
+`runs-on`. The approval binds the caller identity, `state_repository`,
 `config_commit`, `workflow_repository`, source, and saved-plan digest. OpenTofu
 validates the saved plan when applying it.
 

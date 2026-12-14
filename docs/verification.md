@@ -1,13 +1,17 @@
 # Verification
 
-Run the product check with OpenTofu 1.12.5 and `actionlint` on `PATH`:
+Run the product check with OpenTofu 1.12.5, `actionlint`, and `age` on `PATH`:
 
 ```sh
-uv run --script scripts/verify.py
+just check
 ```
 
-The source job runs it in the PR. Native tests exercise bootstrap key
-derivation, state-repository `config/` loading and pinning, `run_identity`
-provenance, the encrypted saved plan, the state writer's read/publication/
-recovery behavior (with 2 and 3 recipients), both reviewer adapters
-(`claude`, `codex`), and workflow scheduling.
+(`just check` runs `uv run --script scripts/verify.py`, which CI also runs on
+every PR.) It runs `ruff` formatting and linting, `vulture` dead-code checks,
+`ty` type checking, YAML/JSON validation, workflow linting, and the native test
+suite. Native tests exercise bootstrap key derivation, state-repository
+`config/` loading and pinning, `run_identity` provenance, the encrypted saved
+plan, the state writer's read/publication/recovery behavior (with 1, 2, and 3
+recipients, including self-managed state repositories), Tailscale OIDC
+configuration and stage isolation, both reviewer adapters (`claude`, `codex`),
+and workflow scheduling.

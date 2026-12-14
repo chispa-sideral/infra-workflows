@@ -25,20 +25,21 @@ recipients, hosts, paths and file layout. The job-based examples remain
 optional.
 
 Use native provider configurations for all providers. Shared organization
-providers use the runner's phase files (`shared/providers.py` skips any other
-lockfile provider absent from them, leaving it without runner logins); request
-onboarding in your tenant state repository for an unlisted shared provider.
-Reserve `project-inputs` (`INFRA_PROJECT_INPUTS`) for project-exclusive secret
-inputs and project-only provider logins; see the
+providers use the tenant state repository's phase files
+(`config/providers-{preview,apply}.sops.json`); `shared/providers.py` skips any
+other lockfile provider absent from them, leaving it without shared logins.
+Request onboarding in your tenant state repository for an unlisted shared
+provider. Reserve `project-inputs` (`INFRA_PROJECT_INPUTS`) for
+project-exclusive secret inputs and project-only provider logins; see the
 [OpenTofu execution contract](../adapters.md).
 [Credentials and state encryption](../machine-custody.md) describes state
 custody.
 
 For workload federation, declare the project's workload identity and its
 permissions with the native provider in `infra/`. When the operator configures
-an `oidc` profile for that provider in the runner's phase file, the provider
-uses the gated job's GitHub identity to authenticate preview or apply; see
-[Runner configuration](../bootstrap.md#provider-logins).
+an `oidc` profile for that provider in the state repository's phase file, the
+provider uses the gated job's GitHub identity to authenticate preview or apply;
+see [Provider logins and OIDC](../bootstrap.md#4-provider-logins-and-oidc).
 
 ## Example: native delivery from apply
 

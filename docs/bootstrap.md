@@ -36,7 +36,9 @@ git push -u origin state
    a private GitHub App with `Contents: Read` only, installed **only** on
    `OWNER/infra-state`. Store its Client ID in `INFRA_STATE_READER_CLIENT_ID`
    (variable) and private key in `INFRA_STATE_READER_PRIVATE_KEY` (secret),
-   scoped to enrolled consumer repositories.
+   with the same organization visibility as `INFRA_BOOTSTRAP` (`private` for
+   zero-touch onboarding across all private repositories in the trust domain,
+   or `selected` / per-repository for narrower trust domains).
 3. **State age identity**: generate an age keypair for this state repository:
    ```sh
    age-keygen -o state.agekey
@@ -45,7 +47,9 @@ git push -u origin state
    Infra-workflows derives both `state_age_recipient` and the saved-plan master
    key from `state_age_key` at runtime.
 4. **Bootstrap secret**: store `INFRA_BOOTSTRAP` as an organization secret
-   scoped to enrolled consumer repositories (or per-repository secret):
+   with visibility `private` (so every private repository in the organization
+   onboards without editing org or state-repo settings) or `selected` /
+   per-repository for narrower trust domains:
    ```json
    {
      "state_repository": "OWNER/infra-state",
@@ -70,7 +74,7 @@ Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
 | `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "codex", "model": "..."}`). |
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
-| `config/reviewer.sops.json` | Yes | SOPS-encrypted JSON holding `claude_oauth_token` (or `anthropic_api_key`) for `claude`, or `openai_api_key` for `codex`. |
+| `config/reviewer.sops.json` | Yes | SOPS-encrypted JSON holding exactly one of `claude_oauth_token` or `anthropic_api_key` for `claude`, or `openai_api_key` for `codex`. |
 | `config/github-provider.sops.json` | For consumers using `integrations/github` | SOPS-encrypted JSON `{"client_id": "...", "private_key": "..."}` for a separate GitHub App granted `Secrets`, `Environments`, and `Administration` read/write on consumer repos. Never falls back to the bootstrap App. |
 | `config/sentry.sops.json` | No | SOPS-encrypted JSON `{"dsn": "https://..."}` for optional failure diagnostics. |
 
@@ -123,8 +127,14 @@ The optional `audience` defaults to Tailscale's generated
 `api.tailscale.com/<oauth_client_id>`. Set it explicitly for a custom audience.
 Preview and apply each join as an ephemeral node using GitHub OIDC. No static
 Tailscale secret is needed. To use fixed egress, configure `exit_node` with
-the approved exit node's Tailscale IP or hostname and pass
+the approved exit node's Tailscale IP or hostname, include any tag required by
+tailnet policy to use that exit node in `tags`, and pass
 `tailscale-exit-node: true` to `infra.yml`.
+
+Check the organization's GitHub OIDC `sub` format before creating the
+federated identity: organizations with custom `sub` templates include the
+owner ID (for example `repo:OWNER@<owner_id>/*`), and Tailscale does not allow
+editing the `Subject` match after creation.
 
 ### Cloud OIDC trust policies across major upgrades
 
@@ -215,7 +225,8 @@ organization.
 Configure `reviewer` in `config/settings.json`:
 
 - `claude` (default): uses `anthropics/claude-code-action/base-action` with
-  `claude_oauth_token` or `anthropic_api_key` in `config/reviewer.sops.json`.
+  exactly one of `claude_oauth_token` or `anthropic_api_key` in
+  `config/reviewer.sops.json`.
 - `codex`: uses `openai/codex-action@v1` in `read-only` sandbox and
   `safety-strategy: read-only` (preserving reused custom runners) with
   `openai_api_key` in `config/reviewer.sops.json`.

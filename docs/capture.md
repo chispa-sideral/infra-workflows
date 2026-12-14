@@ -7,7 +7,7 @@ work belongs in issues.
 ## Decide whether to accept a handoff
 
 Before taking on a handoff, determine which project owns the work. Apply
-[the ownership boundary](intent.md#what-a-consumer-request-changes-here) to
+[the ownership boundary](intent.md#what-belongs-in-this-repository) to
 consumer requests. Decline a handoff for work owned entirely by another
 project, even if the sender names an infra-workflows issue. For a mixed
 handoff, accept only the part infra-workflows owns.
