@@ -12,16 +12,20 @@ from shared.contracts import require, source_path
 
 
 ROOT = "infra"
-PROVIDER = re.compile(r'^provider "registry\.(?:opentofu\.org|terraform\.io)/'
-                      r'([a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)"', re.MULTILINE | re.IGNORECASE | re.ASCII)
+PROVIDER = re.compile(
+    r'^provider "registry\.(?:opentofu\.org|terraform\.io)/'
+    r'([a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)"',
+    re.MULTILINE | re.IGNORECASE | re.ASCII,
+)
 
 
 def discover(root):
     root = Path(root)
     directory = source_path(root, ROOT, directory=True)
-    require(any(p.is_file() for p in directory.glob("*.tf"))
-            or any(p.is_file() for p in directory.glob("*.tf.json")),
-            ROOT + "/ must retain a native OpenTofu root, including after resource removal")
+    require(
+        any(p.is_file() for p in directory.glob("*.tf")) or any(p.is_file() for p in directory.glob("*.tf.json")),
+        ROOT + "/ must retain a native OpenTofu root, including after resource removal",
+    )
     spec = {"stacks": [{"id": "default", "tool": "opentofu", "directory": ROOT}]}
     lock = directory / ".terraform.lock.hcl"
     if lock.is_file():
@@ -41,9 +45,13 @@ def git(root, *args):
 
 def patterns(value):
     result = [line.strip() for line in value.splitlines() if line.strip()]
-    require(len(result) <= 32 and all(not p.startswith(("/", "!", "-"))
-            and ".." not in PurePosixPath(p).parts and "\\" not in p for p in result),
-            "dependency paths must be relative include patterns")
+    require(
+        len(result) <= 32
+        and all(
+            not p.startswith(("/", "!", "-")) and ".." not in PurePosixPath(p).parts and "\\" not in p for p in result
+        ),
+        "dependency paths must be relative include patterns",
+    )
     return result
 
 
@@ -51,9 +59,12 @@ def document(root, revision, name):
     body = git(root, "show", revision + ":" + name).decode()
     if name.endswith(".json"):
         return json.loads(body)
-    return hcl2.loads(body, serialization_options=hcl2.SerializationOptions(
-        strip_string_quotes=True, explicit_blocks=False,
-        with_comments=False, preserve_heredocs=False))
+    return hcl2.loads(
+        body,
+        serialization_options=hcl2.SerializationOptions(
+            strip_string_quotes=True, explicit_blocks=False, with_comments=False, preserve_heredocs=False
+        ),
+    )
 
 
 def module_sources(value):
@@ -68,8 +79,9 @@ def module_sources(value):
 
 
 def local_module(prefix, source, files):
-    require(source.startswith(("./", "../")),
-            "remote module bodies cannot yet be reviewed; use repository-local modules")
+    require(
+        source.startswith(("./", "../")), "remote module bodies cannot yet be reviewed; use repository-local modules"
+    )
     parts = []
     for part in PurePosixPath(prefix + source).parts:
         if part == "..":
@@ -83,8 +95,11 @@ def local_module(prefix, source, files):
 
 
 def native_files(files, directory):
-    return [name for name in sorted(files)
-            if str(PurePosixPath(name).parent) == (directory or ".") and name.endswith((".tf", ".tf.json"))]
+    return [
+        name
+        for name in sorted(files)
+        if str(PurePosixPath(name).parent) == (directory or ".") and name.endswith((".tf", ".tf.json"))
+    ]
 
 
 def closure(root, revision, extra=""):

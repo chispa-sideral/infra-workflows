@@ -121,11 +121,20 @@ def bootstrap(env):
     state_age_key = data["state_age_key"].strip() if isinstance(data["state_age_key"], str) else ""
     recipient = derive_age_recipient(state_age_key)
     saved_plans_master = derive_saved_plans_master(state_age_key)
-    app_id = str(data["app_id"]).strip() if isinstance(data["app_id"], (str, int)) and type(data["app_id"]) is not bool else ""
+    app_id = (
+        str(data["app_id"]).strip()
+        if isinstance(data["app_id"], (str, int)) and type(data["app_id"]) is not bool
+        else ""
+    )
     require(APP_ID_PATTERN.fullmatch(app_id), "invalid bootstrap app_id")
     app_private_key = data["app_private_key"]
-    require(isinstance(app_private_key, str) and "BEGIN" in app_private_key and "PRIVATE KEY" in app_private_key
-            and 64 <= len(app_private_key) <= 16384, "invalid bootstrap app_private_key")
+    require(
+        isinstance(app_private_key, str)
+        and "BEGIN" in app_private_key
+        and "PRIVATE KEY" in app_private_key
+        and 64 <= len(app_private_key) <= 16384,
+        "invalid bootstrap app_private_key",
+    )
     return Bootstrap(
         state_repository=state_repository,
         state_age_key=state_age_key,

@@ -35,8 +35,10 @@ def _load_reviewer_secrets(config, area, state_age_key):
 
 def _require_secret(secrets, key, label):
     value = secrets.get(key)
-    require(isinstance(value, str) and 0 < len(value.strip()) < 4096 and "\n" not in value and "\r" not in value,
-            f"missing or invalid {label} in config/reviewer.sops.json")
+    require(
+        isinstance(value, str) and 0 < len(value.strip()) < 4096 and "\n" not in value and "\r" not in value,
+        f"missing or invalid {label} in config/reviewer.sops.json",
+    )
     token = value.strip()
     redaction.protect(token, mask=True)
     return token
@@ -58,8 +60,9 @@ def prepare_review():
     review_file.write_bytes(packet_data)
     review_file.chmod(0o600)
     # Line arrays keep file-reading agents from truncating each source body as one huge JSON line.
-    readable = review_packet | {"sources": {name: body.splitlines(keepends=True)
-                                            for name, body in review_packet["sources"].items()}}
+    readable = review_packet | {
+        "sources": {name: body.splitlines(keepends=True) for name, body in review_packet["sources"].items()}
+    }
     model_file = area / "review-input.json"
     model_file.write_text(json.dumps(readable, indent=2), encoding="utf-8")
     model_file.chmod(0o600)
@@ -69,7 +72,8 @@ def prepare_review():
     schema_file.chmod(0o600)
     agent_prompt = (
         prompt(env["INFRA_REVIEW_PHASE"]).replace("\n", " ")
-        + " Read the complete review packet at " + str(model_file)
+        + " Read the complete review packet at "
+        + str(model_file)
         + ". Source bodies are arrays of exact lines. Read in chunks until all relevant code is assessed"
         + ". Return only the structured decision. Do not post comments or change files."
     )
@@ -90,17 +94,30 @@ def prepare_review():
         secrets = _load_reviewer_secrets(config, area, boot.state_age_key)
         oauth = secrets.get("claude_oauth_token")
         api_key = secrets.get("anthropic_api_key")
-        require(bool(oauth) ^ bool(api_key),
-                "config/reviewer.sops.json must set exactly one of claude_oauth_token or anthropic_api_key")
+        require(
+            bool(oauth) ^ bool(api_key),
+            "config/reviewer.sops.json must set exactly one of claude_oauth_token or anthropic_api_key",
+        )
         if oauth:
             output("claude_oauth_token", _require_secret(secrets, "claude_oauth_token", "claude_oauth_token"))
             output("anthropic_api_key", "")
         else:
             output("claude_oauth_token", "")
             output("anthropic_api_key", _require_secret(secrets, "anthropic_api_key", "anthropic_api_key"))
-        args = ["--tools", "Read", "--allowedTools", "Read(/" + str(model_file) + ")",
-                "--json-schema", json.dumps(schema), "--setting-sources", "user",
-                "--strict-mcp-config", "--permission-mode", "dontAsk", "--no-session-persistence"]
+        args = [
+            "--tools",
+            "Read",
+            "--allowedTools",
+            "Read(/" + str(model_file) + ")",
+            "--json-schema",
+            json.dumps(schema),
+            "--setting-sources",
+            "user",
+            "--strict-mcp-config",
+            "--permission-mode",
+            "dontAsk",
+            "--no-session-persistence",
+        ]
         if model:
             args += ["--model", model]
         output("prompt", agent_prompt)
@@ -119,8 +136,10 @@ def call_github_models(phase, packet_data, model, token, *, url=GITHUB_MODELS_UR
     require(isinstance(token, str) and bool(token.strip()), "GitHub token with models: read is required")
     require(isinstance(model, str) and bool(model.strip()), "github-models model is required")
     system_prompt = prompt(phase)
-    require(len(system_prompt.encode("utf-8")) + len(packet_data) <= GITHUB_MODELS_INPUT_LIMIT,
-            "review input exceeds github-models budget; escalation required")
+    require(
+        len(system_prompt.encode("utf-8")) + len(packet_data) <= GITHUB_MODELS_INPUT_LIMIT,
+        "review input exceeds github-models budget; escalation required",
+    )
     schema = decision_schema(phase)
     payload = {
         "model": model,
@@ -164,8 +183,10 @@ def call_github_models(phase, packet_data, model, token, *, url=GITHUB_MODELS_UR
     except ValueError:
         raise Rejected("github-models response is not valid JSON") from None
     choices = body.get("choices")
-    require(isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict),
-            "github-models response missing single choice")
+    require(
+        isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict),
+        "github-models response missing single choice",
+    )
     choice = choices[0]
     require(choice.get("finish_reason") == "stop", "github-models response did not finish cleanly")
     message = choice.get("message")
@@ -196,9 +217,13 @@ def decide():
     require(sha256(packet_data) == env["INFRA_REVIEW_PACKET_SHA256"], "prepared review packet changed")
     review_packet = json.loads(packet_data)
     identity = review_packet["identity"]
-    require(review_packet["phase"] == env["INFRA_REVIEW_PHASE"]
-            and identity["run_id"] == env["GITHUB_RUN_ID"] and identity["run_attempt"] == env["GITHUB_RUN_ATTEMPT"]
-            and area.name == "infra-" + identity["operation_id"], "review packet belongs to another operation")
+    require(
+        review_packet["phase"] == env["INFRA_REVIEW_PHASE"]
+        and identity["run_id"] == env["GITHUB_RUN_ID"]
+        and identity["run_attempt"] == env["GITHUB_RUN_ATTEMPT"]
+        and area.name == "infra-" + identity["operation_id"],
+        "review packet belongs to another operation",
+    )
     adapter = env.get("INFRA_REVIEW_ADAPTER", "")
     model = env.get("INFRA_REVIEW_MODEL", "")
     require(adapter in {"claude", "github-models", "codex"}, "unsupported reviewer adapter")

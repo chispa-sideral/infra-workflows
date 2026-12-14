@@ -36,7 +36,9 @@ def prepare_state():
     output("client-id", boot.app_id)
     _multiline_output("private-key", boot.app_private_key)
     lockfile = Path(env.get("INFRA_CONSUMER", "_consumer")) / "infra" / ".terraform.lock.hcl"
-    needs_provider = lockfile.is_file() and bool(LOCKFILE_PATTERN.search(lockfile.read_text(encoding="utf-8", errors="replace")))
+    needs_provider = lockfile.is_file() and bool(
+        LOCKFILE_PATTERN.search(lockfile.read_text(encoding="utf-8", errors="replace"))
+    )
     output("needs-provider", "true" if needs_provider else "false")
 
 
@@ -48,21 +50,37 @@ def prepare_provider():
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="infra-gh-provider-") as workspace:
         root = Path(workspace)
         store = GitState(
-            root / "git", env["GITHUB_REPOSITORY_ID"], env["GITHUB_REPOSITORY"],
-            state_repository=boot.state_repository, token=env["INFRA_STATE_TOKEN"],
+            root / "git",
+            env["GITHUB_REPOSITORY_ID"],
+            env["GITHUB_REPOSITORY"],
+            state_repository=boot.state_repository,
+            token=env["INFRA_STATE_TOKEN"],
         )
         config = load_config(store, commit=config_commit)
-        require("github-provider.sops.json" in config.files,
-                "config/github-provider.sops.json is required when using integrations/github")
+        require(
+            "github-provider.sops.json" in config.files,
+            "config/github-provider.sops.json is required when using integrations/github",
+        )
         executable = sops.binary(root / "tools")
         data = config.decrypt_json("github-provider.sops.json", executable, boot.state_age_key)
-    require(isinstance(data, dict) and set(data) == {"client_id", "private_key"},
-            "config/github-provider.sops.json must contain client_id and private_key")
-    client_id = str(data["client_id"]).strip() if isinstance(data["client_id"], (str, int)) and type(data["client_id"]) is not bool else ""
+    require(
+        isinstance(data, dict) and set(data) == {"client_id", "private_key"},
+        "config/github-provider.sops.json must contain client_id and private_key",
+    )
+    client_id = (
+        str(data["client_id"]).strip()
+        if isinstance(data["client_id"], (str, int)) and type(data["client_id"]) is not bool
+        else ""
+    )
     require(runtime.APP_ID_PATTERN.fullmatch(client_id), "invalid client_id in config/github-provider.sops.json")
     private_key = data["private_key"]
-    require(isinstance(private_key, str) and "BEGIN" in private_key and "PRIVATE KEY" in private_key
-            and 64 <= len(private_key) <= 16384, "invalid private_key in config/github-provider.sops.json")
+    require(
+        isinstance(private_key, str)
+        and "BEGIN" in private_key
+        and "PRIVATE KEY" in private_key
+        and 64 <= len(private_key) <= 16384,
+        "invalid private_key in config/github-provider.sops.json",
+    )
     output("client-id", client_id)
     _multiline_output("private-key", private_key)
 

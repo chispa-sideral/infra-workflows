@@ -12,20 +12,26 @@ from shared.job import context, guarded, output
 
 def main():
     env, prepared, area, _, boot, config = context(require_config_pin=True)
-    approved(env['INFRA_SOURCE_BINDING'], prepared)
-    executor = Executor(prepared, env, area / 'preview', 'preview', bootstrap=boot, config=config)
+    approved(env["INFRA_SOURCE_BINDING"], prepared)
+    executor = Executor(prepared, env, area / "preview", "preview", bootstrap=boot, config=config)
     specification = only_stack(prepared)
     instance = executor.stack(specification)
     preview = instance.preview()
-    private_write(area / 'plan.tfplan', instance.plan.read_bytes())
-    document = encoded({'source_sha': prepared['identity']['source_sha'], 'state_blob': executor.snapshot.blob,
-                        'state_commit': executor.snapshot.commit, 'plan_sha256': preview['plan_sha256'],
-                        'stacks': [{'id': specification['id'], 'preview': preview}]})
-    private_write(area / 'review.json', document)
-    output('area', str(area))
-    output('plan_sha256', preview['plan_sha256'])
-    output('review_sha256', sha256(document))
+    private_write(area / "plan.tfplan", instance.plan.read_bytes())
+    document = encoded(
+        {
+            "source_sha": prepared["identity"]["source_sha"],
+            "state_blob": executor.snapshot.blob,
+            "state_commit": executor.snapshot.commit,
+            "plan_sha256": preview["plan_sha256"],
+            "stacks": [{"id": specification["id"], "preview": preview}],
+        }
+    )
+    private_write(area / "review.json", document)
+    output("area", str(area))
+    output("plan_sha256", preview["plan_sha256"])
+    output("review_sha256", sha256(document))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     guarded(main, diagnostics=True)

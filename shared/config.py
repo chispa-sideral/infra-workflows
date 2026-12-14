@@ -56,17 +56,24 @@ def parse_settings(raw):
     require(valid_repository(workflow_repository), "invalid workflow_repository in config/settings.json")
     recovery_recipient = data.get("recovery_recipient")
     if recovery_recipient is not None:
-        require(isinstance(recovery_recipient, str) and AGE_RECIPIENT_PATTERN.fullmatch(recovery_recipient),
-                "invalid recovery_recipient in config/settings.json")
+        require(
+            isinstance(recovery_recipient, str) and AGE_RECIPIENT_PATTERN.fullmatch(recovery_recipient),
+            "invalid recovery_recipient in config/settings.json",
+        )
     reviewer = data.get("reviewer", {"adapter": "claude"})
-    require(isinstance(reviewer, dict) and set(reviewer) <= {"adapter", "model"},
-            "invalid reviewer in config/settings.json")
+    require(
+        isinstance(reviewer, dict) and set(reviewer) <= {"adapter", "model"}, "invalid reviewer in config/settings.json"
+    )
     adapter = reviewer.get("adapter", "claude")
-    require(isinstance(adapter, str) and adapter in REVIEWER_ADAPTERS,
-            "unsupported reviewer adapter in config/settings.json")
+    require(
+        isinstance(adapter, str) and adapter in REVIEWER_ADAPTERS,
+        "unsupported reviewer adapter in config/settings.json",
+    )
     model = reviewer.get("model", "")
-    require(isinstance(model, str) and (not model or MODEL_PATTERN.fullmatch(model)),
-            "invalid reviewer model in config/settings.json")
+    require(
+        isinstance(model, str) and (not model or MODEL_PATTERN.fullmatch(model)),
+        "invalid reviewer model in config/settings.json",
+    )
     if adapter == "github-models" and not model:
         model = DEFAULT_GITHUB_MODELS_MODEL
     return workflow_repository, recovery_recipient, adapter, model

@@ -9,12 +9,26 @@ from .opentofu import BASE_ENVIRONMENT
 
 GITHUB_PROVIDER = "integrations/github"
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
-CONTROL_PREFIXES = ("TF_", "TOFU_", "INFRA_", "ACTIONS_", "RUNNER_", "GITHUB_", "GIT_",
-                    "LD_", "DYLD_", "PYTHON", "SSH_", "BASH")
+CONTROL_PREFIXES = (
+    "TF_",
+    "TOFU_",
+    "INFRA_",
+    "ACTIONS_",
+    "RUNNER_",
+    "GITHUB_",
+    "GIT_",
+    "LD_",
+    "DYLD_",
+    "PYTHON",
+    "SSH_",
+    "BASH",
+)
 
 
 def valid_value(value):
-    return isinstance(value, str) and 0 < len(value) <= 4096 and value.strip() and "\n" not in value and "\r" not in value
+    return (
+        isinstance(value, str) and 0 < len(value) <= 4096 and value.strip() and "\n" not in value and "\r" not in value
+    )
 
 
 def login(payload, providers, repository, env):
@@ -32,15 +46,26 @@ def login(payload, providers, repository, env):
         profile = profiles[provider]
         # Provider addresses come from the reviewed lockfile and are not secret.
         where = f" for {provider}; see docs/bootstrap.md#provider-logins"
-        require(isinstance(profile, dict) and set(profile) in ({"env"}, {"oidc"}),
-                "invalid managed provider profile" + where)
+        require(
+            isinstance(profile, dict) and set(profile) in ({"env"}, {"oidc"}),
+            "invalid managed provider profile" + where,
+        )
         use_oidc = use_oidc or "oidc" in profile
         values = profile.get("oidc", profile.get("env"))
-        require(isinstance(values, dict) and values and all(valid_value(value) for value in values.values()),
-                "invalid managed provider credential values" + where)
-        require(not selected.keys() & values.keys() and all(
-            ENV_NAME.fullmatch(name) and name not in BASE_ENVIRONMENT and name not in {"ENV", "SHELLOPTS", "CDPATH"}
-            and not name.startswith(CONTROL_PREFIXES) for name in values),
-            "invalid or conflicting provider variables" + where)
+        require(
+            isinstance(values, dict) and values and all(valid_value(value) for value in values.values()),
+            "invalid managed provider credential values" + where,
+        )
+        require(
+            not selected.keys() & values.keys()
+            and all(
+                ENV_NAME.fullmatch(name)
+                and name not in BASE_ENVIRONMENT
+                and name not in {"ENV", "SHELLOPTS", "CDPATH"}
+                and not name.startswith(CONTROL_PREFIXES)
+                for name in values
+            ),
+            "invalid or conflicting provider variables" + where,
+        )
         selected.update(values)
     return selected, use_oidc

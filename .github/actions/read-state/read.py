@@ -15,24 +15,27 @@ from shared.job import guarded, output
 
 def main():
     env = os.environ
-    with TemporaryDirectory(dir=env['RUNNER_TEMP'], prefix='read-state-') as workspace:
+    with TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="read-state-") as workspace:
         root = Path(workspace)
         store = GitState(
-            root / 'git', env['GITHUB_REPOSITORY_ID'], env['GITHUB_REPOSITORY'],
-            state_repository=env['INFRA_STATE_REPOSITORY'], token=env['INFRA_STATE_READ_TOKEN'],
+            root / "git",
+            env["GITHUB_REPOSITORY_ID"],
+            env["GITHUB_REPOSITORY"],
+            state_repository=env["INFRA_STATE_REPOSITORY"],
+            token=env["INFRA_STATE_READ_TOKEN"],
         )
-        snapshot = store.snapshot(env.get('INFRA_STATE_COMMIT', ''))
+        snapshot = store.snapshot(env.get("INFRA_STATE_COMMIT", ""))
         encrypted = store.read(snapshot)
         if encrypted is None:
-            raw = state_codec.encode({'version': 4, 'serial': 0, 'lineage': '', 'outputs': {}, 'resources': []})
+            raw = state_codec.encode({"version": 4, "serial": 0, "lineage": "", "outputs": {}, "resources": []})
         else:
-            raw = state_codec.decrypt_state(sops.binary(root), encrypted, env['INFRA_PROJECT_AGE_KEY'])
-        target = Path(env['RUNNER_TEMP']) / (root.name + '.tfstate')
+            raw = state_codec.decrypt_state(sops.binary(root), encrypted, env["INFRA_PROJECT_AGE_KEY"])
+        target = Path(env["RUNNER_TEMP"]) / (root.name + ".tfstate")
         private_write(target, raw)
-    output('path', str(target))
-    output('commit', snapshot.commit)
-    output('blob', snapshot.blob)
+    output("path", str(target))
+    output("commit", snapshot.commit)
+    output("blob", snapshot.blob)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     guarded(main)
