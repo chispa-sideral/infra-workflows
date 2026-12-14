@@ -127,7 +127,7 @@ class RuntimeAndConfigTests(unittest.TestCase):
                 {
                     "recovery_recipient": recovery,
                     "workflow_repository": "chispa-sideral/infra-workflows",
-                    "reviewer": {"adapter": "github-models", "model": "openai/gpt-4.1"},
+                    "reviewer": {"adapter": "claude", "model": "claude-sonnet-5-5"},
                 }
             ).encode()
             c1 = commit_files(
@@ -158,8 +158,8 @@ class RuntimeAndConfigTests(unittest.TestCase):
             pinned = tenant_config.load_config(store, commit=c1)
             self.assertEqual(pinned.config_commit, c1)
             self.assertEqual(pinned.recovery_recipient, recovery)
-            self.assertEqual(pinned.reviewer_adapter, "github-models")
-            self.assertEqual(pinned.reviewer_model, "openai/gpt-4.1")
+            self.assertEqual(pinned.reviewer_adapter, "claude")
+            self.assertEqual(pinned.reviewer_model, "claude-sonnet-5-5")
             payload = pinned.provider_payload("preview", exe, secret)
             self.assertEqual(json.loads(payload), {"example/dns": {"env": {"DNS_API_TOKEN": "secret-dns-token"}}})
             self.assertEqual(pinned.provider_payload("apply", exe, secret), b"{}")

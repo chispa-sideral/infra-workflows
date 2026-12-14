@@ -23,7 +23,6 @@ Consumers do not need commit-SHA pins; `run_identity` validates the resolved
      `chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1` (or
      `@stable`). `common-review.yml` has been inlined and removed.
    - Remove the retired `toolset: tofu` input from calling workflows.
-   - Add `models: read` to the calling `infra` job's `permissions:`.
    - Pass `secrets.bootstrap: ${{ secrets.INFRA_BOOTSTRAP }}`.
    - Pass `runs-on` only if you require a custom runner pool (defaults to
      `'["ubuntu-24.04"]'`).

@@ -11,8 +11,7 @@ from .runtime import AGE_RECIPIENT_PATTERN, valid_repository
 from .signed_scope import parse_signers
 
 DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
-REVIEWER_ADAPTERS = {"claude", "github-models", "codex"}
-DEFAULT_GITHUB_MODELS_MODEL = "openai/gpt-4.1"
+REVIEWER_ADAPTERS = {"claude", "codex"}
 SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 
@@ -127,8 +126,6 @@ def parse_settings(raw):
         isinstance(model, str) and (not model or MODEL_PATTERN.fullmatch(model)),
         "invalid reviewer model in config/settings.json",
     )
-    if adapter == "github-models" and not model:
-        model = DEFAULT_GITHUB_MODELS_MODEL
     tailscale = parse_tailscale(data["tailscale"]) if "tailscale" in data else None
     return workflow_repository, recovery_recipient, adapter, model, tailscale
 

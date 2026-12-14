@@ -158,7 +158,7 @@ class ReviewTests(unittest.TestCase):
         result = dict(
             decision="approve", scope_assessment="Covered", effects_assessment="No changes", reasons=["No effects"]
         )
-        for adapter in ("claude", "github-models", "codex"):
+        for adapter in ("claude", "codex"):
             self.assertEqual(
                 adapter_result(adapter, "success", json.dumps(result), reviewed),
                 result | {"binding": reviewed["binding"]},

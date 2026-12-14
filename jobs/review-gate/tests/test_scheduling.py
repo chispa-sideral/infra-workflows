@@ -89,7 +89,7 @@ class SchedulingTests(unittest.TestCase):
         for job, phase in [("plans-preview", "planner"), ("apply", "executor")]:
             self.assertEqual(self.jobs[job]["environment"], "machines-" + phase)
         for gate in ("trust-gate", "scope-gate"):
-            self.assertEqual(self.jobs[gate]["permissions"]["models"], "read")
+            self.assertNotIn("models", self.jobs[gate]["permissions"])
             step = next(s for s in self.jobs[gate]["steps"] if s.get("id") == "gate")
             self.assertEqual(step["env"]["INFRA_WORKFLOW_REF"], "${{ job.workflow_ref }}")
             self.assertEqual(step["env"]["INFRA_IMPLEMENTATION_SHA"], "${{ job.workflow_sha }}")

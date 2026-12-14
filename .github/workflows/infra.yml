@@ -60,7 +60,6 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-      models: read
     outputs:
       authorization: ${{ steps.gate.outputs.authorization }}
       has_tailscale: ${{ steps.gate.outputs.has_tailscale }}
@@ -151,7 +150,6 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-      models: read
     outputs:
       decision: ${{ steps.gate.outputs.decision }}
       plan_sha256: ${{ steps.gate.outputs.plan_sha256 }}

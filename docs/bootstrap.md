@@ -67,10 +67,10 @@ Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
 | File | Required | Purpose |
 | --- | --- | --- |
 | `config/allowed_signers` | Yes | Plain SSH public keys limited to `namespaces="infra-workflows-scope"`. |
-| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "github-models" \| "codex", "model": "..."}`). |
+| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "codex", "model": "..."}`). |
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
-| `config/reviewer.sops.json` | For `claude` / `codex` | SOPS-encrypted JSON holding `claude_oauth_token` (or `anthropic_api_key`) for `claude`, or `openai_api_key` for `codex`. Not needed for `github-models`. |
+| `config/reviewer.sops.json` | Yes | SOPS-encrypted JSON holding `claude_oauth_token` (or `anthropic_api_key`) for `claude`, or `openai_api_key` for `codex`. |
 | `config/github-provider.sops.json` | For consumers using `integrations/github` | SOPS-encrypted JSON `{"client_id": "...", "private_key": "..."}` for a separate GitHub App granted `Secrets`, `Environments`, and `Administration` read/write on consumer repos. Never falls back to the bootstrap App. |
 | `config/sentry.sops.json` | No | SOPS-encrypted JSON `{"dsn": "https://..."}` for optional failure diagnostics. |
 
@@ -188,7 +188,6 @@ jobs:
       actions: read
       pull-requests: write
       id-token: write
-      models: read
     uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1
     secrets:
       bootstrap: ${{ secrets.INFRA_BOOTSTRAP }}
@@ -217,11 +216,6 @@ Configure `reviewer` in `config/settings.json`:
 
 - `claude` (default): uses `anthropics/claude-code-action/base-action` with
   `claude_oauth_token` or `anthropic_api_key` in `config/reviewer.sops.json`.
-- `github-models`: calls `https://models.github.ai/inference/chat/completions`
-  with `GITHUB_TOKEN` (`models: read`, zero secrets in `config/`). Default
-  model: `openai/gpt-4.1`. Note that GitHub Models' free tier caps input at
-  8,000 tokens; real OpenTofu roots typically require paid GitHub Models org
-  billing (128K+ context).
 - `codex`: uses `openai/codex-action@v1` in `read-only` sandbox and
   `safety-strategy: read-only` (preserving reused custom runners) with
   `openai_api_key` in `config/reviewer.sops.json`.
