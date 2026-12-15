@@ -50,6 +50,12 @@ release jobs authenticate with the read-only state-reader App and their own
 project age identity (`INFRA_STATE_AGE_KEY`), which cannot decrypt `config/`
 files or sibling consumers' states.
 
+When consumer repositories use [per-repository `state_age_key`
+identities](bootstrap.md#personal-github-accounts-per-repository-state_age_key)
+(for example, on a personal GitHub account), a repository's bootstrap identity
+cannot decrypt sibling repositories' state files or derive their saved-plan
+keys. All identities still decrypt the shared `config/*.sops.json`.
+
 This SOPS layer is strictly internal to `infra-workflows` (`<state-repo>`
 `config/*.sops.json` and `state/*.enc.tfstate`). Any SOPS setup inside a
 consumer repository (app secrets, `.sops.yaml`, host-delivery keys) is

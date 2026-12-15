@@ -62,6 +62,34 @@ git push -u origin state
    repository's trust domain; create a separate state repository and
    `INFRA_BOOTSTRAP` secret for any separate trust domain.
 
+### Personal GitHub accounts: per-repository `state_age_key`
+
+Personal GitHub accounts have no organization secrets, so each consumer
+repository holds its own repository-level `INFRA_BOOTSTRAP`. Because
+repository secrets are write-only, give each repository its own
+`state_age_key` instead of copying one shared identity into every repository:
+
+1. Generate one age identity per consumer repository (`age-keygen`) and store
+   it as `state_age_key` in that repository's `INFRA_BOOTSTRAP`, alongside the
+   shared `state_repository`, `app_id`, and `app_private_key`.
+2. List every repository's public recipient (`age-keygen -y`), plus any
+   `recovery_recipient`, in the `<state-repo>` `.sops.yaml` creation rule for
+   `config/*.sops.json`.
+3. Re-encrypt the existing config files to the updated recipient list:
+   ```sh
+   for f in config/*.sops.json; do sops updatekeys --yes "$f"; done
+   ```
+   Repeat steps 2–3 each time a repository joins or leaves.
+
+Each repository then encrypts its own
+`state/<repository-id>-<owner>-<repo>.enc.tfstate` to its own derived
+`state_age_recipient` and derives its own saved-plan master key; ordinary
+consumers still need a distinct `project-age-recipient`. Every identity can
+still decrypt `config/*.sops.json`, so all repositories share one trust domain
+for provider and reviewer credentials. Replacing a repository's
+`state_age_key` later leaves its existing state readable only by the old
+identity, the project identity, or `recovery_recipient`.
+
 ## 3. Populate `config/` on `main`
 
 Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
