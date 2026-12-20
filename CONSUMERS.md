@@ -25,6 +25,15 @@ state-reader credentials (`INFRA_STATE_READER_CLIENT_ID` variable and
 `state-repository` (for example, `OWNER/infra-state`). See
 [operator setup](docs/bootstrap.md).
 
+Anything this needs on the tenant's side is the tenant administrator's to
+change, not the project's: a shared provider login, an admitted scope signer,
+your repository's `state_age_recipient` in the state repository's `.sops.yaml`,
+or a state repository for a new organization. Where infra-workflows operates
+the tenant's state repository, send that as a
+[tenant state request](docs/capture.md#what-a-tenant-state-request-contains)
+to the infra-workflows project. Do not edit the state repository from your
+project.
+
 ## 2. Prepare the OpenTofu root
 
 Put infrastructure in one root at `infra/` and keep the default local backend.

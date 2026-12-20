@@ -13,6 +13,17 @@ and custom runners. [Credentials and state encryption](machine-custody.md),
 and [releases and migration](releases.md) describe their interfaces.
 [Verification](verification.md) owns the check command.
 
+## Requests and tenant operations
+
+[Requests and work records](capture.md) says what to send this project and
+how, including changes to the tenant state repositories it
+[operates](intent.md#tenant-state-repositories-operated-from-this-project).
+Agents working in this project use two project skills under `.agents/skills/`:
+[infra-workflows-capture](../.agents/skills/infra-workflows-capture/SKILL.md)
+to take a request in, and
+[infra-workflows-delivery](../.agents/skills/infra-workflows-delivery/SKILL.md)
+to make an authorized change in a tenant's state repository.
+
 ## Contribute a change
 
 Use `mafe-si:deliver-change`, pass this file as the project delivery procedure,
@@ -31,3 +42,10 @@ contract changes.
   for cross-consumer effects.
 - Update the usage or operator page that owns a changed contract. Keep live
   observations and credential values out of product documentation.
+- This repository is public and its project skills load in every agent
+  session here. Tenant organization and repository names, cloud identifiers
+  and other live operational details stay out of files, commits, PRs and
+  issues.
+- [capture.md](capture.md), [intent.md](intent.md) and the two skills under
+  `.agents/skills/` state one request contract; a change to one is checked
+  against the others.

@@ -1,73 +1,59 @@
-# Capture, triage and retrieve
+# Requests and work records
 
-GitHub Issues in `chispa-sideral/infra-workflows` is the only work tracker. Always pass
-`--repo chispa-sideral/infra-workflows`. Knowledge belongs in [the docs home](README.md);
-work belongs in issues.
+Send infra-workflows two kinds of request, as its
+[ownership boundary](intent.md) describes:
 
-## Decide whether to accept a handoff
+- **Product requests:** the shared workflow, review gates, state format,
+  tenant configuration contract and these docs.
+- **Tenant state requests:** a change in an `<org>/infra-state` repository that
+  this project operates, or in the tenant machinery around it. Do not open a
+  separate project for a state repository, and do not edit one from a consumer
+  project.
 
-Before taking on a handoff, determine which project owns the work. Apply
-[the ownership boundary](intent.md#what-belongs-in-this-repository) to
-consumer requests. Decline a handoff for work owned entirely by another
-project, even if the sender names an infra-workflows issue. For a mixed
-handoff, accept only the part infra-workflows owns.
+Work that belongs to the consumer (its `infra/` root, signed scope, calling
+workflow, project age identity, repository secrets and variables) stays with
+the consumer and is declined here.
 
-Route explicitly requested contributions to another project through the
-[other-projects procedure](#deferred-observations-and-other-projects).
+## Where requests go
 
-## Decide whether to write
+GitHub Issues in `chispa-sideral/infra-workflows` is the only work tracker, and
+it is public. Knowledge belongs in [the docs home](README.md); work belongs in
+issues.
 
-Create or update an issue for a substantive request, an open decision, an
-actionable follow-up or a blocker that needs later pickup, or when the owner asks.
-Work finished in the conversation or an existing PR needs no issue. A handback,
-merge or passed check alone warrants no write. Intake records the request; it
-does not start delivery.
+- A product request becomes an issue, written in tenant-neutral terms.
+- A tenant state request goes to an agent session of this project (from another
+  project's agent, through `mafe-si:coordinate-projects`), not into an issue:
+  it names private repositories. The requester keeps its own record and links
+  nothing private here.
 
-When recording a handoff, include the platform-owned request, decision, or
-qualification evidence. Link to the consumer's record for its configuration and
-host setup.
+Intake records or holds a request; it does not start the change. A change in a
+state repository can grant access to a tenant's shared credentials, so it
+starts when the project's owner (acting as tenant administrator) asks for it in
+this project. The requester gets the result back: what changed in the state
+repository, the config commit, and what remains on the consumer's side.
 
-## Search, then create or update
+## What a tenant state request contains
 
-```sh
-gh issue list --repo chispa-sideral/infra-workflows --state all --search '<terms>'
-gh issue view NUMBER --repo chispa-sideral/infra-workflows --json number,title,body,state,comments,url
-```
+- The state repository (`<org>/infra-state`) and the consumer repository the
+  change serves.
+- The operation, in the terms of [operator setup](bootstrap.md): for example
+  add a shared provider login for one phase or both, admit a scope signer, add
+  or replace a repository's `state_age_recipient`, change `settings.json`, or
+  bootstrap a state repository for a new organization.
+- The public values the operation needs: lowercase `namespace/name` provider
+  addresses from the lockfile, variable names, OIDC client IDs and audiences,
+  age recipients (`age1...`), SSH public keys.
+- The run or PR that shows the need, and how to tell the change worked (for
+  example the consumer's preview reaching `plans-preview`).
 
-Reuse existing coverage. Update its body when the outcome, acceptance, needed
-decision, blocker or next action changes. Otherwise create the smallest useful
-issue:
+Never include secret values, private keys or tokens. Name where the tenant's
+administrator can supply a secret value instead; it is asked for privately when
+the change is made.
 
-```sh
-gh issue create --repo chispa-sideral/infra-workflows --title '<title>' --body-file <file>
-gh issue edit NUMBER --repo chispa-sideral/infra-workflows --body-file <file>
-```
+## What stays out of this repository
 
-Keep the body current and short: the request, desired outcome, acceptance, open
-decisions and links. Do not invent priority or dates. No labels or templates are
-required. Add a comment only for discussion that needs attention, not progress
-narration. Use `mafe-si:reporting-for-humans` for the text and `mafe-si:pre-post`
-before each tracker write.
-
-## Dependencies
-
-For a real prerequisite, add a native blocked-by link:
-
-```sh
-gh issue edit CONSUMER_URL --repo chispa-sideral/infra-workflows --add-blocked-by PREREQUISITE_URL
-gh issue edit CONSUMER_URL --repo chispa-sideral/infra-workflows --remove-blocked-by PREREQUISITE_URL
-```
-
-Related work and preferred ordering are ordinary links, not blockers.
-
-## Completion
-
-Use closing keywords in a PR only for issues it fully resolves; reference the
-others. Closing keywords act on merge into `main`. Close a fully resolved issue
-that stays open with `gh issue close NUMBER --repo chispa-sideral/infra-workflows`.
-
-## Deferred observations and other projects
-
-Record an off-task finding briefly with the same search-then-write steps, then
-resume. Work owned by another project goes through `mafe-si:coordinate-projects`
-to that project's own session; do not write into its records from here.
+This repository is public. Tenant organization and repository names, cloud
+account and project identifiers, service-account names, run links to private
+repositories and other live operational details stay out of its issues, PRs,
+commits and files. When a tenant state request reveals product work, the issue
+describes the product gap without them.

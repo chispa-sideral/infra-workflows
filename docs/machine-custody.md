@@ -33,6 +33,15 @@ preserve reused custom runners, which does not isolate the runner host from a
 privileged runner user). Bootstrap secrets and state tokens are excluded from
 OpenTofu subprocesses, verification scripts, and artifacts.
 
+Changing `config/` takes two things that only the tenant's administrator
+holds: administrator access to `<state-repo>`, and, to edit an encrypted file
+or its recipient list, a private identity that is already a recipient (see
+[change config on a running tenant](bootstrap.md#change-config-on-a-running-tenant)).
+Neither is stored in infra-workflows. An agent that
+[operates a state repository from the infra-workflows project](intent.md#tenant-state-repositories-operated-from-this-project)
+acts with the administrator's access and receives such an identity only for
+the operation that needs it.
+
 ## State encryption
 
 Git stores `state/<repository-id>-<owner>-<repo>.enc.tfstate` on the orphan

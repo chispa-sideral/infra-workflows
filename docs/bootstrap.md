@@ -6,6 +6,12 @@ multiple independent state repositories (for example, company and personal
 trust domains) by giving each consumer group its own `INFRA_BOOTSTRAP` secret
 and `state-repository`.
 
+A tenant's administrator performs this setup and every later change to the
+state repository. For the tenants that the maintainers of infra-workflows
+administer, an agent working in the infra-workflows project does it on
+request; see
+[tenant state repositories operated from this project](intent.md#tenant-state-repositories-operated-from-this-project).
+
 ## 1. Create the state repository
 
 Create a private GitHub repository (for example, `OWNER/infra-state`) with two
@@ -129,6 +135,15 @@ addresses from the OpenTofu lockfile to either `env` or `oidc` variables:
 Keep `integrations/github` out of these files (`shared/providers.py` rejects it
 there). Ordinary consumers use `config/github-provider.sops.json`.
 
+Each profile holds exactly one nonempty map, `env` or `oidc`, validated when
+that provider is selected by a consumer's lockfile. Each value is a nonblank
+single-line string of at most 4096 characters. Variable names match
+`[A-Z][A-Z0-9_]*`, are not shared between two selected providers, and cannot
+be a base process variable such as `PATH` or `HOME`, `ENV`, `SHELLOPTS`,
+`CDPATH`, or start with `TF_`, `TOFU_`, `INFRA_`, `ACTIONS_`, `RUNNER_`,
+`GITHUB_`, `GIT_`, `LD_`, `DYLD_`, `PYTHON`, `SSH_` or `BASH`. The job that
+reads the file fails on a selected profile that breaks these rules.
+
 ### Tailscale connectivity
 
 Create a Tailscale federated identity for the GitHub Actions issuer
@@ -180,6 +195,38 @@ alone on a public reusable workflow.
   `selected_workflows`):** bind to `@refs/tags/stable` and have consumers call
   `chispa-sideral/infra-workflows/.github/workflows/infra.yml@stable` so major
   promotions do not require updating every federation rule.
+
+## Change config on a running tenant
+
+Adding a shared provider login, admitting a signer, onboarding a consumer's
+recipient or changing `settings.json` is a commit to `config/` or `.sops.yaml`
+on the state repository's `main`, pushed with administrator access. The state
+App cannot write there.
+
+- **When it takes effect:** each run pins the `main` commit when its trust gate
+  starts. Rerun a run that started before the change landed.
+- **Which job reads what:** the gates read `config/allowed_signers`,
+  `config/settings.json` and `config/reviewer.sops.json`; `plans-preview` reads
+  `config/providers-preview.sops.json`; `apply` reads
+  `config/providers-apply.sops.json`. A PR never applies, so a PR run does not
+  exercise a new apply login; the first push to the admitted branch does.
+- **A new encrypted file** needs only the public recipients in `.sops.yaml`:
+  write the JSON, then `sops --encrypt --in-place config/<name>.sops.json`.
+- **Editing an existing file or changing the recipient list** needs a private
+  identity that is already a recipient. GitHub does not return
+  `INFRA_BOOTSTRAP`, so when the only decrypting identity is an off-host
+  recovery key, the tenant administrator runs the `sops` step where that key
+  is held:
+  ```sh
+  for f in config/*.sops.json; do sops updatekeys --yes "$f"; done
+  ```
+  A tenant without a recovery recipient recreates each file from the original
+  secret values instead.
+- **Removing a recipient:** `sops updatekeys` alone retains the existing data
+  encryption key, so rotate the data key (`sops rotate --in-place <file>`)
+  when removing a recipient. Earlier commits remain readable by the removed
+  identity, so also rotate the credentials in those files when that identity is
+  no longer trusted.
 
 ## Self-managed `infra/` in `<state-repo>`
 
