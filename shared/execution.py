@@ -1,5 +1,6 @@
 """Shared operations, with scheduler-produced review bindings as explicit inputs."""
 
+from functools import partial
 import json
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from .contracts import require, source_path
 from shared.opentofu import OpenTofu, process_environment, run_plan_key
 from .git_state import GitState, Snapshot, private_write
 from .review import packet
-from .providers import login
+from .providers import login, token_environment
 from .signed_scope import authorize
 
 
@@ -120,18 +121,28 @@ class Executor:
             self.initial = state_codec.decrypt_state(self.executable, encrypted, self.identity_key)
             private_write(self.state_file, self.initial)
         providers = self.prepared["specification"].get("providers", [])
-        self.provider_credentials, use_oidc = {}, False
+        self.provider_credentials, use_oidc, files = {}, False, {}
         if providers:
             payload = self.config.provider_payload(self.phase, self.executable, self.identity_key)
-            self.provider_credentials, use_oidc = login(
+            self.provider_credentials, use_oidc, files = login(
                 payload, providers, self.repository, self.bootstrap.state_repository, self.env
             )
         redaction.protect_credentials(self.provider_credentials)
         environment = process_environment(self.env) | self.provider_credentials
-        if use_oidc:
+        tokens = None
+        if use_oidc or files:
             for name in ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
                 require(self.env.get(name), "GitHub OIDC capability required for native provider login")
-                environment[name] = self.env[name]
+                if use_oidc:
+                    environment[name] = self.env[name]
+            if files:
+                tokens = partial(
+                    token_environment,
+                    files,
+                    self.env["ACTIONS_ID_TOKEN_REQUEST_URL"],
+                    self.env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
+                    self.scratch,
+                )
         plan_key = run_plan_key(
             self.bootstrap.saved_plans_master,
             self.identity["repository_id"],
@@ -139,7 +150,9 @@ class Executor:
             self.identity["source_sha"],
         )
         redaction.protect(plan_key)
-        instance = self.adapter(directory, self.scratch / specification["id"], environment, plan_key=plan_key)
+        instance = self.adapter(
+            directory, self.scratch / specification["id"], environment, plan_key=plan_key, tokens=tokens
+        )
         instance.set_inputs(json.loads(self.env.get("INFRA_PROJECT_INPUTS") or "{}"))
         instance.initialize()
         return instance

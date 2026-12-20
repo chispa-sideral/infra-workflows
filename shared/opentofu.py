@@ -244,11 +244,12 @@ def error_detail(error):
 
 
 class OpenTofu:
-    def __init__(self, directory, scratch, env, plan_key=None):
+    def __init__(self, directory, scratch, env, plan_key=None, tokens=None):
         """Use a private work area for the native saved plan."""
         self.directory = Path(directory)
         self.scratch = Path(scratch)
         self.scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.tokens = tokens
         self.env = dict(env)
         for key in list(self.env):
             require(not key.startswith("TF_CLI_ARGS"), "ambient OpenTofu CLI arguments rejected")
@@ -260,6 +261,9 @@ class OpenTofu:
         self.plan = self.scratch / "saved.tfplan"
 
     def run(self, *args, allowed=(0,)):
+        if self.tokens and args[0] in {"plan", "apply"}:
+            with self.tokens() as credentials:
+                return command(["tofu", *args], self.directory, self.env | credentials, allowed)
         return command(["tofu", *args], self.directory, self.env, allowed)
 
     def initialize(self):

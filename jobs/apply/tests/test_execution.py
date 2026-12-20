@@ -1,6 +1,8 @@
 """Plan, approve and apply in fresh local workspaces against Git state."""
 
 from importlib import import_module
+from io import BytesIO
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from shared import execution, runtime, sops, state_codec
+from shared import execution, redaction, runtime, sops, state_codec
 from shared.config import TenantConfig
 from shared.contracts import Rejected, encoded, sha256
 from shared.git_state import GitState
@@ -174,6 +176,64 @@ class ExecutionTests(unittest.TestCase):
             self.assertRaisesRegex(Rejected, "GitHub OIDC capability required"),
         ):
             missing_oidc.stack(self.stack)
+
+    def test_file_login_is_private_to_each_plan_or_apply(self):
+        prepared = self.packet('resource "terraform_data" "keep" {}')
+        prepared["specification"]["providers"] = ["example/service"]
+        config = encoded(
+            {
+                "example/service": {
+                    "oidc": {"CREDENTIALS": '{"file":"${SERVICE_FILE}","other":"${HOME}"}'},
+                    "audience": "example/a&b",
+                    "token_file": "SERVICE_FILE",
+                }
+            }
+        )
+        env = self.env | {
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://example.invalid/token?api=1",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-bearer",
+        }
+        executor = execution.Executor(
+            prepared, env, self.root / "file", "apply", bootstrap=self.boot, config=self.config
+        )
+        paths = []
+
+        def inspect(args, cwd, environment, allowed):
+            del cwd, allowed
+            self.assertNotIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN", environment)
+            if args[1] == "show":
+                self.assertNotIn("SERVICE_FILE", environment)
+                self.assertNotIn("CREDENTIALS", environment)
+                return
+            path = Path(environment["SERVICE_FILE"])
+            paths.append(path)
+            self.assertTrue(path.is_relative_to(executor.scratch) and not path.is_relative_to(executor.root))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.read_text(), "sample.subject.token")
+            self.assertEqual(json.loads(environment["CREDENTIALS"]), {"file": str(path), "other": "${HOME}"})
+            if args[1] == "apply":
+                raise ToolFailure("apply failed")
+
+        with (
+            patch.object(TenantConfig, "provider_payload", return_value=config),
+            patch("shared.providers.build_opener") as opener,
+        ):
+            instance = executor.stack(self.stack)
+            self.assertEqual(executor.provider_credentials, {})
+            opener.assert_not_called()
+            opener.return_value.open.side_effect = lambda *_a, **_kw: BytesIO(b'{"value":"sample.subject.token"}')
+            with patch("shared.opentofu.command", side_effect=inspect):
+                instance.run("plan")
+                self.assertFalse(paths[0].exists())
+                with self.assertRaises(ToolFailure):
+                    instance.run("apply")
+                self.assertFalse(paths[1].exists())
+                instance.run("show")
+            self.assertEqual(opener.return_value.open.call_count, 2)
+            request = opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.full_url, "https://example.invalid/token?api=1&audience=example%2Fa%26b")
+            self.assertEqual(request.get_header("Authorization"), "Bearer request-bearer")
+            self.assertNotIn("sample.subject.token", redaction.redacted("error: sample.subject.token"))
 
     def test_reviewed_external_files_are_available_during_plan_and_apply(self):
         consumer = self.root / "consumer"

@@ -1,10 +1,14 @@
 """Only reviewed provider addresses receive managed credentials."""
 
+from io import BytesIO
 import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from shared.contracts import Rejected
-from shared.providers import login
+from shared.providers import fetch_token, login, token_environment
 
 
 class ProviderTests(unittest.TestCase):
@@ -24,13 +28,13 @@ class ProviderTests(unittest.TestCase):
             self.provider: {"env": {"SERVICE_TOKEN": "configured"}},
             "example/other": {"env": {"OTHER_TOKEN": "unselected"}},
         }
-        self.assertEqual(self.select(profiles, SERVICE_TOKEN="ambient"), ({"SERVICE_TOKEN": "configured"}, False))
-        self.assertEqual(self.select(profiles, ["example/unknown"], SERVICE_TOKEN="ambient"), ({}, False))
+        self.assertEqual(self.select(profiles, SERVICE_TOKEN="ambient"), ({"SERVICE_TOKEN": "configured"}, False, {}))
+        self.assertEqual(self.select(profiles, ["example/unknown"], SERVICE_TOKEN="ambient"), ({}, False, {}))
 
     def test_native_github_uses_only_its_scoped_job_token_and_caller_owner(self):
         self.assertEqual(
             self.select({}, ["integrations/github"], INFRA_GITHUB_PROVIDER_TOKEN="scoped", GITHUB_TOKEN="ambient"),
-            ({"GITHUB_TOKEN": "scoped", "GITHUB_OWNER": "owner"}, False),
+            ({"GITHUB_TOKEN": "scoped", "GITHUB_OWNER": "owner"}, False, {}),
         )
         with self.assertRaisesRegex(Rejected, "token missing"):
             self.select({}, ["integrations/github"], GITHUB_TOKEN="ambient")
@@ -65,8 +69,8 @@ class ProviderTests(unittest.TestCase):
     def test_native_oidc_settings_serve_every_caller_and_enable_the_job_token(self):
         settings = {"SERVICE_CLIENT_ID": "shared-workflow", "SERVICE_AUDIENCE": "example-audience"}
         profiles = {self.provider: {"oidc": settings}}
-        self.assertEqual(self.select(profiles), (settings, True))
-        self.assertEqual(self.select(profiles, ["example/unknown"]), ({}, False))
+        self.assertEqual(self.select(profiles), (settings, True, {}))
+        self.assertEqual(self.select(profiles, ["example/unknown"]), ({}, False, {}))
 
     def test_self_managed_state_repository_ignores_shared_github_token(self):
         self.assertEqual(
@@ -77,5 +81,43 @@ class ProviderTests(unittest.TestCase):
                 "owner/state",
                 {"INFRA_GITHUB_PROVIDER_TOKEN": "consumer-only"},
             ),
-            ({}, False),
+            ({}, False, {}),
         )
+
+    def test_file_profile_requires_a_pair_and_reserves_the_variable(self):
+        values = {"CLIENT": "example"}
+        profile = {"oidc": values, "audience": "service", "token_file": "SERVICE_FILE"}
+        for invalid in [
+            {"oidc": values, "audience": "service"},
+            {"oidc": values, "token_file": "SERVICE_FILE"},
+            {"env": values, "audience": "service", "token_file": "SERVICE_FILE"},
+            profile | {"audience": "  "},
+            profile | {"audience": "one\ntwo"},
+            *(profile | {"token_file": name} for name in [None, "bad", "PATH", "TF_VAR_X", "CLIENT"]),
+        ]:
+            with self.subTest(invalid=invalid), self.assertRaises(Rejected):
+                self.select({self.provider: invalid})
+        profiles = {self.provider: profile, "example/other": {"env": {"SERVICE_FILE": "collision"}}}
+        for order in [list(profiles), list(reversed(profiles))]:
+            with self.assertRaisesRegex(Rejected, "conflicting"):
+                self.select(profiles, order)
+        self.assertEqual(self.select(profiles, ["example/other"]), ({"SERVICE_FILE": "collision"}, False, {}))
+
+    def test_partial_token_request_failure_cleans_up_without_disclosing_response(self):
+        files = {"FIRST": ("one", {}), "SECOND": ("two", {})}
+        with tempfile.TemporaryDirectory() as area, patch("shared.providers.build_opener") as opener:
+            opener.return_value.open.side_effect = [
+                BytesIO(b'{"value":"sample.first.token"}'),
+                BytesIO(b'{"value":"invalid secret response"}'),
+            ]
+            with self.assertRaisesRegex(Rejected, "^GitHub OIDC token request failed$"):
+                with token_environment(files, "https://example.invalid/request", "bearer", area):
+                    self.fail("incomplete credentials")
+            self.assertEqual(list(Path(area).iterdir()), [])
+
+    def test_refuse_insecure_or_ambiguous_request_before_sending_the_bearer(self):
+        for url in ["http://example.invalid", "https://example.invalid/?audience=other"]:
+            with self.subTest(url=url), patch("shared.providers.build_opener") as opener:
+                with self.assertRaises(Rejected):
+                    fetch_token(url, "bearer", "selected")
+                opener.assert_not_called()
