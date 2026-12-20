@@ -6,4 +6,5 @@ __pycache__/
 *.tfplan
 node_modules/
 .scratch/
+.mafe-si.toml
 .venv/
