@@ -15,8 +15,10 @@ OpenTofu providers a consumer uses. Providers fall into two levels:
   listed in `<state-repo>` `config/providers-preview.sops.json` and
   `config/providers-apply.sops.json`, keyed by lowercase `namespace/name` from
   `infra/.terraform.lock.hcl`. The executor injects each matched provider's
-  `env` or `oidc` variables (providers with `oidc` receive the gated job's
-  GitHub OIDC token-request variables). The one special-cased provider is
+  `env` or `oidc` variables. Native `oidc` enables the gated job's GitHub
+  OIDC token-request variables. [File profiles](bootstrap.md#github-oidc-token-files)
+  supply a temporary subject token file during plan and apply instead.
+  The one special-cased provider is
   `integrations/github`, which decrypts `config/github-provider.sops.json` at
   the pinned config commit and mints a short-lived repository-scoped GitHub App
   token (`Secrets`, `Environments`, `Administration`: read in preview, write in

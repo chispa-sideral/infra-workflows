@@ -144,6 +144,45 @@ be a base process variable such as `PATH` or `HOME`, `ENV`, `SHELLOPTS`,
 `GITHUB_`, `GIT_`, `LD_`, `DYLD_`, `PYTHON`, `SSH_` or `BASH`. The job that
 reads the file fails on a selected profile that breaks these rules.
 
+### GitHub OIDC token files
+
+For a provider that reads a subject token from disk, add both `audience`
+and `token_file` alongside `oidc`. The audience follows the value rules
+above. Choose a new variable name for `token_file` under the same naming
+and uniqueness rules as the map keys. The workflow sets that variable to
+an absolute path and replaces its literal `${VARIABLE}` placeholder in
+this profile's values only. It does not expand other environment variables.
+
+For Google Workload Identity Federation, replace the placeholders below
+with your workload identity pool provider's resource name. This example
+uses direct resource access and Google's default allowed audience. The
+GitHub token audience includes `https:`, while the Google credential's
+audience starts with `//`.
+
+```json
+{
+  "hashicorp/google": {
+    "audience": "https://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER",
+    "token_file": "GOOGLE_SUBJECT_TOKEN_FILE",
+    "oidc": {
+      "GOOGLE_CREDENTIALS": "{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER\",\"subject_token_type\":\"urn:ietf:params:oauth:token-type:jwt\",\"token_url\":\"https://sts.googleapis.com/v1/token\",\"credential_source\":{\"file\":\"${GOOGLE_SUBJECT_TOKEN_FILE}\"}}"
+    }
+  }
+}
+```
+
+The workflow requests a fresh token immediately before each `plan` or
+`apply`, writes it to a private file (0600) outside the source tree and
+removes it when the command exits, including on failure. Only that command
+and its children receive the file profile's variables. All providers in
+the command share the environment. A separate native `oidc` profile still
+enables GitHub token-request variables for the whole OpenTofu process.
+
+The GitHub token expires in minutes and the workflow does not refresh it
+during the command. Even within the 20-minute command timeout, a provider
+that first exchanges the token late or needs another exchange can fail.
+Use native OIDC when the provider needs to request fresh tokens itself.
+
 ### Tailscale connectivity
 
 Create a Tailscale federated identity for the GitHub Actions issuer
