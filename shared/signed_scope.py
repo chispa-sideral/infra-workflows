@@ -1,5 +1,6 @@
 """Exact-byte consumer authority, checked against executor-owned signer admission."""
 
+import base64
 import hashlib
 from pathlib import Path
 import re
@@ -14,8 +15,10 @@ NAMESPACE = "infra-workflows-scope"
 # `environment` is ignored and `infrastructure_path` is always `infra`: a consumer has
 # one root. Already-signed scopes carry both, so both stay required fields.
 FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
-OPTIONAL_FIELDS = {"exports"}
+OPTIONAL_FIELDS = {"exports", "reviewer"}
 EXPORT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
+REVIEWER_ADAPTERS = {"claude", "codex"}
+MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 SCOPE_PATH = "infra/scope.md"
 
 
@@ -62,6 +65,19 @@ def parse_exports(raw_exports):
         )
         exports[name] = list(recipients)
     return exports
+
+
+def parse_reviewer(raw_reviewer):
+    """Validate optional `reviewer` frontmatter mapping with required `adapter` and `model`."""
+    require(
+        isinstance(raw_reviewer, dict) and set(raw_reviewer) == {"adapter", "model"},
+        "invalid scope reviewer",
+    )
+    adapter = raw_reviewer["adapter"]
+    model = raw_reviewer["model"]
+    require(isinstance(adapter, str) and adapter in REVIEWER_ADAPTERS, "unsupported scope reviewer adapter")
+    require(isinstance(model, str) and bool(MODEL_PATTERN.fullmatch(model)), "invalid scope reviewer model")
+    return {"adapter": adapter, "model": model}
 
 
 def document(raw, expected, required=JOB_CONTEXT):
@@ -113,6 +129,8 @@ def document(raw, expected, required=JOB_CONTEXT):
     require(header["infrastructure_path"] == "infra", "infrastructure_path must be infra: one root per repository")
     if "exports" in header:
         header["exports"] = parse_exports(header["exports"])
+    if "reviewer" in header:
+        header["reviewer"] = parse_reviewer(header["reviewer"])
     require(bool(match[2].strip()), "scope permission document is empty")
     return header, text
 
@@ -170,6 +188,7 @@ def verify(raw, signature, allowed_signers, expected, required=JOB_CONTEXT):
         "scope": text,
         "context": {key: header[key] for key in FIELDS},
         "exports": header.get("exports", {}),
+        "reviewer": header.get("reviewer"),
         "scope_sha256": hashlib.sha256(raw).hexdigest(),
         "signature_sha256": hashlib.sha256(signature).hexdigest(),
         "signer": signer,
@@ -229,8 +248,85 @@ def load(allowed_signers, repository, consumer=None, source_sha=None, repository
         "github": {"repository": repository, "allowed_ref": signed["context"]["ref"]},
         "scope": signed["scope"],
         "exports": signed["exports"],
+        "reviewer": signed["reviewer"],
         "signed_scope": {key: item for key, item in signed.items() if key != "scope"},
     }
+
+
+def _tree_entries(response, label):
+    require(
+        isinstance(response, dict)
+        and response.get("truncated") is False
+        and isinstance(response.get("tree"), list)
+        and all(
+            isinstance(entry, dict)
+            and isinstance(entry.get("path"), str)
+            and bool(entry["path"])
+            and "/" not in entry["path"]
+            and entry["path"] not in {".", ".."}
+            for entry in response["tree"]
+        ),
+        f"invalid or truncated {label} tree",
+    )
+    paths = [entry["path"] for entry in response["tree"]]
+    require(len(paths) == len(set(paths)), f"duplicate entries in {label} tree")
+    return response["tree"]
+
+
+def _github_blob(github, repository, entry, label):
+    require(
+        entry.get("mode") == "100644"
+        and entry.get("type") == "blob"
+        and type(entry.get("size")) is int
+        and 0 < entry["size"] <= 16384
+        and isinstance(entry.get("sha"), str)
+        and bool(re.fullmatch(r"[a-f0-9]{40}", entry["sha"])),
+        f"{label} must be a regular Git blob within size limit",
+    )
+    blob = github.get(f"repos/{repository}/git/blobs/{entry['sha']}")
+    require(
+        isinstance(blob, dict) and blob.get("encoding") == "base64" and isinstance(blob.get("content"), str),
+        f"invalid {label} blob response",
+    )
+    try:
+        raw = base64.b64decode(blob["content"].replace("\n", "").replace("\r", ""), validate=True)
+    except ValueError as error:
+        raise Rejected(f"invalid {label} base64 blob") from error
+    require(0 < len(raw) <= 16384, f"{label} exceeds size limit")
+    require(len(raw) == entry["size"], f"{label} size differs from tree entry")
+    blob_oid = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+    require(blob_oid == entry["sha"], f"{label} digest differs from tree entry")
+    return raw
+
+
+def base_scope_from_github(github, repository, base_sha, allowed_signers, expected):
+    """Verify `infra/scope.md` on the admitted base branch commit, or return None on first-time onboarding."""
+    require(re.fullmatch(r"[a-f0-9]{40}", base_sha or ""), "admitted branch head missing")
+    root_entries = _tree_entries(github.get(f"repos/{repository}/git/trees/{base_sha}"), "admitted base")
+    infra_entries = [entry for entry in root_entries if entry["path"] == "infra"]
+    if not infra_entries:
+        return None
+    require(len(infra_entries) == 1, "ambiguous admitted base infra entry")
+    infra_entry = infra_entries[0]
+    require(
+        infra_entry.get("mode") == "040000"
+        and infra_entry.get("type") == "tree"
+        and isinstance(infra_entry.get("sha"), str)
+        and bool(re.fullmatch(r"[a-f0-9]{40}", infra_entry["sha"])),
+        "admitted base infra entry must be a directory tree",
+    )
+    sub_entries = _tree_entries(github.get(f"repos/{repository}/git/trees/{infra_entry['sha']}"), "admitted base infra")
+    scope_matches = [entry for entry in sub_entries if entry["path"] == "scope.md"]
+    sig_matches = [entry for entry in sub_entries if entry["path"] == "scope.md.sig"]
+    if not scope_matches and not sig_matches:
+        return None
+    require(
+        len(scope_matches) == 1 and len(sig_matches) == 1,
+        "admitted base scope and signature must both be present",
+    )
+    raw = _github_blob(github, repository, scope_matches[0], "admitted base scope")
+    sig = _github_blob(github, repository, sig_matches[0], "admitted base scope signature")
+    return verify(raw, sig, parse_signers(allowed_signers), expected)
 
 
 def authorize(env, github, config, *, require_binding=False):
@@ -257,10 +353,25 @@ def authorize(env, github, config, *, require_binding=False):
         or (identity["operation"] == "preview" and "refs/heads/" + env["GITHUB_BASE_REF"] == allowed),
         "execution ref is outside standing authority",
     )
-    if identity["operation"] != "preview":
-        current = github.get("repos/" + env["GITHUB_REPOSITORY"] + "/git/ref/" + allowed.removeprefix("refs/"))
-        require(current.get("ref") == allowed, "admitted branch ref differs")
-        head = current.get("object", {}).get("sha", "")
+    current = github.get("repos/" + env["GITHUB_REPOSITORY"] + "/git/ref/" + allowed.removeprefix("refs/"))
+    require(isinstance(current, dict) and current.get("ref") == allowed, "admitted branch ref differs")
+    head = current.get("object", {}).get("sha", "") if isinstance(current.get("object"), dict) else ""
+    if identity["operation"] == "preview":
+        require(re.fullmatch(r"[a-f0-9]{40}", head), "admitted branch head missing")
+        base_signed = base_scope_from_github(
+            github,
+            env["GITHUB_REPOSITORY"],
+            head,
+            config.allowed_signers,
+            {
+                "repository": env["GITHUB_REPOSITORY"],
+                "repository_id": identity["repository_id"],
+                "owner_id": env["GITHUB_REPOSITORY_OWNER_ID"],
+                "ref": allowed,
+            },
+        )
+        grant["effective_reviewer"] = base_signed["reviewer"] if base_signed is not None else None
+    else:
         if head != identity["source_sha"]:
             require(re.fullmatch(r"[a-f0-9]{40}", head), "admitted branch head missing")
             local = (
@@ -279,6 +390,7 @@ def authorize(env, github, config, *, require_binding=False):
                 ),
                 "reviewed infrastructure changed on the admitted branch",
             )
+        grant["effective_reviewer"] = grant["reviewer"]
     binding = digest({"identity": identity, "grant": grant, "paths": env.get("INFRA_PATHS", "")})
     expected = env.get("INFRA_AUTHORIZATION_BINDING", "")
     if require_binding:

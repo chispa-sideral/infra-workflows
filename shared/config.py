@@ -1,21 +1,20 @@
 """Tenant configuration loaded from `<state-repo>` protected `main` branch under `config/`."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ipaddress
 import json
 import re
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from . import redaction, sops
 from .contracts import require
 from .runtime import AGE_RECIPIENT_PATTERN, valid_repository
-from .signed_scope import parse_signers
+from .signed_scope import MODEL_PATTERN, REVIEWER_ADAPTERS, parse_signers
 
 DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
-REVIEWER_ADAPTERS = {"claude", "codex"}
 REVIEWER_AUTH_MODES = {"none"}
 SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale"}
-MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 
 
 def valid_base_url(value):
@@ -97,6 +96,24 @@ def parse_tailscale(data):
 
 
 @dataclass(frozen=True)
+class ReviewerAdapterConfig:
+    base_url: str = ""
+    auth: str = ""
+
+
+class ParsedSettings(NamedTuple):
+    workflow_repository: str
+    recovery_recipient: str | None
+    reviewer_adapter: str
+    reviewer_model: str
+    reviewer_base_url: str
+    reviewer_auth: str
+    reviewer_allowed: tuple[tuple[str, str], ...]
+    reviewer_adapters: dict[str, ReviewerAdapterConfig]
+    tailscale: TailscaleConfig | None
+
+
+@dataclass(frozen=True)
 class TenantConfig:
     state_repository: str
     config_commit: str
@@ -109,6 +126,40 @@ class TenantConfig:
     tailscale: TailscaleConfig | None = None
     reviewer_base_url: str = ""
     reviewer_auth: str = ""
+    reviewer_allowed: tuple[tuple[str, str], ...] = ()
+    reviewer_adapters: dict[str, ReviewerAdapterConfig] = field(default_factory=dict)
+
+    def reviewer_endpoint(self, adapter):
+        require(isinstance(adapter, str) and adapter in REVIEWER_ADAPTERS, "unsupported reviewer adapter")
+        if adapter in self.reviewer_adapters:
+            endpoint = self.reviewer_adapters[adapter]
+        elif adapter == self.reviewer_adapter:
+            endpoint = ReviewerAdapterConfig(base_url=self.reviewer_base_url, auth=self.reviewer_auth)
+        else:
+            endpoint = ReviewerAdapterConfig()
+        if endpoint.base_url:
+            require(endpoint.auth == "none", "custom reviewer base_url requires keyless auth")
+        else:
+            require(not endpoint.auth, "reviewer auth 'none' requires base_url")
+        return endpoint
+
+    def resolve_reviewer(self, requested):
+        if requested is None:
+            adapter, model = self.reviewer_adapter, self.reviewer_model
+        else:
+            require(
+                isinstance(requested, dict) and set(requested) == {"adapter", "model"},
+                "invalid scope reviewer",
+            )
+            adapter, model = requested["adapter"], requested["model"]
+            require(isinstance(adapter, str) and adapter in REVIEWER_ADAPTERS, "unsupported reviewer adapter")
+            require(isinstance(model, str) and bool(MODEL_PATTERN.fullmatch(model)), "invalid reviewer model")
+            pair = (adapter, model)
+            require(
+                pair == (self.reviewer_adapter, self.reviewer_model) or pair in self.reviewer_allowed,
+                "requested reviewer is not authorized by tenant settings",
+            )
+        return adapter, model, self.reviewer_endpoint(adapter)
 
     def decrypt_json(self, filename, executable, state_age_key):
         raw = self.files.get(filename)
@@ -127,9 +178,77 @@ class TenantConfig:
         return json.dumps(data).encode()
 
 
+def _parse_reviewer_endpoint(data, label):
+    base_url = ""
+    if "base_url" in data:
+        raw_base_url = data["base_url"]
+        require(valid_base_url(raw_base_url), f"invalid {label} base_url in config/settings.json")
+        base_url = raw_base_url.rstrip("/")
+    auth = ""
+    if "auth" in data:
+        raw_auth = data["auth"]
+        require(
+            isinstance(raw_auth, str) and raw_auth in REVIEWER_AUTH_MODES,
+            f"invalid {label} auth in config/settings.json",
+        )
+        auth = raw_auth
+    if base_url:
+        require(
+            auth == "none",
+            f"{label} base_url requires explicit auth 'none' in config/settings.json",
+        )
+    else:
+        require(not auth, f"{label} auth 'none' requires base_url in config/settings.json")
+    return ReviewerAdapterConfig(base_url=base_url, auth=auth)
+
+
+def _parse_reviewer_allowed(raw_allowed):
+    require(
+        isinstance(raw_allowed, list) and len(raw_allowed) <= 32,
+        "invalid reviewer.allowed in config/settings.json",
+    )
+    pairs = []
+    seen = set()
+    for entry in raw_allowed:
+        require(
+            isinstance(entry, dict) and set(entry) == {"adapter", "model"},
+            "invalid reviewer.allowed entry in config/settings.json",
+        )
+        adapter = entry["adapter"]
+        model = entry["model"]
+        require(
+            isinstance(adapter, str) and adapter in REVIEWER_ADAPTERS,
+            "unsupported reviewer.allowed adapter in config/settings.json",
+        )
+        require(
+            isinstance(model, str) and bool(MODEL_PATTERN.fullmatch(model)),
+            "invalid reviewer.allowed model in config/settings.json",
+        )
+        pair = (adapter, model)
+        require(pair not in seen, "duplicate reviewer.allowed entry in config/settings.json")
+        seen.add(pair)
+        pairs.append(pair)
+    return tuple(pairs)
+
+
+def _parse_reviewer_adapters(raw_adapters):
+    require(
+        isinstance(raw_adapters, dict) and set(raw_adapters) <= REVIEWER_ADAPTERS,
+        "invalid reviewer.adapters in config/settings.json",
+    )
+    configs = {}
+    for name, entry in raw_adapters.items():
+        require(
+            isinstance(entry, dict) and set(entry) <= {"base_url", "auth"},
+            f"invalid reviewer.adapters.{name} in config/settings.json",
+        )
+        configs[name] = _parse_reviewer_endpoint(entry, f"reviewer.adapters.{name}")
+    return configs
+
+
 def parse_settings(raw):
     if raw is None:
-        return DEFAULT_WORKFLOW_REPOSITORY, None, "claude", "", "", "", None
+        return ParsedSettings(DEFAULT_WORKFLOW_REPOSITORY, None, "claude", "", "", "", (), {}, None)
     try:
         data = json.loads(raw)
     except ValueError:
@@ -145,7 +264,7 @@ def parse_settings(raw):
         )
     reviewer = data.get("reviewer", {"adapter": "claude"})
     require(
-        isinstance(reviewer, dict) and set(reviewer) <= {"adapter", "model", "base_url", "auth"},
+        isinstance(reviewer, dict) and set(reviewer) <= {"adapter", "model", "base_url", "auth", "allowed", "adapters"},
         "invalid reviewer in config/settings.json",
     )
     adapter = reviewer.get("adapter", "claude")
@@ -158,28 +277,29 @@ def parse_settings(raw):
         isinstance(model, str) and (not model or MODEL_PATTERN.fullmatch(model)),
         "invalid reviewer model in config/settings.json",
     )
-    base_url = ""
-    if "base_url" in reviewer:
-        raw_base_url = reviewer["base_url"]
-        require(valid_base_url(raw_base_url), "invalid reviewer base_url in config/settings.json")
-        base_url = raw_base_url.rstrip("/")
-    auth = ""
-    if "auth" in reviewer:
-        raw_auth = reviewer["auth"]
+    top_level_endpoint = _parse_reviewer_endpoint(reviewer, "reviewer")
+    allowed = _parse_reviewer_allowed(reviewer["allowed"]) if "allowed" in reviewer else ()
+    adapters = _parse_reviewer_adapters(reviewer["adapters"]) if "adapters" in reviewer else {}
+    if ("base_url" in reviewer or "auth" in reviewer) and adapter in adapters:
         require(
-            isinstance(raw_auth, str) and raw_auth in REVIEWER_AUTH_MODES,
-            "invalid reviewer auth in config/settings.json",
+            False,
+            f"cannot configure both reviewer.base_url/auth and reviewer.adapters.{adapter} in config/settings.json",
         )
-        auth = raw_auth
-    if base_url:
-        require(
-            auth == "none",
-            "reviewer base_url requires explicit auth 'none' in config/settings.json",
-        )
-    else:
-        require(not auth, "reviewer auth 'none' requires base_url in config/settings.json")
+    if adapter not in adapters and (top_level_endpoint.base_url or top_level_endpoint.auth):
+        adapters[adapter] = top_level_endpoint
+    default_endpoint = adapters.get(adapter, ReviewerAdapterConfig())
     tailscale = parse_tailscale(data["tailscale"]) if "tailscale" in data else None
-    return workflow_repository, recovery_recipient, adapter, model, base_url, auth, tailscale
+    return ParsedSettings(
+        workflow_repository=workflow_repository,
+        recovery_recipient=recovery_recipient,
+        reviewer_adapter=adapter,
+        reviewer_model=model,
+        reviewer_base_url=default_endpoint.base_url,
+        reviewer_auth=default_endpoint.auth,
+        reviewer_allowed=allowed,
+        reviewer_adapters=adapters,
+        tailscale=tailscale,
+    )
 
 
 def load_config(store, commit=""):
@@ -187,21 +307,24 @@ def load_config(store, commit=""):
     selected_commit, files = store.read_config(commit)
     require("allowed_signers" in files, "config/allowed_signers missing in state repository")
     allowed_signers = parse_signers(files["allowed_signers"])
-    workflow_repository, recovery_recipient, adapter, model, base_url, auth, tailscale = parse_settings(
-        files.get("settings.json")
-    )
-    if auth == "none":
+    parsed = parse_settings(files.get("settings.json"))
+    authorized_adapters = {parsed.reviewer_adapter} | {
+        allowed_adapter for allowed_adapter, _ in parsed.reviewer_allowed
+    }
+    if all(parsed.reviewer_adapters.get(name, ReviewerAdapterConfig()).auth == "none" for name in authorized_adapters):
         files = {name: blob for name, blob in files.items() if name != "reviewer.sops.json"}
     return TenantConfig(
         state_repository=store.state_repository,
         config_commit=selected_commit,
         allowed_signers=allowed_signers,
-        workflow_repository=workflow_repository,
-        recovery_recipient=recovery_recipient,
-        reviewer_adapter=adapter,
-        reviewer_model=model,
+        workflow_repository=parsed.workflow_repository,
+        recovery_recipient=parsed.recovery_recipient,
+        reviewer_adapter=parsed.reviewer_adapter,
+        reviewer_model=parsed.reviewer_model,
         files=files,
-        tailscale=tailscale,
-        reviewer_base_url=base_url,
-        reviewer_auth=auth,
+        tailscale=parsed.tailscale,
+        reviewer_base_url=parsed.reviewer_base_url,
+        reviewer_auth=parsed.reviewer_auth,
+        reviewer_allowed=parsed.reviewer_allowed,
+        reviewer_adapters=parsed.reviewer_adapters,
     )

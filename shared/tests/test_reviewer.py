@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from shared import reviewer
-from shared.config import TenantConfig, parse_settings
+from shared.config import ReviewerAdapterConfig, TenantConfig, parse_settings
 from shared.contracts import Rejected, encoded, sha256
 from shared.review import packet
 from shared.runtime import Bootstrap
@@ -33,7 +33,7 @@ def make_boot():
     return Bootstrap("chispa-sideral/infra-state", "AGE-SECRET-KEY-1FAKE", "123", "PEM", "age1fake", "A" * 44)
 
 
-def make_config(adapter, model="", files=None, *, base_url="", auth=""):
+def make_config(adapter, model="", files=None, *, base_url="", auth="", allowed=(), adapters=None):
     return TenantConfig(
         state_repository="chispa-sideral/infra-state",
         config_commit="e" * 40,
@@ -45,12 +45,21 @@ def make_config(adapter, model="", files=None, *, base_url="", auth=""):
         files=files or {},
         reviewer_base_url=base_url,
         reviewer_auth=auth,
+        reviewer_allowed=allowed,
+        reviewer_adapters=adapters or {},
     )
+
+
+def make_prepared(effective_reviewer=None, *, reviewer_choice=None):
+    approved_scope = {"effective_reviewer": effective_reviewer}
+    if reviewer_choice is not None:
+        approved_scope["reviewer"] = reviewer_choice
+    return {"phase": "source", "sources": {"infra/main.tf": "# source"}, "approved_scope": approved_scope}
 
 
 class ReviewerCustodyTests(unittest.TestCase):
     def test_claude_adapter_uses_only_config_reviewer_secret_and_never_writes_it_to_packet(self):
-        prepared = {"phase": "source", "sources": {"infra/main.tf": "# source"}}
+        prepared = make_prepared()
         cfg = make_config("claude", model="claude-sonnet-4-6", files={"reviewer.sops.json": b"enc"})
         with (
             tempfile.TemporaryDirectory() as area,
@@ -72,7 +81,7 @@ class ReviewerCustodyTests(unittest.TestCase):
             output.assert_any_call("packet_sha256", sha256((Path(area) / "review-packet.json").read_bytes()))
 
     def test_codex_adapter_prepares_api_key_and_schema_without_leaking_key(self):
-        prepared = {"phase": "source", "sources": {"infra/main.tf": "# source"}}
+        prepared = make_prepared()
         cfg = make_config("codex", model="gpt-5.4", files={"reviewer.sops.json": b"enc"})
         with (
             tempfile.TemporaryDirectory() as area,
@@ -147,7 +156,7 @@ class ReviewerCustodyTests(unittest.TestCase):
                         reviewer.decide()
 
     def test_claude_keyless_custom_endpoint_never_loads_secrets(self):
-        prepared = {"phase": "source", "sources": {"infra/main.tf": "# source"}}
+        prepared = make_prepared()
         for files in [{}, {"reviewer.sops.json": b"enc"}]:
             cfg = make_config(
                 "claude",
@@ -178,7 +187,7 @@ class ReviewerCustodyTests(unittest.TestCase):
                 output.assert_any_call("anthropic_base_url", "https://llm.example.invalid")
 
     def test_codex_keyless_custom_endpoint_writes_config_and_never_loads_secrets(self):
-        prepared = {"phase": "source", "sources": {"infra/main.tf": "# source"}}
+        prepared = make_prepared()
         for files in [{}, {"reviewer.sops.json": b"enc"}]:
             cfg = make_config(
                 "codex",
@@ -212,7 +221,7 @@ class ReviewerCustodyTests(unittest.TestCase):
                 self.assertIn("requires_openai_auth = false", text)
 
     def test_prepare_review_rejects_custom_base_url_without_keyless_auth(self):
-        prepared = {"phase": "source", "sources": {"infra/main.tf": "# source"}}
+        prepared = make_prepared()
         cfg = make_config("codex", base_url="https://llm.example.invalid/v1", auth="")
         with (
             tempfile.TemporaryDirectory() as area,
@@ -224,6 +233,227 @@ class ReviewerCustodyTests(unittest.TestCase):
             self.assertRaisesRegex(Rejected, "keyless auth"),
         ):
             reviewer.prepare_review()
+
+    def test_prepare_review_requires_explicit_effective_reviewer_and_rejects_unauthorized_before_secrets(self):
+        cfg = make_config(
+            "claude",
+            model="claude-sonnet-5-5",
+            files={"reviewer.sops.json": b"enc"},
+            allowed=(("codex", "gpt-5.4"),),
+        )
+        bad_packets = [
+            ({"phase": "source", "sources": {"infra/main.tf": "# source"}}, "effective reviewer missing"),
+            (
+                {"phase": "source", "sources": {"infra/main.tf": "# source"}, "approved_scope": {}},
+                "effective reviewer missing",
+            ),
+            (make_prepared({"adapter": "codex", "model": "gpt-4.1"}), "not authorized"),
+            (
+                make_prepared(None, reviewer_choice={"adapter": "codex", "model": "gpt-4.1"}),
+                "not authorized",
+            ),
+        ]
+        for prepared, pattern in bad_packets:
+            with (
+                self.subTest(pattern=pattern, prepared=prepared),
+                tempfile.TemporaryDirectory() as area,
+                patch.dict(os.environ, {"INFRA_REVIEW_PHASE": "source"}),
+                patch.object(
+                    reviewer,
+                    "context",
+                    return_value=(os.environ, prepared, Path(area), "authorization", make_boot(), cfg),
+                ),
+                patch.object(reviewer, "_load_reviewer_secrets", side_effect=AssertionError("must not load secrets")),
+                self.assertRaisesRegex(Rejected, pattern),
+            ):
+                reviewer.prepare_review()
+
+    def test_prepare_review_routes_both_custom_endpoints_and_mixed_credential_isolation(self):
+        both_custom = make_config(
+            "claude",
+            model="claude-sonnet-5-5",
+            files={"reviewer.sops.json": b"enc"},
+            allowed=(("codex", "gpt-5.4"),),
+            adapters={
+                "claude": ReviewerAdapterConfig("https://claude.example.invalid", "none"),
+                "codex": ReviewerAdapterConfig("https://codex.example.invalid/v1", "none"),
+            },
+        )
+        for choice, expected_adapter, expected_model, expected_url in [
+            (
+                {"adapter": "claude", "model": "claude-sonnet-5-5"},
+                "claude",
+                "claude-sonnet-5-5",
+                "https://claude.example.invalid",
+            ),
+            ({"adapter": "codex", "model": "gpt-5.4"}, "codex", "gpt-5.4", "https://codex.example.invalid/v1"),
+        ]:
+            for phase in ("source", "effects"):
+                prepared = packet(
+                    "source",
+                    IDENTITY,
+                    {"stacks": [{"id": "default"}]},
+                    {"effective_reviewer": choice, "reviewer": choice},
+                    {"infra/main.tf": "# source"},
+                )
+                review_doc = {
+                    "source_sha": IDENTITY["source_sha"],
+                    "state_blob": "1" * 40,
+                    "state_commit": "2" * 40,
+                    "plan_sha256": "f" * 64,
+                    "stacks": [{"id": "default", "preview": {"status": "no_changes", "effects": {"resources": []}}}],
+                }
+                with (
+                    self.subTest(adapter=expected_adapter, phase=phase),
+                    tempfile.TemporaryDirectory() as area,
+                    patch.dict(
+                        os.environ,
+                        {
+                            "INFRA_REVIEW_PHASE": phase,
+                            "INFRA_REVIEW_FILE": str(Path(area) / "review.json"),
+                            "INFRA_REVIEW_SHA256": "0" * 64,
+                            "INFRA_PLAN_SHA256": "f" * 64,
+                        },
+                    ),
+                    patch.object(
+                        reviewer,
+                        "context",
+                        return_value=(os.environ, prepared, Path(area), "authorization", make_boot(), both_custom),
+                    ),
+                    patch.object(reviewer, "preview_review", return_value=review_doc),
+                    patch.object(
+                        reviewer, "_load_reviewer_secrets", side_effect=AssertionError("must not load secrets")
+                    ),
+                    patch.object(reviewer, "output") as out,
+                ):
+                    reviewer.prepare_review()
+                    out.assert_any_call("adapter", expected_adapter)
+                    out.assert_any_call("model", expected_model)
+                    if expected_adapter == "claude":
+                        out.assert_any_call("anthropic_base_url", expected_url)
+                        out.assert_any_call("anthropic_api_key", "keyless")
+                    else:
+                        out.assert_any_call("codex_custom", "true")
+                        out.assert_any_call("openai_api_key", "")
+                        self.assertIn(expected_url, (Path(area) / "codex-home" / "config.toml").read_text())
+
+        # Mixed tenant: keyless Claude + vendor Codex (both directions), and both vendor keys in one file.
+        mixed_claude_keyless = make_config(
+            "claude",
+            model="claude-sonnet-5-5",
+            files={"reviewer.sops.json": b"enc"},
+            allowed=(("codex", "gpt-5.4"),),
+            adapters={"claude": ReviewerAdapterConfig("https://claude.example.invalid", "none")},
+        )
+        with (
+            tempfile.TemporaryDirectory() as area,
+            patch.dict(os.environ, {"INFRA_REVIEW_PHASE": "source"}),
+            patch.object(
+                reviewer,
+                "context",
+                return_value=(
+                    os.environ,
+                    make_prepared({"adapter": "claude", "model": "claude-sonnet-5-5"}),
+                    Path(area),
+                    "authorization",
+                    make_boot(),
+                    mixed_claude_keyless,
+                ),
+            ),
+            patch.object(reviewer, "_load_reviewer_secrets", side_effect=AssertionError("must not load secrets")),
+            patch.object(reviewer, "output") as out,
+        ):
+            reviewer.prepare_review()
+            out.assert_any_call("adapter", "claude")
+            out.assert_any_call("anthropic_base_url", "https://claude.example.invalid")
+            out.assert_any_call("anthropic_api_key", "keyless")
+        with (
+            tempfile.TemporaryDirectory() as area,
+            patch.dict(os.environ, {"INFRA_REVIEW_PHASE": "source"}),
+            patch.object(
+                reviewer,
+                "context",
+                return_value=(
+                    os.environ,
+                    make_prepared({"adapter": "codex", "model": "gpt-5.4"}),
+                    Path(area),
+                    "authorization",
+                    make_boot(),
+                    mixed_claude_keyless,
+                ),
+            ),
+            patch.object(
+                reviewer,
+                "_load_reviewer_secrets",
+                return_value={"claude_oauth_token": "claude-secret", "openai_api_key": "sk-codex-only"},
+            ),
+            patch.object(reviewer, "output") as out,
+        ):
+            reviewer.prepare_review()
+            out.assert_any_call("adapter", "codex")
+            out.assert_any_call("openai_api_key", "sk-codex-only")
+            out.assert_any_call("codex_custom", "")
+            for call in out.call_args_list:
+                self.assertNotIn("claude-secret", call.args)
+
+        mixed_codex_keyless = make_config(
+            "codex",
+            model="gpt-5.4",
+            files={"reviewer.sops.json": b"enc"},
+            allowed=(("claude", "claude-sonnet-5-5"),),
+            adapters={"codex": ReviewerAdapterConfig("https://codex.example.invalid/v1", "none")},
+        )
+        with (
+            tempfile.TemporaryDirectory() as area,
+            patch.dict(os.environ, {"INFRA_REVIEW_PHASE": "source"}),
+            patch.object(
+                reviewer,
+                "context",
+                return_value=(
+                    os.environ,
+                    make_prepared({"adapter": "codex", "model": "gpt-5.4"}),
+                    Path(area),
+                    "authorization",
+                    make_boot(),
+                    mixed_codex_keyless,
+                ),
+            ),
+            patch.object(reviewer, "_load_reviewer_secrets", side_effect=AssertionError("must not load secrets")),
+            patch.object(reviewer, "output") as out,
+        ):
+            reviewer.prepare_review()
+            out.assert_any_call("adapter", "codex")
+            out.assert_any_call("codex_custom", "true")
+            out.assert_any_call("openai_api_key", "")
+            self.assertIn("https://codex.example.invalid/v1", (Path(area) / "codex-home" / "config.toml").read_text())
+        with (
+            tempfile.TemporaryDirectory() as area,
+            patch.dict(os.environ, {"INFRA_REVIEW_PHASE": "source"}),
+            patch.object(
+                reviewer,
+                "context",
+                return_value=(
+                    os.environ,
+                    make_prepared({"adapter": "claude", "model": "claude-sonnet-5-5"}),
+                    Path(area),
+                    "authorization",
+                    make_boot(),
+                    mixed_codex_keyless,
+                ),
+            ),
+            patch.object(
+                reviewer,
+                "_load_reviewer_secrets",
+                return_value={"anthropic_api_key": "sk-ant-only", "openai_api_key": "sk-codex-secret"},
+            ),
+            patch.object(reviewer, "output") as out,
+        ):
+            reviewer.prepare_review()
+            out.assert_any_call("adapter", "claude")
+            out.assert_any_call("anthropic_api_key", "sk-ant-only")
+            out.assert_any_call("anthropic_base_url", "")
+            for call in out.call_args_list:
+                self.assertNotIn("sk-codex-secret", call.args)
 
     def test_run_codex_isolates_env_unlinks_stale_output_and_retries_transient_stderr(self):
         with tempfile.TemporaryDirectory() as root:
