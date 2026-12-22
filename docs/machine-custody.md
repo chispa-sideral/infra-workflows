@@ -30,15 +30,26 @@ repository and `INFRA_BOOTSTRAP` secret per trust domain, protect
 `codex` reviewer steps; each reviewer action receives only its own inference
 credential (note that `codex` runs with `safety-strategy: read-only` to
 preserve reused custom runners, which does not isolate the runner host from a
-privileged runner user). When `reviewer` configures a custom HTTPS `base_url`,
-explicit `"auth": "none"` is required so `config/reviewer.sops.json` is never
-decrypted and stored credentials (`openai_api_key`, `anthropic_api_key`,
+privileged runner user). When `reviewer` configures a custom HTTPS `base_url` (top-level or per-adapter
+under `reviewer.adapters`), explicit `"auth": "none"` is required so
+`config/reviewer.sops.json` is never decrypted when that keyless adapter is
+selected and stored credentials (`openai_api_key`, `anthropic_api_key`,
 `claude_oauth_token`) never reach a custom endpoint: `claude` receives only
 `ANTHROPIC_BASE_URL` and a non-secret `"keyless"` placeholder with inherited
 `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_CUSTOM_HEADERS` cleared, and `codex`
 runs in an allowlisted subprocess environment with an isolated `CODEX_HOME`
-and no `Authorization` header. Bootstrap secrets and state tokens are excluded from
-OpenTofu subprocesses, verification scripts, and artifacts.
+and no `Authorization` header. When a tenant uses vendor credentials for one
+or more adapters, `config/reviewer.sops.json` is decrypted as one JSON object
+only after the selected `(adapter, model)` pair passes tenant allowlist
+validation, and only the selected adapter's credential is passed to its gate
+step. On pull requests, the active reviewer pair is resolved from the verified
+signed `infra/scope.md` on the admitted base branch (bound into
+`INFRA_AUTHORIZATION_BINDING` across `trust-gate`, `plans-preview`, and
+`scope-gate`), preventing historical signed-scope replay downgrades; when
+neither `infra/scope.md` nor `infra/scope.md.sig` exists on the admitted base
+branch (first-time onboarding, or after scope deletion), PR runs use the tenant
+default. Bootstrap secrets and state tokens are excluded from OpenTofu
+subprocesses, verification scripts, and artifacts.
 
 Changing `config/` takes two things that only the tenant's administrator
 holds: administrator access to `<state-repo>`, and, to edit an encrypted file

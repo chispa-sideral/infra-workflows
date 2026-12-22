@@ -1,6 +1,8 @@
 """Native signature and Git-tree authority negatives, without live credentials."""
 
 from dataclasses import replace
+import base64
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,7 +15,16 @@ from shared import reviewer
 from shared.git_state import GitState
 from shared.config import TenantConfig
 from shared.contracts import Rejected
-from shared.signed_scope import NAMESPACE, authorize, document, from_commit, load, parse_signers, verify
+from shared.signed_scope import (
+    NAMESPACE,
+    authorize,
+    base_scope_from_github,
+    document,
+    from_commit,
+    load,
+    parse_signers,
+    verify,
+)
 
 
 class SignedScopeTests(unittest.TestCase):
@@ -266,6 +277,306 @@ class SignedScopeTests(unittest.TestCase):
             raw = ("---\n" + yaml.safe_dump(base_header | {"exports": bad}) + "---\nScope.\n").encode()
             with self.subTest(bad=bad), self.assertRaises(Rejected):
                 document(raw, self.expected)
+
+    def test_optional_reviewer_frontmatter_validation_and_tampering(self):
+        base_header = {"schema_version": 3, **self.expected, **self.fixed}
+        without = ("---\n" + yaml.safe_dump(base_header) + "---\nScope.\n").encode()
+        verified_without = verify(without, self.sign(without), self.signers, self.expected)
+        self.assertIsNone(verified_without["reviewer"])
+
+        choice = {"adapter": "codex", "model": "gpt-5.4"}
+        with_reviewer = ("---\n" + yaml.safe_dump(base_header | {"reviewer": choice}) + "---\nScope.\n").encode()
+        sig = self.sign(with_reviewer)
+        verified = verify(with_reviewer, sig, self.signers, self.expected)
+        self.assertEqual(verified["reviewer"], choice)
+        self.assertEqual(verified["context"], base_header)
+
+        tampered = with_reviewer.replace(b"gpt-5.4", b"gpt-4.1")
+        with self.assertRaisesRegex(Rejected, "exact document"):
+            verify(tampered, sig, self.signers, self.expected)
+
+        for bad in [
+            None,
+            [],
+            "codex",
+            {},
+            {"adapter": "codex"},
+            {"model": "gpt-5.4"},
+            {"adapter": "codex", "model": ""},
+            {"adapter": "codex", "model": "bad model"},
+            {"adapter": "other", "model": "gpt-5.4"},
+            {"adapter": "codex", "model": "gpt-5.4", "base_url": "https://llm.example.invalid"},
+            {"adapter": "codex", "model": "gpt-5.4", "auth": "none"},
+        ]:
+            raw = ("---\n" + yaml.safe_dump(base_header | {"reviewer": bad}) + "---\nScope.\n").encode()
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                document(raw, self.expected)
+
+    @staticmethod
+    def _fake_github(pr_head, base_sha, root_tree, infra_tree, blobs):
+        class FakeGitHub:
+            def run_identity(self, _env, _impl, op, *, workflow_repository, state_repository, config_commit):
+                return {
+                    "source_sha": pr_head,
+                    "repository_id": "123",
+                    "operation": op,
+                    "workflow_repository": workflow_repository,
+                    "state_repository": state_repository,
+                    "config_commit": config_commit,
+                }
+
+            def get(self, path):
+                if path.endswith("/git/ref/heads/main"):
+                    return {"ref": "refs/heads/main", "object": {"sha": base_sha}}
+                if path.endswith("/git/trees/" + base_sha):
+                    return root_tree
+                if "/git/trees/" in path:
+                    return infra_tree
+                if "/git/blobs/" in path:
+                    return blobs[path.rsplit("/", 1)[1]]
+                raise AssertionError(f"unexpected path {path}")
+
+        return FakeGitHub()
+
+    @staticmethod
+    def _git_blob_oid(raw_bytes):
+        return hashlib.sha1(f"blob {len(raw_bytes)}\0".encode() + raw_bytes).hexdigest()
+
+    @classmethod
+    def _base_scope_github(cls, pr_head, raw_bytes, sig_bytes, base_sha="1" * 40):
+        infra_sha = "2" * 40
+        scope_sha = cls._git_blob_oid(raw_bytes)
+        sig_sha = cls._git_blob_oid(sig_bytes)
+        return cls._fake_github(
+            pr_head,
+            base_sha,
+            {"truncated": False, "tree": [{"path": "infra", "mode": "040000", "type": "tree", "sha": infra_sha}]},
+            {
+                "truncated": False,
+                "tree": [
+                    {"path": "scope.md", "mode": "100644", "type": "blob", "size": len(raw_bytes), "sha": scope_sha},
+                    {"path": "scope.md.sig", "mode": "100644", "type": "blob", "size": len(sig_bytes), "sha": sig_sha},
+                ],
+            },
+            {
+                scope_sha: {"encoding": "base64", "content": base64.b64encode(raw_bytes).decode()},
+                sig_sha: {"encoding": "base64", "content": base64.b64encode(sig_bytes).decode()},
+            },
+        )
+
+    def test_pr_replay_safeguard_and_cross_gate_binding_stability(self):
+        base_header = {"schema_version": 3, **self.expected, **self.fixed}
+        scope_a = (
+            "---\n"
+            + yaml.safe_dump(base_header | {"reviewer": {"adapter": "claude", "model": "claude-opus-5-5"}})
+            + "---\nScope A.\n"
+        ).encode()
+        sig_a = self.sign(scope_a)
+        scope_b = (
+            "---\n"
+            + yaml.safe_dump(base_header | {"reviewer": {"adapter": "codex", "model": "gpt-5.4"}})
+            + "---\nScope B.\n"
+        ).encode()
+        sig_b = self.sign(scope_b)
+
+        with tempfile.TemporaryDirectory() as area:
+            root = Path(area)
+            scope = root / "infra/scope.md"
+            scope.parent.mkdir(parents=True)
+            scope.write_bytes(scope_b)
+            scope.with_suffix(".md.sig").write_bytes(sig_b)
+
+            def git(*args):
+                return (
+                    subprocess.check_output(
+                        [
+                            "git",
+                            "-C",
+                            str(root),
+                            "-c",
+                            "user.name=Test",
+                            "-c",
+                            "user.email=test@example.invalid",
+                            "-c",
+                            "commit.gpgsign=false",
+                            *args,
+                        ],
+                        stderr=subprocess.DEVNULL,
+                    )
+                    .decode()
+                    .strip()
+                )
+
+            git("init", "-q")
+            git("add", ".")
+            git("commit", "-qm", "replayed-scope-b")
+            pr_head = git("rev-parse", "HEAD")
+
+            cfg = TenantConfig(
+                state_repository="example/infra-state",
+                config_commit="e" * 40,
+                allowed_signers=self.signers,
+                workflow_repository="chispa-sideral/infra-workflows",
+                recovery_recipient=None,
+                reviewer_adapter="claude",
+                reviewer_model="claude-sonnet-5-5",
+                files={},
+                reviewer_allowed=(("claude", "claude-opus-5-5"), ("codex", "gpt-5.4")),
+            )
+            pr_env = {
+                "INFRA_IMPLEMENTATION_SHA": "b" * 40,
+                "INFRA_OPERATION": "preview",
+                "GITHUB_REPOSITORY": "example/project",
+                "INFRA_CONSUMER": str(root),
+                "GITHUB_REPOSITORY_OWNER_ID": "456",
+                "GITHUB_BASE_REF": "main",
+                "GITHUB_REF": "refs/pull/7/merge",
+            }
+            # PR replays validly signed scope_b (codex), but admitted base has scope_a (claude-opus-5-5).
+            gh_a = self._base_scope_github(pr_head, scope_a, sig_a, base_sha="1" * 40)
+            _, grant_pr, binding_pr = authorize(pr_env, gh_a, cfg, require_binding=False)
+            self.assertEqual(grant_pr["reviewer"], {"adapter": "codex", "model": "gpt-5.4"})
+            self.assertEqual(grant_pr["effective_reviewer"], {"adapter": "claude", "model": "claude-opus-5-5"})
+
+            # Unrelated commit advances base_sha while keeping scope_a -> binding stays stable across gates.
+            gh_a_advanced = self._base_scope_github(pr_head, scope_a, sig_a, base_sha="9" * 40)
+            _, grant_scope_gate, binding_scope_gate = authorize(
+                pr_env | {"INFRA_AUTHORIZATION_BINDING": binding_pr}, gh_a_advanced, cfg, require_binding=True
+            )
+            self.assertEqual(binding_scope_gate, binding_pr)
+            self.assertEqual(grant_scope_gate["effective_reviewer"], grant_pr["effective_reviewer"])
+
+            # Mid-run base-branch reviewer change -> scope-gate fails closed on authorization binding mismatch.
+            gh_b = self._base_scope_github(pr_head, scope_b, sig_b, base_sha="8" * 40)
+            with self.assertRaisesRegex(Rejected, "authorization differs"):
+                authorize(pr_env | {"INFRA_AUTHORIZATION_BINDING": binding_pr}, gh_b, cfg, require_binding=True)
+
+            # Post-merge push (non-PR) activates scope_b's reviewer directly.
+            push_env = pr_env | {"INFRA_OPERATION": "apply", "GITHUB_REF": "refs/heads/main"}
+            gh_push = self._base_scope_github(pr_head, scope_b, sig_b, base_sha=pr_head)
+            _, grant_push, _ = authorize(push_env, gh_push, cfg, require_binding=False)
+            self.assertEqual(grant_push["effective_reviewer"], {"adapter": "codex", "model": "gpt-5.4"})
+
+            # First-time onboarding: no infra/ directory OR neither scope file on base -> effective_reviewer is None.
+            for root_tree, infra_tree in [
+                ({"truncated": False, "tree": [{"path": "README.md", "mode": "100644", "type": "blob"}]}, {}),
+                (
+                    {
+                        "truncated": False,
+                        "tree": [{"path": "infra", "mode": "040000", "type": "tree", "sha": "2" * 40}],
+                    },
+                    {"truncated": False, "tree": [{"path": "main.tf", "mode": "100644", "type": "blob"}]},
+                ),
+            ]:
+                gh_onboard = self._fake_github(pr_head, "1" * 40, root_tree, infra_tree, {})
+                _, grant_onboard, _ = authorize(pr_env, gh_onboard, cfg, require_binding=False)
+                self.assertIsNone(grant_onboard["effective_reviewer"])
+
+    def test_base_scope_from_github_fails_closed_on_ambiguous_or_tampered_trees(self):
+        scope_oid = self._git_blob_oid(self.raw)
+        sig_oid = self._git_blob_oid(self.signature)
+        bad_cases = [
+            # Truncated tree or missing truncated flag
+            self._fake_github("0" * 40, "1" * 40, {"truncated": True, "tree": []}, {}, {}),
+            self._fake_github("0" * 40, "1" * 40, {"tree": []}, {}, {}),
+            # Malformed nested path or duplicate paths in non-recursive tree
+            self._fake_github(
+                "0" * 40,
+                "1" * 40,
+                {"truncated": False, "tree": [{"path": "infra/scope.md", "mode": "100644", "type": "blob"}]},
+                {},
+                {},
+            ),
+            self._fake_github(
+                "0" * 40,
+                "1" * 40,
+                {
+                    "truncated": False,
+                    "tree": [
+                        {"path": "README.md", "mode": "100644", "type": "blob"},
+                        {"path": "README.md", "mode": "100644", "type": "blob"},
+                    ],
+                },
+                {},
+                {},
+            ),
+            # Symlink infra entry
+            self._fake_github(
+                "0" * 40,
+                "1" * 40,
+                {"truncated": False, "tree": [{"path": "infra", "mode": "120000", "type": "blob", "sha": "2" * 40}]},
+                {},
+                {},
+            ),
+            # Scope present without signature
+            self._fake_github(
+                "0" * 40,
+                "1" * 40,
+                {"truncated": False, "tree": [{"path": "infra", "mode": "040000", "type": "tree", "sha": "2" * 40}]},
+                {
+                    "truncated": False,
+                    "tree": [{"path": "scope.md", "mode": "100644", "type": "blob", "size": 10, "sha": "3" * 40}],
+                },
+                {},
+            ),
+            # Blob size mismatch against tree entry
+            self._fake_github(
+                "0" * 40,
+                "1" * 40,
+                {"truncated": False, "tree": [{"path": "infra", "mode": "040000", "type": "tree", "sha": "2" * 40}]},
+                {
+                    "truncated": False,
+                    "tree": [
+                        {
+                            "path": "scope.md",
+                            "mode": "100644",
+                            "type": "blob",
+                            "size": len(self.raw) + 1,
+                            "sha": scope_oid,
+                        },
+                        {
+                            "path": "scope.md.sig",
+                            "mode": "100644",
+                            "type": "blob",
+                            "size": len(self.signature),
+                            "sha": sig_oid,
+                        },
+                    ],
+                },
+                {
+                    scope_oid: {"encoding": "base64", "content": base64.b64encode(self.raw).decode()},
+                    sig_oid: {"encoding": "base64", "content": base64.b64encode(self.signature).decode()},
+                },
+            ),
+            # Blob OID mismatch (e.g. substituted previously valid signed blob)
+            self._fake_github(
+                "0" * 40,
+                "1" * 40,
+                {"truncated": False, "tree": [{"path": "infra", "mode": "040000", "type": "tree", "sha": "2" * 40}]},
+                {
+                    "truncated": False,
+                    "tree": [
+                        {"path": "scope.md", "mode": "100644", "type": "blob", "size": len(self.raw), "sha": "a" * 40},
+                        {
+                            "path": "scope.md.sig",
+                            "mode": "100644",
+                            "type": "blob",
+                            "size": len(self.signature),
+                            "sha": sig_oid,
+                        },
+                    ],
+                },
+                {
+                    "a" * 40: {"encoding": "base64", "content": base64.b64encode(self.raw).decode()},
+                    sig_oid: {"encoding": "base64", "content": base64.b64encode(self.signature).decode()},
+                },
+            ),
+            # Tampered base scope signature
+            self._base_scope_github("0" * 40, self.raw + b"tampered", self.signature),
+        ]
+        for gh_bad in bad_cases:
+            with self.subTest(gh_bad=gh_bad), self.assertRaises(Rejected):
+                base_scope_from_github(gh_bad, "example/project", "1" * 40, self.signers, self.expected)
 
     def test_commit_blobs_override_dirty_working_authority_and_require_binding_downstream(self):
         with tempfile.TemporaryDirectory() as area:

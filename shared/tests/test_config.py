@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from shared.config import TailscaleConfig, load_config, parse_settings
+from shared.config import ReviewerAdapterConfig, TailscaleConfig, load_config, parse_settings
 from shared.contracts import Rejected
 
 SIGNERS = b'signer namespaces="infra-workflows-scope" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey\n'
@@ -72,8 +72,13 @@ class TailscaleSettingsTests(unittest.TestCase):
 class ReviewerSettingsTests(unittest.TestCase):
     def test_defaults_and_keyless_custom_endpoint_for_both_adapters(self):
         for raw in [None, b"{}"]:
-            _, _, adapter, model, base_url, auth, _ = parse_settings(raw)
-            self.assertEqual((adapter, model, base_url, auth), ("claude", "", "", ""))
+            parsed = parse_settings(raw)
+            self.assertEqual(
+                (parsed.reviewer_adapter, parsed.reviewer_model, parsed.reviewer_base_url, parsed.reviewer_auth),
+                ("claude", "", "", ""),
+            )
+            self.assertEqual(parsed.reviewer_allowed, ())
+            self.assertEqual(parsed.reviewer_adapters, {})
         for adapter, url, expected in [
             ("claude", "https://llm.example.invalid/", "https://llm.example.invalid"),
             ("codex", "https://llm.example.invalid/v1/", "https://llm.example.invalid/v1"),
@@ -82,8 +87,12 @@ class ReviewerSettingsTests(unittest.TestCase):
                 raw = json.dumps(
                     {"reviewer": {"adapter": adapter, "model": "test-model", "base_url": url, "auth": "none"}}
                 ).encode()
-                _, _, parsed_adapter, model, base_url, auth, _ = parse_settings(raw)
-                self.assertEqual((parsed_adapter, model, base_url, auth), (adapter, "test-model", expected, "none"))
+                parsed = parse_settings(raw)
+                self.assertEqual(
+                    (parsed.reviewer_adapter, parsed.reviewer_model, parsed.reviewer_base_url, parsed.reviewer_auth),
+                    (adapter, "test-model", expected, "none"),
+                )
+                self.assertEqual(parsed.reviewer_adapters, {adapter: ReviewerAdapterConfig(expected, "none")})
 
     def test_custom_endpoint_fails_closed_without_explicit_keyless_auth(self):
         for reviewer in [
@@ -134,3 +143,122 @@ class ReviewerSettingsTests(unittest.TestCase):
         default_store = _FakeStore({"allowed_signers": SIGNERS, "reviewer.sops.json": b"encrypted"})
         default_cfg = load_config(default_store)
         self.assertIn("reviewer.sops.json", default_cfg.files)
+
+    def test_allowlist_and_per_adapter_endpoints_validation_and_resolution(self):
+        settings = json.dumps(
+            {
+                "reviewer": {
+                    "adapter": "claude",
+                    "model": "claude-sonnet-5-5",
+                    "allowed": [
+                        {"adapter": "codex", "model": "gpt-5.4"},
+                        {"adapter": "claude", "model": "claude-opus-5-5"},
+                    ],
+                    "adapters": {
+                        "claude": {"base_url": "https://claude.example.invalid/", "auth": "none"},
+                        "codex": {"base_url": "https://codex.example.invalid/v1/", "auth": "none"},
+                    },
+                }
+            }
+        ).encode()
+        store = _FakeStore({"allowed_signers": SIGNERS, "settings.json": settings, "reviewer.sops.json": b"encrypted"})
+        cfg = load_config(store)
+        self.assertEqual(cfg.reviewer_base_url, "https://claude.example.invalid")
+        self.assertEqual(cfg.reviewer_auth, "none")
+        self.assertNotIn("reviewer.sops.json", cfg.files)
+        self.assertEqual(
+            cfg.resolve_reviewer(None),
+            ("claude", "claude-sonnet-5-5", ReviewerAdapterConfig("https://claude.example.invalid", "none")),
+        )
+        self.assertEqual(
+            cfg.resolve_reviewer({"adapter": "claude", "model": "claude-sonnet-5-5"}),
+            ("claude", "claude-sonnet-5-5", ReviewerAdapterConfig("https://claude.example.invalid", "none")),
+        )
+        self.assertEqual(
+            cfg.resolve_reviewer({"adapter": "claude", "model": "claude-opus-5-5"}),
+            ("claude", "claude-opus-5-5", ReviewerAdapterConfig("https://claude.example.invalid", "none")),
+        )
+        self.assertEqual(
+            cfg.resolve_reviewer({"adapter": "codex", "model": "gpt-5.4"}),
+            ("codex", "gpt-5.4", ReviewerAdapterConfig("https://codex.example.invalid/v1", "none")),
+        )
+        for unauthorized in [
+            {"adapter": "codex", "model": "gpt-4.1"},
+            {"adapter": "claude", "model": "claude-haiku-5-5"},
+        ]:
+            with self.subTest(unauthorized=unauthorized), self.assertRaisesRegex(Rejected, "not authorized"):
+                cfg.resolve_reviewer(unauthorized)
+
+    def test_top_level_endpoint_applies_to_all_allowed_models_on_default_adapter(self):
+        settings = json.dumps(
+            {
+                "reviewer": {
+                    "adapter": "claude",
+                    "model": "claude-sonnet-5-5",
+                    "base_url": "https://llm.example.invalid",
+                    "auth": "none",
+                    "allowed": [{"adapter": "claude", "model": "claude-opus-5-5"}],
+                }
+            }
+        ).encode()
+        cfg = load_config(_FakeStore({"allowed_signers": SIGNERS, "settings.json": settings}))
+        self.assertEqual(
+            cfg.resolve_reviewer({"adapter": "claude", "model": "claude-opus-5-5"}),
+            ("claude", "claude-opus-5-5", ReviewerAdapterConfig("https://llm.example.invalid", "none")),
+        )
+
+    def test_mixed_keyless_and_vendor_adapters_retain_reviewer_secret_file(self):
+        settings = json.dumps(
+            {
+                "reviewer": {
+                    "adapter": "claude",
+                    "model": "claude-sonnet-5-5",
+                    "allowed": [{"adapter": "codex", "model": "gpt-5.4"}],
+                    "adapters": {
+                        "claude": {"base_url": "https://claude.example.invalid", "auth": "none"},
+                    },
+                }
+            }
+        ).encode()
+        cfg = load_config(
+            _FakeStore({"allowed_signers": SIGNERS, "settings.json": settings, "reviewer.sops.json": b"encrypted"})
+        )
+        self.assertIn("reviewer.sops.json", cfg.files)
+        self.assertEqual(
+            cfg.resolve_reviewer({"adapter": "claude", "model": "claude-sonnet-5-5"})[2],
+            ReviewerAdapterConfig("https://claude.example.invalid", "none"),
+        )
+        self.assertEqual(
+            cfg.resolve_reviewer({"adapter": "codex", "model": "gpt-5.4"})[2],
+            ReviewerAdapterConfig("", ""),
+        )
+
+    def test_invalid_allowlist_and_adapters_settings_rejected(self):
+        for bad in [
+            {"adapter": "claude", "allowed": "not-a-list"},
+            {"adapter": "claude", "allowed": [{"adapter": "codex"}]},
+            {"adapter": "claude", "allowed": [{"adapter": "codex", "model": ""}]},
+            {
+                "adapter": "claude",
+                "allowed": [{"adapter": "codex", "model": "gpt-5.4", "base_url": "https://x.invalid"}],
+            },
+            {"adapter": "claude", "allowed": [{"adapter": "other", "model": "m"}]},
+            {
+                "adapter": "claude",
+                "allowed": [{"adapter": "codex", "model": "gpt-5.4"}, {"adapter": "codex", "model": "gpt-5.4"}],
+            },
+            {"adapter": "claude", "allowed": [{"adapter": "codex", "model": f"m-{i}"} for i in range(33)]},
+            {"adapter": "claude", "adapters": []},
+            {"adapter": "claude", "adapters": {"other": {}}},
+            {"adapter": "claude", "adapters": {"codex": {"base_url": "https://llm.example.invalid/v1"}}},
+            {"adapter": "claude", "adapters": {"codex": {"auth": "none"}}},
+            {"adapter": "claude", "adapters": {"codex": {"extra": "x"}}},
+            {
+                "adapter": "claude",
+                "base_url": "https://a.example.invalid",
+                "auth": "none",
+                "adapters": {"claude": {"base_url": "https://b.example.invalid", "auth": "none"}},
+            },
+        ]:
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                parse_settings(json.dumps({"reviewer": bad}).encode())

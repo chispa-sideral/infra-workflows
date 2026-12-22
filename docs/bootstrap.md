@@ -105,10 +105,10 @@ Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
 | File | Required | Purpose |
 | --- | --- | --- |
 | `config/allowed_signers` | Yes | Plain SSH public keys limited to `namespaces="infra-workflows-scope"`. |
-| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "codex", "model": "...", "base_url": "https://...", "auth": "none"}`). |
+| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (default `adapter`/`model`, optional `allowed` consumer `(adapter, model)` allowlist, and optional `base_url`/`auth` or per-adapter `adapters` keyless endpoints). |
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
-| `config/reviewer.sops.json` | When `reviewer.auth` is not `"none"` | SOPS-encrypted JSON holding exactly one of `claude_oauth_token` or `anthropic_api_key` for `claude`, or `openai_api_key` for `codex`. Never decrypted when `reviewer` uses `base_url` with `"auth": "none"`. |
+| `config/reviewer.sops.json` | When any authorized reviewer adapter uses vendor auth | SOPS-encrypted JSON holding `claude_oauth_token` or `anthropic_api_key` (not both) for `claude`, and/or `openai_api_key` for `codex`. Never decrypted when the selected adapter uses `base_url` with `"auth": "none"`. |
 | `config/github-provider.sops.json` | For consumers using `integrations/github` | SOPS-encrypted JSON `{"client_id": "...", "private_key": "..."}` for a separate GitHub App granted `Secrets`, `Environments`, and `Administration` read/write on consumer repos. Never falls back to the bootstrap App. |
 | `config/sentry.sops.json` | No | SOPS-encrypted JSON `{"dsn": "https://..."}` for optional failure diagnostics. |
 
@@ -244,9 +244,10 @@ App cannot write there.
 
 - **When it takes effect:** each run pins the `main` commit when its trust gate
   starts. Rerun a run that started before the change landed.
-- **Which job reads what:** the gates read `config/allowed_signers`,
-  `config/settings.json` and, unless `reviewer` sets `base_url` with
-  `"auth": "none"`, `config/reviewer.sops.json`; `plans-preview` reads
+- **Which job reads what:** the gates load `config/allowed_signers` and
+  `config/settings.json` (and decrypt `config/reviewer.sops.json` only when
+  the selected adapter uses vendor credentials rather than a custom `base_url`
+  with `"auth": "none"`); `plans-preview` reads
   `config/providers-preview.sops.json`; `apply` reads
   `config/providers-apply.sops.json`. A PR never applies, so a PR run does not
   exercise a new apply login; the first push to the admitted branch does.
@@ -375,4 +376,50 @@ sent to a custom endpoint.
   for `anthropic_api_key` (`x-api-key: keyless`) while clearing inherited
   `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_CUSTOM_HEADERS`.
 - In both cases `config/reviewer.sops.json` is not required and is never
-  decrypted, even if it remains in the state repository.
+  decrypted when the selected adapter is keyless, even if it remains in the
+  state repository.
+
+### Consumer reviewer allowlist and per-adapter endpoints
+
+Consumers can optionally select a reviewer `(adapter, model)` pair in their
+signed `infra/scope.md` frontmatter (see [signed scope](usage.md#signed-scope)).
+Without `reviewer.allowed` in `config/settings.json`, only the tenant default
+pair is authorized.
+
+Use `reviewer.allowed` to authorize additional exact `(adapter, model)` pairs,
+and `reviewer.adapters` to configure per-adapter HTTPS endpoints and explicit
+keyless auth so `claude` and `codex` can be wired simultaneously:
+
+```json
+{
+  "reviewer": {
+    "adapter": "claude",
+    "model": "claude-sonnet-5-5",
+    "allowed": [
+      { "adapter": "codex", "model": "gpt-5.4" },
+      { "adapter": "claude", "model": "claude-opus-5-5" }
+    ],
+    "adapters": {
+      "claude": { "base_url": "https://claude.example.invalid", "auth": "none" },
+      "codex": { "base_url": "https://codex.example.invalid/v1", "auth": "none" }
+    }
+  }
+}
+```
+
+- Top-level `reviewer.base_url` and `reviewer.auth` remain supported as
+  shorthand for the default adapter (and apply to all allowed models on that
+  adapter); do not set both top-level `base_url`/`auth` and
+  `reviewer.adapters.<default_adapter>`.
+- An adapter omitted from `reviewer.adapters` (or given `{}`) uses its vendor
+  endpoint and requires its credential in `config/reviewer.sops.json`. When a
+  tenant mixes keyless and vendor-authenticated adapters, `reviewer.sops.json`
+  is decrypted only for runs whose selected adapter uses vendor auth, and only
+  that adapter's credential is passed to its step.
+- **Rollout compatibility:** older workflow versions reject unknown fields in
+  `config/settings.json`. Upgrade all consumers sharing the tenant's
+  `config/settings.json` before enabling `allowed` or `adapters`.
+- **Retiring an allowed pair:** because pull requests resolve the active
+  reviewer from the admitted base branch's signed scope, authorize the
+  replacement pair first, merge consumer `infra/scope.md` updates, and only
+  then remove the retired pair from `reviewer.allowed`.

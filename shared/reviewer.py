@@ -71,10 +71,17 @@ def prepare_review():
     phase = env["INFRA_REVIEW_PHASE"]
     require(phase in {"source", "effects"}, "invalid security review phase")
     env, review_packet, area, authorization, boot, config = context(require_config_pin=(phase == "effects"))
-    adapter = config.reviewer_adapter
-    model = config.reviewer_model
-    base_url = config.reviewer_base_url
-    auth = config.reviewer_auth
+    approved_scope = review_packet.get("approved_scope")
+    require(
+        isinstance(approved_scope, dict) and "effective_reviewer" in approved_scope,
+        "approved scope effective reviewer missing",
+    )
+    proposed_reviewer = approved_scope.get("reviewer")
+    if proposed_reviewer is not None:
+        config.resolve_reviewer(proposed_reviewer)
+    adapter, model, endpoint = config.resolve_reviewer(approved_scope["effective_reviewer"])
+    base_url = endpoint.base_url
+    auth = endpoint.auth
     if base_url:
         require(auth == "none", "custom reviewer base_url requires keyless auth")
     if phase == "effects":
