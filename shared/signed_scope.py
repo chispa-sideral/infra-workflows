@@ -14,6 +14,8 @@ NAMESPACE = "infra-workflows-scope"
 # `environment` is ignored and `infrastructure_path` is always `infra`: a consumer has
 # one root. Already-signed scopes carry both, so both stay required fields.
 FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
+OPTIONAL_FIELDS = {"exports"}
+EXPORT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
 SCOPE_PATH = "infra/scope.md"
 
 
@@ -40,6 +42,28 @@ def parse_signers(data):
     return data if data.endswith(b"\n") else data + b"\n"
 
 
+def parse_exports(raw_exports):
+    """Validate optional `exports` frontmatter mapping sensitive output names to age recipients."""
+    from .runtime import AGE_RECIPIENT_PATTERN
+
+    require(isinstance(raw_exports, dict) and len(raw_exports) <= 64, "invalid scope exports")
+    exports = {}
+    for name, recipients in raw_exports.items():
+        require(isinstance(name, str) and EXPORT_NAME_PATTERN.fullmatch(name), "invalid scope export name")
+        if recipients is None or recipients == []:
+            exports[name] = []
+            continue
+        require(
+            isinstance(recipients, list)
+            and 1 <= len(recipients) <= 64
+            and all(isinstance(key, str) and AGE_RECIPIENT_PATTERN.fullmatch(key) for key in recipients)
+            and len(recipients) == len(set(recipients)),
+            "invalid scope export recipients",
+        )
+        exports[name] = list(recipients)
+    return exports
+
+
 def document(raw, expected, required=JOB_CONTEXT):
     require(isinstance(raw, bytes) and 0 < len(raw) <= 16384, "scope exceeds review budget or is empty")
     try:
@@ -59,7 +83,7 @@ def document(raw, expected, required=JOB_CONTEXT):
         and header["schema_version"] in {1, 2, 3},
         "unsupported scope schema",
     )
-    require(set(header) == FIELDS, "invalid scope frontmatter fields")
+    require(FIELDS <= set(header) <= FIELDS | OPTIONAL_FIELDS, "invalid scope frontmatter fields")
     # The signed ref is the admitted ref; callers that already know it may pass it too.
     require(
         set(required) <= set(expected) <= FIELDS - {"schema_version", "environment"},
@@ -87,6 +111,8 @@ def document(raw, expected, required=JOB_CONTEXT):
     )
     require(isinstance(header["environment"], str), "invalid scope environment")
     require(header["infrastructure_path"] == "infra", "infrastructure_path must be infra: one root per repository")
+    if "exports" in header:
+        header["exports"] = parse_exports(header["exports"])
     require(bool(match[2].strip()), "scope permission document is empty")
     return header, text
 
@@ -143,6 +169,7 @@ def verify(raw, signature, allowed_signers, expected, required=JOB_CONTEXT):
     return {
         "scope": text,
         "context": {key: header[key] for key in FIELDS},
+        "exports": header.get("exports", {}),
         "scope_sha256": hashlib.sha256(raw).hexdigest(),
         "signature_sha256": hashlib.sha256(signature).hexdigest(),
         "signer": signer,
@@ -201,6 +228,7 @@ def load(allowed_signers, repository, consumer=None, source_sha=None, repository
     return {
         "github": {"repository": repository, "allowed_ref": signed["context"]["ref"]},
         "scope": signed["scope"],
+        "exports": signed["exports"],
         "signed_scope": {key: item for key, item in signed.items() if key != "scope"},
     }
 

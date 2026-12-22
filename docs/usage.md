@@ -23,13 +23,27 @@ owner_id: '456'
 ref: refs/heads/main
 environment: default
 infrastructure_path: infra
+exports:
+  dev_credentials:
+    - age1<host recipient>
+  project_secret: []
 ```
 
 Put the YAML between `---` delimiters and append the scope prose. The
-frontmatter holds exactly these fields. `infrastructure_path` is always
-`infra`. `environment` is required for schema compatibility and otherwise
-unused; model environments in the root. Imports, access grants and sensitive
-outputs are described in the prose, which the gates review.
+frontmatter holds these required fields plus the optional `exports` mapping;
+existing scopes without `exports` stay valid unchanged. `infrastructure_path`
+is always `infra`. `environment` is required for schema compatibility and
+otherwise unused; model environments in the root. Imports, access grants and
+sensitive outputs are described in the prose, which the gates review.
+
+`exports` maps sensitive OpenTofu output names to lists of public age
+recipients (`age1...`). Omitting recipients for a declared export (leaving the
+value empty or `[]`) defaults to the established state recipients
+(`state_age_recipient`, `project-age-recipient`, and `recovery_recipient` when
+configured). When explicit recipients are listed, `recovery_recipient` (if
+configured) is included automatically so no exported output can land
+unencrypted or unrecoverable. Declared outputs must be marked `sensitive = true`
+in OpenTofu; preview and apply reject nonsensitive exports.
 
 ## Workflow interface
 
@@ -94,13 +108,40 @@ tofu -chdir=infra output -state="$STATE" -raw hostname
 
 Sensitive outputs stay in state and never become Actions outputs.
 
+### Exported sensitive outputs
+
+When `infra/scope.md` declares `exports`, `apply` encrypts each declared
+sensitive output that OpenTofu produces using SOPS and age (binary JSON input,
+so keys and values are encrypted together) and commits it alongside state on
+the `state` branch at `outputs/<repository-id>/<output>.sops.json`.
+
+- **When files are published or removed:** `apply` publishes when state changes
+  or when an export's recipients or declared set change, and skips committing
+  when both are unchanged. Stale export files are removed when an export is
+  removed from `infra/scope.md` or is no longer produced by OpenTofu.
+- **Retrieving and decrypting on a host:** fetch
+  `outputs/<repository-id>/<output>.sops.json` from the `state` branch using a
+  read-only credential for the state repository, then decrypt locally with the
+  host's age identity:
+
+  ```sh
+  sops decrypt --output-type binary outputs/<repository-id>/<output>.sops.json
+  ```
+
+  The decrypted stream is the output's canonical JSON value.
+- **Revocation:** removing a recipient from `exports` stops future exports to
+  that identity; rotate the underlying credential to revoke access to values
+  already retrieved from earlier commits.
+
 ## Failures and recovery
 
 When a merge changes state and then fails, apply publishes the partial state
 and the job fails. Once the cause is fixed, rerun all jobs or push a fix; the
 new attempt plans and reviews against the published state.
 
-If Git publication itself fails, the run keeps an encrypted
-`infra-state-recovery-*` artifact for 14 days. Reconcile it with the current
-state file before running apply again. Before applying, the workflow checks
-that the consumer's state blob still matches the one in the review.
+If Git publication itself fails — or if export validation or encryption fails
+after state changed — the run keeps an encrypted `infra-state-recovery-*`
+artifact for 14 days. An output-only publication failure (when state did not
+change) creates no recovery artifact. Reconcile any recovery artifact with the
+current state file before running apply again. Before applying, the workflow
+checks that the consumer's state blob still matches the one in the review.

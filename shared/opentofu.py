@@ -280,7 +280,7 @@ class OpenTofu:
             }
         )
 
-    def preview(self):
+    def preview(self, exports=()):
         """Write the saved plan and describe it; with `plan_key` the file is ciphertext."""
         self.plan.unlink(missing_ok=True)
         result = self.run(
@@ -295,6 +295,16 @@ class OpenTofu:
         )
         data = json.loads(self.run("show", "-json", str(self.plan)).stdout)
         status = classify_plan(result.returncode, data)
+        config_outputs = data.get("configuration", {}).get("root_module", {}).get("outputs", {})
+        planned_outputs = data.get("planned_values", {}).get("outputs", {})
+        output_changes = data.get("output_changes", {})
+        for name in exports:
+            if name in config_outputs:
+                require(config_outputs[name].get("sensitive") is True, "exported output must be marked sensitive")
+            if name in planned_outputs:
+                require(planned_outputs[name].get("sensitive") is True, "exported output must be marked sensitive")
+            if name in output_changes and output_changes[name].get("actions") != ["delete"]:
+                require(output_changes[name].get("after_sensitive") is True, "exported output must be marked sensitive")
         effects = reviewable_changes(data)
 
         def unknown(value):

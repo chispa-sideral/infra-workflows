@@ -59,3 +59,72 @@ class StateCodecTests(unittest.TestCase):
         for bad in ([], keys, [keys[0], keys[0]], ["invalid"]):
             with self.subTest(bad=bad), self.assertRaises(Rejected):
                 codec.recipients(bad)
+
+    def test_export_recipients_and_binary_output_encryption(self):
+        alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+        many = [f"age1{'q' * 56}{alphabet[i // 32]}{alphabet[i % 32]}" for i in range(66)]
+        self.assertEqual(codec.export_recipients(many[:65]), many[:65])
+        for bad in ([], many, [many[0], many[0]], ["invalid"]):
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                codec.export_recipients(bad)
+
+        with tempfile.TemporaryDirectory() as area:
+            executable = shutil.which("sops") or sops.binary(Path(area))
+            keys = [subprocess.check_output(["age-keygen"], stderr=subprocess.DEVNULL) for _ in range(3)]
+            recipients = [subprocess.check_output(["age-keygen", "-y"], input=key).strip().decode() for key in keys]
+            payloads = [
+                {
+                    "SECRET_KEY": "super-secret-value",
+                    "empty_str": "",
+                    "null_val": None,
+                    "empty_list": [],
+                    "big_int": 123456789012345678901234567890,
+                    "sops": "literal-sops-key",
+                },
+                "plain-token-value",
+                ["a", "b"],
+                None,
+            ]
+            for payload in payloads:
+                with self.subTest(payload=type(payload).__name__):
+                    ciphertext = codec.encrypt_output(executable, payload, recipients[:2])
+                    for needle in (b"SECRET_KEY", b"super-secret-value", b"literal-sops-key", b"plain-token-value"):
+                        self.assertNotIn(needle, ciphertext)
+                    self.assertEqual(codec.sops_recipients(ciphertext), set(recipients[:2]))
+                    for key in keys[:2]:
+                        decrypted = subprocess.check_output(
+                            [
+                                str(executable),
+                                "--config",
+                                "/dev/null",
+                                "decrypt",
+                                "--input-type",
+                                "json",
+                                "--output-type",
+                                "binary",
+                                "/dev/stdin",
+                            ],
+                            input=ciphertext,
+                            env={"SOPS_AGE_KEY": key.decode()},
+                        )
+                        self.assertEqual(codec.load(decrypted), payload)
+                    denied = subprocess.run(
+                        [
+                            str(executable),
+                            "--config",
+                            "/dev/null",
+                            "decrypt",
+                            "--input-type",
+                            "json",
+                            "--output-type",
+                            "binary",
+                            "/dev/stdin",
+                        ],
+                        input=ciphertext,
+                        capture_output=True,
+                        env={"SOPS_AGE_KEY": keys[2].decode()},
+                    )
+                    self.assertNotEqual(denied.returncode, 0)
+
+        for malformed in (b"not-json", b"[]", b"{}", b'{"sops": {}}', b'{"sops": {"age": []}}'):
+            self.assertIsNone(codec.sops_recipients(malformed))

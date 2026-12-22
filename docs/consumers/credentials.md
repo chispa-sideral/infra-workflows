@@ -14,6 +14,7 @@ can use the outputs however the project needs. These are example destinations.
 | Destination | How |
 | --- | --- |
 | GitHub Actions or environment secret | The root writes it with the `github` provider. See the [Cloudflare examples](cloudflare.md). |
+| Encrypted output on the state branch | Declare the sensitive output under `exports` in `infra/scope.md`; `apply` commits `outputs/<repository-id>/<output>.sops.json` encrypted to the configured age recipients. See [exported sensitive outputs](../usage.md#exported-sensitive-outputs). |
 | Encrypted file in the consumer repository | A project job extracts a sensitive output after apply and the project commits SOPS ciphertext. See the [SOPS example](#example-an-in-repo-sops-file). |
 | A file on a host | Use [native OpenTofu delivery](#example-native-delivery-from-apply) or a [project-owned SSH job](#example-ssh-delivery-to-a-host). |
 | The project's own secret manager | The root writes it with that manager's provider, under the project's own login passed as [project inputs](../adapters.md). |

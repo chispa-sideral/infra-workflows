@@ -16,7 +16,7 @@ def main():
     executor = Executor(prepared, env, area / "preview", "preview", bootstrap=boot, config=config)
     specification = only_stack(prepared)
     instance = executor.stack(specification)
-    preview = instance.preview()
+    preview = instance.preview(exports=executor.export_recipients)
     private_write(area / "plan.tfplan", instance.plan.read_bytes())
     document = encoded(
         {

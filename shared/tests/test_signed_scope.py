@@ -230,6 +230,43 @@ class SignedScopeTests(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaisesRegex(Rejected, "invalid scope frontmatter fields"):
                     verify(raw, self.sign(raw), self.signers, self.expected)
 
+    def test_optional_exports_frontmatter_validation_and_binding(self):
+        base_header = {"schema_version": 3, **self.expected, **self.fixed}
+        r1 = "age1" + "q" * 58
+        r2 = "age1" + "p" * 58
+        without = ("---\n" + yaml.safe_dump(base_header) + "---\nScope.\n").encode()
+        verified_without = verify(without, self.sign(without), self.signers, self.expected)
+        self.assertEqual(verified_without["exports"], {})
+        self.assertEqual(verified_without["context"], base_header)
+
+        valid_exports = {"dev_cred": [r1, r2], "default_empty": [], "default_null": None}
+        with_exports = ("---\n" + yaml.safe_dump(base_header | {"exports": valid_exports}) + "---\nScope.\n").encode()
+        verified = verify(with_exports, self.sign(with_exports), self.signers, self.expected)
+        self.assertEqual(verified["context"], base_header)
+        self.assertEqual(verified["exports"], {"dev_cred": [r1, r2], "default_empty": [], "default_null": []})
+
+        empty_exports = ("---\n" + yaml.safe_dump(base_header | {"exports": {}}) + "---\nScope.\n").encode()
+        self.assertEqual(verify(empty_exports, self.sign(empty_exports), self.signers, self.expected)["exports"], {})
+
+        for bad in [
+            None,
+            [],
+            "dev_cred",
+            {"../escape": [r1]},
+            {"a/b": [r1]},
+            {".hidden": [r1]},
+            {"1bad": [r1]},
+            {"bad name": [r1]},
+            {"ok": "not-a-list"},
+            {"ok": ["not-age"]},
+            {"ok": [r1, r1]},
+            {"ok": [f"age1{'q' * 56}{i // 32}{'qpzry9x8gf2tvdw0s3jn54khce6mua7l'[i % 32]}" for i in range(65)]},
+            {f"out_{i}": [] for i in range(65)},
+        ]:
+            raw = ("---\n" + yaml.safe_dump(base_header | {"exports": bad}) + "---\nScope.\n").encode()
+            with self.subTest(bad=bad), self.assertRaises(Rejected):
+                document(raw, self.expected)
+
     def test_commit_blobs_override_dirty_working_authority_and_require_binding_downstream(self):
         with tempfile.TemporaryDirectory() as area:
             root = Path(area)
