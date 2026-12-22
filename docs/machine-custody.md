@@ -30,7 +30,14 @@ repository and `INFRA_BOOTSTRAP` secret per trust domain, protect
 `codex` reviewer steps; each reviewer action receives only its own inference
 credential (note that `codex` runs with `safety-strategy: read-only` to
 preserve reused custom runners, which does not isolate the runner host from a
-privileged runner user). Bootstrap secrets and state tokens are excluded from
+privileged runner user). When `reviewer` configures a custom HTTPS `base_url`,
+explicit `"auth": "none"` is required so `config/reviewer.sops.json` is never
+decrypted and stored credentials (`openai_api_key`, `anthropic_api_key`,
+`claude_oauth_token`) never reach a custom endpoint: `claude` receives only
+`ANTHROPIC_BASE_URL` and a non-secret `"keyless"` placeholder with inherited
+`ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_CUSTOM_HEADERS` cleared, and `codex`
+runs in an allowlisted subprocess environment with an isolated `CODEX_HOME`
+and no `Authorization` header. Bootstrap secrets and state tokens are excluded from
 OpenTofu subprocesses, verification scripts, and artifacts.
 
 Changing `config/` takes two things that only the tenant's administrator

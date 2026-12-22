@@ -80,9 +80,10 @@ reviews the redacted plan, including imports, moves, replacements, drift and
 output changes, against the scope prose. Either gate can approve, reject or
 escalate; only two approvals lead to apply.
 
-The reviewer adapter (`claude` or `codex`) and optional model
-are configured in `<state-repo>` `config/settings.json`, not in consumer
-workflow inputs.
+The reviewer adapter (`claude` or `codex`), optional model, and optional
+custom HTTPS endpoint with explicit keyless access (`base_url` and
+`"auth": "none"`) are configured in `<state-repo>` `config/settings.json`,
+not in consumer workflow inputs.
 
 On a PR the base branch must match the signed ref, and the run stops after the
 scope gate. A PR plan is never applied. A push to the admitted branch starts a

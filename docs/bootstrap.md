@@ -105,10 +105,10 @@ Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
 | File | Required | Purpose |
 | --- | --- | --- |
 | `config/allowed_signers` | Yes | Plain SSH public keys limited to `namespaces="infra-workflows-scope"`. |
-| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "codex", "model": "..."}`). |
+| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (`{"adapter": "claude" \| "codex", "model": "...", "base_url": "https://...", "auth": "none"}`). |
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
-| `config/reviewer.sops.json` | Yes | SOPS-encrypted JSON holding exactly one of `claude_oauth_token` or `anthropic_api_key` for `claude`, or `openai_api_key` for `codex`. |
+| `config/reviewer.sops.json` | When `reviewer.auth` is not `"none"` | SOPS-encrypted JSON holding exactly one of `claude_oauth_token` or `anthropic_api_key` for `claude`, or `openai_api_key` for `codex`. Never decrypted when `reviewer` uses `base_url` with `"auth": "none"`. |
 | `config/github-provider.sops.json` | For consumers using `integrations/github` | SOPS-encrypted JSON `{"client_id": "...", "private_key": "..."}` for a separate GitHub App granted `Secrets`, `Environments`, and `Administration` read/write on consumer repos. Never falls back to the bootstrap App. |
 | `config/sentry.sops.json` | No | SOPS-encrypted JSON `{"dsn": "https://..."}` for optional failure diagnostics. |
 
@@ -245,7 +245,8 @@ App cannot write there.
 - **When it takes effect:** each run pins the `main` commit when its trust gate
   starts. Rerun a run that started before the change landed.
 - **Which job reads what:** the gates read `config/allowed_signers`,
-  `config/settings.json` and `config/reviewer.sops.json`; `plans-preview` reads
+  `config/settings.json` and, unless `reviewer` sets `base_url` with
+  `"auth": "none"`, `config/reviewer.sops.json`; `plans-preview` reads
   `config/providers-preview.sops.json`; `apply` reads
   `config/providers-apply.sops.json`. A PR never applies, so a PR run does not
   exercise a new apply login; the first push to the admitted branch does.
@@ -344,3 +345,34 @@ Configure `reviewer` in `config/settings.json`:
 - `codex`: uses `openai/codex-action@v1` in `read-only` sandbox and
   `safety-strategy: read-only` (preserving reused custom runners) with
   `openai_api_key` in `config/reviewer.sops.json`.
+
+### Custom HTTPS endpoint with explicit keyless access
+
+Both `claude` and `codex` support an optional HTTPS `base_url` for an
+inference service that authorizes runner requests without a client API key.
+Configuring `base_url` requires `"auth": "none"` explicitly; omitting `auth`
+is rejected so stored credentials in `config/reviewer.sops.json` are never
+sent to a custom endpoint.
+
+```json
+{
+  "reviewer": {
+    "adapter": "codex",
+    "model": "gpt-5.4",
+    "base_url": "https://llm.example.invalid/v1",
+    "auth": "none"
+  }
+}
+```
+
+- For `codex`, pass the OpenAI-compatible base URL (for example
+  `https://llm.example.invalid/v1`). The gate runs `codex exec` directly in
+  `--sandbox read-only --ephemeral` with an isolated `CODEX_HOME/config.toml`
+  (`requires_openai_auth = false`), sending no `Authorization` header.
+- For `claude`, pass the Anthropic-compatible root URL (for example
+  `https://llm.example.invalid`; Claude Code appends `/v1/messages`). The gate
+  sets `ANTHROPIC_BASE_URL` and passes a non-secret `"keyless"` placeholder
+  for `anthropic_api_key` (`x-api-key: keyless`) while clearing inherited
+  `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_CUSTOM_HEADERS`.
+- In both cases `config/reviewer.sops.json` is not required and is never
+  decrypted, even if it remains in the state repository.

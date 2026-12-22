@@ -1,8 +1,20 @@
 import json
 import unittest
 
-from shared.config import TailscaleConfig, parse_settings
+from shared.config import TailscaleConfig, load_config, parse_settings
 from shared.contracts import Rejected
+
+SIGNERS = b'signer namespaces="infra-workflows-scope" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey\n'
+
+
+class _FakeStore:
+    state_repository = "example/infra-state"
+
+    def __init__(self, files):
+        self._files = files
+
+    def read_config(self, commit=""):
+        return commit or ("e" * 40), dict(self._files)
 
 
 class TailscaleSettingsTests(unittest.TestCase):
@@ -55,3 +67,70 @@ class TailscaleSettingsTests(unittest.TestCase):
             for value in values:
                 with self.subTest(field=field, value=value), self.assertRaises(Rejected):
                     self.parse(self.base | {field: value})
+
+
+class ReviewerSettingsTests(unittest.TestCase):
+    def test_defaults_and_keyless_custom_endpoint_for_both_adapters(self):
+        for raw in [None, b"{}"]:
+            _, _, adapter, model, base_url, auth, _ = parse_settings(raw)
+            self.assertEqual((adapter, model, base_url, auth), ("claude", "", "", ""))
+        for adapter, url, expected in [
+            ("claude", "https://llm.example.invalid/", "https://llm.example.invalid"),
+            ("codex", "https://llm.example.invalid/v1/", "https://llm.example.invalid/v1"),
+        ]:
+            with self.subTest(adapter=adapter):
+                raw = json.dumps(
+                    {"reviewer": {"adapter": adapter, "model": "test-model", "base_url": url, "auth": "none"}}
+                ).encode()
+                _, _, parsed_adapter, model, base_url, auth, _ = parse_settings(raw)
+                self.assertEqual((parsed_adapter, model, base_url, auth), (adapter, "test-model", expected, "none"))
+
+    def test_custom_endpoint_fails_closed_without_explicit_keyless_auth(self):
+        for reviewer in [
+            {"adapter": "claude", "base_url": "https://llm.example.invalid"},
+            {"adapter": "codex", "base_url": "https://llm.example.invalid/v1"},
+            {"adapter": "claude", "auth": "none"},
+            {"adapter": "codex", "auth": "none"},
+            {"adapter": "codex", "base_url": "https://llm.example.invalid/v1", "auth": "api_key"},
+            {"adapter": "claude", "base_url": "https://llm.example.invalid", "auth": ""},
+            {"adapter": "codex", "auth": None},
+        ]:
+            with self.subTest(reviewer=reviewer), self.assertRaises(Rejected):
+                parse_settings(json.dumps({"reviewer": reviewer}).encode())
+
+    def test_invalid_base_url_rejected(self):
+        for bad_url in [
+            None,
+            "",
+            "http://llm.example.invalid/v1",
+            "https://user:pass@llm.example.invalid/v1",
+            "https://llm.example.invalid/v1?token=1",
+            "https://llm.example.invalid/v1#frag",
+            "https://llm.example.invalid/v1\nline",
+            'https://llm.example.invalid/"v1"',
+            "https://llm.example.invalid/v1\\x",
+            "https://llm.example.invalid:bad/v1",
+            "https://[::1/v1",
+            "https:///v1",
+        ]:
+            with self.subTest(bad_url=bad_url), self.assertRaises(Rejected):
+                parse_settings(
+                    json.dumps({"reviewer": {"adapter": "codex", "base_url": bad_url, "auth": "none"}}).encode()
+                )
+
+    def test_load_config_excludes_reviewer_secret_file_in_keyless_mode(self):
+        keyless_settings = json.dumps(
+            {"reviewer": {"adapter": "codex", "base_url": "https://llm.example.invalid/v1", "auth": "none"}}
+        ).encode()
+        store = _FakeStore(
+            {"allowed_signers": SIGNERS, "settings.json": keyless_settings, "reviewer.sops.json": b"encrypted"}
+        )
+        cfg = load_config(store, commit="a" * 40)
+        self.assertEqual(cfg.config_commit, "a" * 40)
+        self.assertEqual(cfg.reviewer_base_url, "https://llm.example.invalid/v1")
+        self.assertEqual(cfg.reviewer_auth, "none")
+        self.assertNotIn("reviewer.sops.json", cfg.files)
+
+        default_store = _FakeStore({"allowed_signers": SIGNERS, "reviewer.sops.json": b"encrypted"})
+        default_cfg = load_config(default_store)
+        self.assertIn("reviewer.sops.json", default_cfg.files)

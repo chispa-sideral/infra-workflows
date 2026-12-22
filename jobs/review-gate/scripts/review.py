@@ -7,10 +7,11 @@
 import sys
 
 from shared.job import guarded
-from shared.reviewer import decide, prepare_review
+from shared.reviewer import decide, prepare_review, run_codex
 
 MODES = {
     "prepare": prepare_review,
+    "run-codex": run_codex,
     "decide": decide,
 }
 
@@ -18,5 +19,5 @@ MODES = {
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) == 2 else ""
     if mode not in MODES:
-        raise SystemExit("expected one argument: prepare or decide")
+        raise SystemExit("expected one argument: prepare, run-codex, or decide")
     guarded(MODES[mode])

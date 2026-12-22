@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import ipaddress
 import json
 import re
+from urllib.parse import urlsplit
 
 from . import redaction, sops
 from .contracts import require
@@ -12,8 +13,36 @@ from .signed_scope import parse_signers
 
 DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
 REVIEWER_ADAPTERS = {"claude", "codex"}
+REVIEWER_AUTH_MODES = {"none"}
 SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
+
+
+def valid_base_url(value):
+    if (
+        not isinstance(value, str)
+        or not 0 < len(value) <= 2048
+        or not value.isprintable()
+        or re.search(r"\s", value)
+        or '"' in value
+        or "\\" in value
+    ):
+        return False
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port
+    except ValueError:
+        return False
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -78,6 +107,8 @@ class TenantConfig:
     reviewer_model: str
     files: dict[str, bytes]
     tailscale: TailscaleConfig | None = None
+    reviewer_base_url: str = ""
+    reviewer_auth: str = ""
 
     def decrypt_json(self, filename, executable, state_age_key):
         raw = self.files.get(filename)
@@ -98,7 +129,7 @@ class TenantConfig:
 
 def parse_settings(raw):
     if raw is None:
-        return DEFAULT_WORKFLOW_REPOSITORY, None, "claude", "", None
+        return DEFAULT_WORKFLOW_REPOSITORY, None, "claude", "", "", "", None
     try:
         data = json.loads(raw)
     except ValueError:
@@ -114,7 +145,8 @@ def parse_settings(raw):
         )
     reviewer = data.get("reviewer", {"adapter": "claude"})
     require(
-        isinstance(reviewer, dict) and set(reviewer) <= {"adapter", "model"}, "invalid reviewer in config/settings.json"
+        isinstance(reviewer, dict) and set(reviewer) <= {"adapter", "model", "base_url", "auth"},
+        "invalid reviewer in config/settings.json",
     )
     adapter = reviewer.get("adapter", "claude")
     require(
@@ -126,8 +158,28 @@ def parse_settings(raw):
         isinstance(model, str) and (not model or MODEL_PATTERN.fullmatch(model)),
         "invalid reviewer model in config/settings.json",
     )
+    base_url = ""
+    if "base_url" in reviewer:
+        raw_base_url = reviewer["base_url"]
+        require(valid_base_url(raw_base_url), "invalid reviewer base_url in config/settings.json")
+        base_url = raw_base_url.rstrip("/")
+    auth = ""
+    if "auth" in reviewer:
+        raw_auth = reviewer["auth"]
+        require(
+            isinstance(raw_auth, str) and raw_auth in REVIEWER_AUTH_MODES,
+            "invalid reviewer auth in config/settings.json",
+        )
+        auth = raw_auth
+    if base_url:
+        require(
+            auth == "none",
+            "reviewer base_url requires explicit auth 'none' in config/settings.json",
+        )
+    else:
+        require(not auth, "reviewer auth 'none' requires base_url in config/settings.json")
     tailscale = parse_tailscale(data["tailscale"]) if "tailscale" in data else None
-    return workflow_repository, recovery_recipient, adapter, model, tailscale
+    return workflow_repository, recovery_recipient, adapter, model, base_url, auth, tailscale
 
 
 def load_config(store, commit=""):
@@ -135,7 +187,11 @@ def load_config(store, commit=""):
     selected_commit, files = store.read_config(commit)
     require("allowed_signers" in files, "config/allowed_signers missing in state repository")
     allowed_signers = parse_signers(files["allowed_signers"])
-    workflow_repository, recovery_recipient, adapter, model, tailscale = parse_settings(files.get("settings.json"))
+    workflow_repository, recovery_recipient, adapter, model, base_url, auth, tailscale = parse_settings(
+        files.get("settings.json")
+    )
+    if auth == "none":
+        files = {name: blob for name, blob in files.items() if name != "reviewer.sops.json"}
     return TenantConfig(
         state_repository=store.state_repository,
         config_commit=selected_commit,
@@ -146,4 +202,6 @@ def load_config(store, commit=""):
         reviewer_model=model,
         files=files,
         tailscale=tailscale,
+        reviewer_base_url=base_url,
+        reviewer_auth=auth,
     )
