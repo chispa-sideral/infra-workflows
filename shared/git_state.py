@@ -13,6 +13,7 @@ BRANCH = "refs/heads/state"
 CONFIG_BRANCH = "refs/heads/main"
 OID = re.compile(r"[0-9a-f]{40}")
 REPO_PATTERN = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
+OUTPUT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}\.sops\.json")
 
 
 def remote_url(state_repository):
@@ -30,6 +31,8 @@ class Snapshot:
     commit: str
     blob: str
     path: str
+    outputs: tuple[tuple[str, str], ...] = ()
+    exports_pending: bool = False
 
 
 def private_write(path, contents):
@@ -46,6 +49,8 @@ class GitState:
         self.state_repository = state_repository
         self.prefix = f"state/{repository_id}-"
         self.path = self.prefix + repository.replace("/", "-").lower() + ".enc.tfstate"
+        self.outputs_prefix = f"outputs/{repository_id}/"
+        self.pending_exports_path = self.outputs_prefix + ".pending"
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(mode=0o700)
         self.env = {
@@ -112,6 +117,15 @@ class GitState:
             files[rel] = self.git("cat-file", "blob", blob)
         return selected, files
 
+    def _validate_output_path(self, path):
+        require(
+            isinstance(path, str)
+            and path.startswith(self.outputs_prefix)
+            and bool(OUTPUT_NAME_PATTERN.fullmatch(path.removeprefix(self.outputs_prefix))),
+            "invalid Git output path",
+        )
+        return path
+
     def snapshot(self, commit=""):
         selected = self._fetch_branch(BRANCH, commit)
         paths = []
@@ -129,40 +143,94 @@ class GitState:
                 paths.append((path, blob))
         require(len(paths) < 2, "multiple state files use the same repository ID")
         path, blob = paths[0] if paths else (self.path, "")
-        return Snapshot(selected, blob, path)
+        output_entries = []
+        exports_pending = False
+        for entry in self.git("ls-tree", "-rz", selected, "--", self.outputs_prefix).split(b"\0"):
+            if not entry:
+                continue
+            fields, output_path = entry.decode().split("\t", 1)
+            mode, kind, output_blob = fields.split()
+            require(mode == "100644" and kind == "blob" and OID.fullmatch(output_blob), "invalid Git output entry")
+            if output_path == self.pending_exports_path:
+                exports_pending = True
+                continue
+            self._validate_output_path(output_path)
+            output_entries.append((output_path, output_blob))
+        output_entries.sort()
+        return Snapshot(selected, blob, path, tuple(output_entries), exports_pending)
 
     def read(self, snapshot):
         return self.git("cat-file", "blob", snapshot.blob) if snapshot.blob else None
 
-    def publish(self, expected, data):
-        """Retry only branch advances that leave the consumer's blob unchanged."""
-        new_blob = self.git("hash-object", "-w", "--stdin", data=data).decode().strip()
-        for _ in range(4):
-            current = self.snapshot()
-            if current.blob == new_blob and current.path == self.path:
-                return current
-            require(current.blob == expected.blob, "consumer state changed while publishing")
-            self.git("read-tree", current.commit)
+    def read_blob(self, blob):
+        require(isinstance(blob, str) and bool(OID.fullmatch(blob)), "invalid Git blob")
+        return self.git("cat-file", "blob", blob)
+
+    def _stage_commit(self, current, new_blob, output_updates, removals, pending_blob):
+        self.git("read-tree", current.commit)
+        if new_blob is not None:
             if current.blob and current.path != self.path:
                 self.git("update-index", "--force-remove", "--", current.path)
             self.git("update-index", "--add", "--cacheinfo", "100644", new_blob, self.path)
-            tree = self.git("write-tree").decode().strip()
-            commit = (
-                self.git(
-                    "-c",
-                    "user.name=infra-workflows",
-                    "-c",
-                    "user.email=infra-workflows@users.noreply.github.com",
-                    "commit-tree",
-                    tree,
-                    "-p",
-                    current.commit,
-                    "-m",
-                    "Store " + self.path,
-                )
-                .decode()
-                .strip()
+        for output_path in removals:
+            if output_path not in output_updates:
+                self.git("update-index", "--force-remove", "--", output_path)
+        for output_path, output_blob in sorted(output_updates.items()):
+            self.git("update-index", "--add", "--cacheinfo", "100644", output_blob, output_path)
+        if pending_blob is not None:
+            self.git("update-index", "--add", "--cacheinfo", "100644", pending_blob, self.pending_exports_path)
+        elif current.exports_pending:
+            self.git("update-index", "--force-remove", "--", self.pending_exports_path)
+        tree = self.git("write-tree").decode().strip()
+        message = "Store " + (self.path if new_blob is not None else self.outputs_prefix.rstrip("/"))
+        return (
+            self.git(
+                "-c",
+                "user.name=infra-workflows",
+                "-c",
+                "user.email=infra-workflows@users.noreply.github.com",
+                "commit-tree",
+                tree,
+                "-p",
+                current.commit,
+                "-m",
+                message,
             )
+            .decode()
+            .strip()
+        )
+
+    def publish(self, expected, data, *, outputs=None, remove_outputs=(), exports_pending=False):
+        """Retry only branch advances that leave the consumer's state and outputs unchanged."""
+        output_updates = {
+            self._validate_output_path(output_path): self.git("hash-object", "-w", "--stdin", data=body)
+            .decode()
+            .strip()
+            for output_path, body in (outputs or {}).items()
+        }
+        removals = [self._validate_output_path(output_path) for output_path in remove_outputs]
+        new_blob = self.git("hash-object", "-w", "--stdin", data=data).decode().strip() if data is not None else None
+        pending_blob = self.git("hash-object", "-w", "--stdin", data=b"").decode().strip() if exports_pending else None
+        target_blob = expected.blob if new_blob is None else new_blob
+        target_path = expected.path if new_blob is None else self.path
+        desired_outputs = {k: v for k, v in expected.outputs if k not in removals} | output_updates
+        final_outputs = tuple(sorted(desired_outputs.items()))
+        for _ in range(4):
+            current = self.snapshot()
+            if (
+                current.blob == target_blob
+                and current.path == target_path
+                and current.outputs == final_outputs
+                and current.exports_pending == exports_pending
+            ):
+                return current
+            require(
+                current.blob == expected.blob
+                and current.outputs == expected.outputs
+                and current.exports_pending == expected.exports_pending,
+                "consumer state changed while publishing",
+            )
+            commit = self._stage_commit(current, new_blob, output_updates, removals, pending_blob)
             if self.git("push", "--quiet", "origin", commit + ":" + BRANCH, can_fail=True):
-                return Snapshot(commit, new_blob, self.path)
+                return Snapshot(commit, target_blob, target_path, final_outputs, exports_pending)
         require(False, "could not publish encrypted state")

@@ -142,6 +142,54 @@ def encrypt_state(executable, raw, view, age_recipients):
     ).encode()
 
 
+def export_recipients(values):
+    from .runtime import AGE_RECIPIENT_PATTERN
+
+    require(
+        isinstance(values, (list, tuple))
+        and 1 <= len(values) <= 65
+        and all(isinstance(key, str) and AGE_RECIPIENT_PATTERN.fullmatch(key) for key in values)
+        and len(values) == len(set(values)),
+        "one to sixty-five distinct age recipients are required",
+    )
+    return list(values)
+
+
+def encrypt_output(executable, value, age_recipients):
+    """Encrypt an exported OpenTofu output value as a SOPS binary-input JSON document."""
+    from . import sops as sops_bin
+
+    targets = export_recipients(age_recipients)
+    encrypted = load(sops_bin.encrypt_recovery(executable, encode(value), targets))
+    metadata = encrypted.get("sops")
+    require(
+        isinstance(metadata, dict)
+        and isinstance(metadata.get("age"), list)
+        and {entry.get("recipient") for entry in metadata["age"] if isinstance(entry, dict)} == set(targets),
+        "SOPS export recipients differ",
+    )
+    return (simplejson.dumps(encrypted, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode()
+
+
+def sops_recipients(ciphertext):
+    """Return the set of age recipients recorded in SOPS metadata, or None if malformed."""
+    try:
+        document = load(ciphertext)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    metadata = document.get("sops")
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("age"), list):
+        return None
+    result = set()
+    for entry in metadata["age"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("recipient"), str):
+            return None
+        result.add(entry["recipient"])
+    return result or None
+
+
 def decrypt_state(executable, ciphertext, identity):
     state = load(ciphertext)
     paths, metadata = state.pop("encrypted_paths"), state.pop("sops")

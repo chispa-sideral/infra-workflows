@@ -33,19 +33,67 @@ def reviewed_plan(directory, prepared, plan_sha256, source_sha, review_sha256):
 
 
 class Apply(Executor):
-    def publish(self, instance, recovery_file):
-        if not self.state_file.is_file():
-            return self.snapshot
-        raw = self.state_file.read_bytes()
-        if self.initial is not None and state_codec.load(raw) == state_codec.load(self.initial):
-            return self.snapshot
-        private_write(recovery_file, sops.encrypt_recovery(self.executable, raw, self.recipients))
+    def _desired_exports(self, state):
+        state_outputs = state.get("outputs", {})
+        desired = {}
+        for name, recipients in self.export_recipients.items():
+            if name not in state_outputs:
+                continue
+            require(state_outputs[name].get("sensitive") is True, "exported output must be marked sensitive")
+            desired[f"{self.store.outputs_prefix}{name}.sops.json"] = (state_outputs[name]["value"], recipients)
+        return desired
+
+    def _publish_state(self, instance, raw, recovery_file, *, outputs=None, remove_outputs=(), exports_pending=False):
         view = instance.run("show", "-json", str(self.state_file)).stdout
         self._state_view = (sha256(raw), view)
         encrypted = state_codec.encrypt_state(self.executable, raw, state_codec.load(view), self.recipients)
-        published = self.store.publish(self.snapshot, encrypted)
+        published = self.store.publish(
+            self.snapshot, encrypted, outputs=outputs, remove_outputs=remove_outputs, exports_pending=exports_pending
+        )
         recovery_file.unlink()
         return published
+
+    def publish(self, instance, recovery_file, *, apply_succeeded=True):
+        if not self.state_file.is_file():
+            return self.snapshot
+        raw = self.state_file.read_bytes()
+        state = state_codec.load(raw)
+        initial = state_codec.load(self.initial) if self.initial is not None else None
+        state_recipients_changed = bool(self.snapshot.blob) and (
+            state_codec.sops_recipients(self.store.read(self.snapshot)) != set(self.recipients)
+        )
+        state_changed = (
+            initial is None
+            or state_recipients_changed
+            or {k: v for k, v in state.items() if k != "serial"} != {k: v for k, v in initial.items() if k != "serial"}
+        )
+        if state_changed:
+            private_write(recovery_file, sops.encrypt_recovery(self.executable, raw, self.recipients))
+        if not apply_succeeded:
+            if not state_changed:
+                return self.snapshot
+            pending = bool(self.export_recipients or self.snapshot.outputs or self.snapshot.exports_pending)
+            return self._publish_state(instance, raw, recovery_file, exports_pending=pending)
+        desired = self._desired_exports(state)
+        existing = dict(self.snapshot.outputs)
+        stale = sorted(set(existing) - set(desired))
+        if state_changed:
+            outputs = {
+                path: state_codec.encrypt_output(self.executable, value, recipients)
+                for path, (value, recipients) in desired.items()
+            }
+            return self._publish_state(instance, raw, recovery_file, outputs=outputs, remove_outputs=stale)
+        refresh_all = self.snapshot.exports_pending
+        changed_outputs = {
+            path: state_codec.encrypt_output(self.executable, value, recipients)
+            for path, (value, recipients) in desired.items()
+            if refresh_all
+            or path not in existing
+            or state_codec.sops_recipients(self.store.read_blob(existing[path])) != set(recipients)
+        }
+        if not changed_outputs and not stale and not refresh_all:
+            return self.snapshot
+        return self.store.publish(self.snapshot, None, outputs=changed_outputs, remove_outputs=stale)
 
     def apply(self, plan, review, result, recovery):
         specification = only_stack(self.prepared)
@@ -67,7 +115,7 @@ class Apply(Executor):
             outcome["apply"] = "succeeded"
         finally:
             try:
-                published = self.publish(instance, recovery)
+                published = self.publish(instance, recovery, apply_succeeded=(outcome["apply"] == "succeeded"))
                 result["state_setup"]["published_blob"] = published.blob
             finally:
                 try:
@@ -77,7 +125,8 @@ class Apply(Executor):
                         state_digest, candidate = snapshot
                         if sha256(self.state_file.read_bytes()) == state_digest:
                             view = candidate
-                    resources, values = instance.resources(view), instance.outputs()
+                    resources = instance.resources(view)
+                    values = {k: v for k, v in instance.outputs().items() if k not in self.export_recipients}
                     outcome.update(readback="succeeded", resources=resources, outputs=values)
                     if outcome["apply"] == "succeeded":
                         outcome["effects"] = "resources_present"

@@ -105,6 +105,23 @@ class Executor:
             targets.append(project)
         self.recipients = state_codec.recipients(targets)
         sops.encrypt_recovery(self.executable, b"{}", self.recipients)
+        exports = prepared["approved_scope"].get("exports", {})
+        self.export_recipients = {}
+        extra_recipients = []
+        for name, explicit in exports.items():
+            if explicit:
+                export_targets = list(
+                    dict.fromkeys(([config.recovery_recipient] if config.recovery_recipient else []) + list(explicit))
+                )
+                resolved = state_codec.export_recipients(export_targets)
+                for recipient in resolved:
+                    if recipient not in self.recipients and recipient not in extra_recipients:
+                        extra_recipients.append(recipient)
+            else:
+                resolved = list(self.recipients)
+            self.export_recipients[name] = resolved
+        if extra_recipients:
+            sops.encrypt_recovery(self.executable, b"{}", extra_recipients)
 
     def stack(self, specification, expected=None):
         from . import state_codec

@@ -66,7 +66,12 @@ cannot decrypt sibling repositories' state files or derive their saved-plan
 keys. All identities still decrypt the shared `config/*.sops.json`.
 
 This SOPS layer is strictly internal to `infra-workflows` (`<state-repo>`
-`config/*.sops.json` and `state/*.enc.tfstate`). Any SOPS setup inside a
-consumer repository (app secrets, `.sops.yaml`, host-delivery keys) is
-completely independent and owned by the consumer; see
-[project credentials](consumers/credentials.md).
+`config/*.sops.json`, `state/*.enc.tfstate`, and
+`outputs/<repository-id>/*.sops.json`). When a consumer's signed scope declares
+`exports`, `apply` also writes `outputs/<repository-id>/<output>.sops.json` on
+the `state` branch encrypted with SOPS binary mode to the configured age
+recipients (defaulting to the state recipients above, or explicit recipients
+plus the tenant's optional `recovery_recipient`), without requiring CI to hold
+any recipient's private key. Any SOPS setup inside a consumer repository (app
+secrets, `.sops.yaml`, host-delivery keys) is completely independent and owned
+by the consumer; see [project credentials](consumers/credentials.md).
