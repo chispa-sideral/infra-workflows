@@ -262,3 +262,58 @@ class ReviewerSettingsTests(unittest.TestCase):
         ]:
             with self.subTest(bad=bad), self.assertRaises(Rejected):
                 parse_settings(json.dumps({"reviewer": bad}).encode())
+
+
+class PreferenceTests(unittest.TestCase):
+    def config(self, settings):
+        return load_config(
+            _FakeStore({"allowed_signers": SIGNERS, "settings.json": json.dumps({"reviewer": settings}).encode()})
+        )
+
+    def test_precedence_and_authorization(self):
+        shared = ("claude/claude-sonnet-5-6:medium", "codex/gpt-6.3-astra:medium")
+        self.assertEqual(self.config({}).preferences(None), shared)
+        self.assertEqual(
+            self.config({"allowed": [{"adapter": "codex", "model": "gpt-6.3-astra"}]}).preferences(None), shared[1:]
+        )
+        cfg = self.config({"defaults": list(reversed(shared))})
+        self.assertEqual(cfg.preferences(None), tuple(reversed(shared)))
+        self.assertEqual(cfg.preferences(list(shared)), shared)
+        self.assertEqual(cfg.preferences({"adapter": "codex", "model": "gpt-6.3-astra"}), ())
+        with self.assertRaises(Rejected):
+            cfg.preferences([shared[0], "codex/unapproved:high"])
+        with self.assertRaises(Rejected):
+            self.config({"allowed": []}).preferences(None)
+        self.assertEqual(self.config({"adapter": "claude"}).preferences(None), ())
+
+    def test_keyless_codex_defaults_drop_unreachable_vendor_credentials(self):
+        settings = {
+            "reviewer": {
+                "defaults": ["codex/astra:medium"],
+                "adapters": {"codex": {"base_url": "https://example.invalid/v1", "auth": "none"}},
+            }
+        }
+        config = load_config(
+            _FakeStore(
+                {
+                    "allowed_signers": SIGNERS,
+                    "settings.json": json.dumps(settings).encode(),
+                    "reviewer.sops.json": b"encrypted",
+                }
+            )
+        )
+        self.assertNotIn("reviewer.sops.json", config.files)
+
+    def test_allowlist_without_shared_models_requires_an_explicit_selection(self):
+        choice = {"adapter": "codex", "model": "gpt-5.4"}
+        cfg = self.config({"allowed": [choice]})
+        with self.assertRaisesRegex(Rejected, "no authorized shared reviewer"):
+            cfg.preferences(None)
+        self.assertEqual(cfg.preferences(["codex/gpt-5.4:medium"]), ("codex/gpt-5.4:medium",))
+
+    def test_invalid_lists(self):
+        for entries in [[], None, "claude/a:low", ["other/a:low"], ["claude/a"], ["codex/a:typo"], ["codex/a:low"] * 2]:
+            with self.subTest(entries=entries), self.assertRaises(Rejected):
+                self.config({"defaults": entries})
+        with self.assertRaises(Rejected):
+            self.config({"defaults": ["claude/a:medium"], "adapter": "claude"})

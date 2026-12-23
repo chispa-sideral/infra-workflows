@@ -93,6 +93,10 @@ def preview_rows(previews, changes, no_changes):
 
 def decision_rows(name, label, record, no_changes):
     lines = []
+    for attempt in record.get("attempts", []):
+        lines += ["", f"{label} skipped {text(attempt)}"]
+    if record.get("reviewer"):
+        lines += ["", f"{label} reviewer: {text(record['reviewer'])}"]
     failure = record.get("failure")
     if failure:
         lines += ["", f"**{label} failed:** {text(failure)}"]

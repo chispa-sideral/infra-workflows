@@ -1,5 +1,18 @@
 # Releases and migration
 
+## Unreleased — ordered reviewer fallback
+
+Upgrade the workflow for all consumers of a tenant before adding
+`reviewer.defaults` to tenant settings or signing a scope with `reviewers`.
+Older releases reject the new fields. Both review gates now inherit a shared
+Claude Sonnet then Codex Astra order when no selection is configured.
+Explicit single selections keep their existing behavior. Before upgrading,
+check tenants that set only `reviewer.allowed`. If no shared model matches,
+add an explicit default such as `"adapter": "claude"` to retain the previous
+implicit Claude selection. Otherwise an unspecified review will fail closed. To adopt automatic
+fallback, [configure the order or opt into inheritance](bootstrap.md#ordered-reviewers).
+On pull requests the signed base scope stays in force until merge.
+
 ## Versioning and tags
 
 Releases are tagged with semantic versions (`v1.0.0`, `v1.1.0`, ...) plus two

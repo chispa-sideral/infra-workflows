@@ -15,7 +15,7 @@ NAMESPACE = "infra-workflows-scope"
 # `environment` is ignored and `infrastructure_path` is always `infra`: a consumer has
 # one root. Already-signed scopes carry both, so both stay required fields.
 FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
-OPTIONAL_FIELDS = {"exports", "reviewer"}
+OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers"}
 EXPORT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
 REVIEWER_ADAPTERS = {"claude", "codex"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
@@ -80,6 +80,20 @@ def parse_reviewer(raw_reviewer):
     return {"adapter": adapter, "model": model}
 
 
+def parse_reviewers(entries):
+    require(isinstance(entries, list) and entries, "expected a nonempty reviewers list")
+    seen = set()
+    for entry in entries:
+        require(
+            isinstance(entry, str)
+            and re.fullmatch(r"(claude|codex)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(low|medium|high)", entry),
+            "invalid reviewer preference",
+        )
+        require(entry not in seen, "duplicate reviewer preference")
+        seen.add(entry)
+    return entries
+
+
 def document(raw, expected, required=JOB_CONTEXT):
     require(isinstance(raw, bytes) and 0 < len(raw) <= 16384, "scope exceeds review budget or is empty")
     try:
@@ -131,6 +145,9 @@ def document(raw, expected, required=JOB_CONTEXT):
         header["exports"] = parse_exports(header["exports"])
     if "reviewer" in header:
         header["reviewer"] = parse_reviewer(header["reviewer"])
+    if "reviewers" in header:
+        require("reviewer" not in header, "choose reviewer or reviewers")
+        header["reviewers"] = parse_reviewers(header["reviewers"])
     require(bool(match[2].strip()), "scope permission document is empty")
     return header, text
 
@@ -188,7 +205,7 @@ def verify(raw, signature, allowed_signers, expected, required=JOB_CONTEXT):
         "scope": text,
         "context": {key: header[key] for key in FIELDS},
         "exports": header.get("exports", {}),
-        "reviewer": header.get("reviewer"),
+        "reviewer": header.get("reviewer", header.get("reviewers")),
         "scope_sha256": hashlib.sha256(raw).hexdigest(),
         "signature_sha256": hashlib.sha256(signature).hexdigest(),
         "signer": signer,

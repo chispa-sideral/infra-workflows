@@ -33,27 +33,39 @@ exports:
 ```
 
 Put the YAML between `---` delimiters and append the scope prose. The
-frontmatter holds these required fields plus the optional `exports` and
-`reviewer` mappings; existing scopes without either stay valid unchanged.
+frontmatter also accepts `exports` and one of `reviewer` or `reviewers`.
 `infrastructure_path` is always `infra`. `environment` is required for schema
 compatibility and otherwise unused; model environments in the root. Imports,
 access grants and sensitive outputs are described in the prose, which the gates
 review.
 
-`reviewer` is optional and, when present, requires both `adapter` (`claude` or
-`codex`) and `model`. Omitting `reviewer` uses the tenant default configured
-in `<state-repo>` `config/settings.json`. Any declared `(adapter, model)` pair
-must match either the tenant default or an entry in `reviewer.allowed` in
-`config/settings.json`; unauthorized pairs are rejected before loading
-credentials. Consumers select only the `(adapter, model)` pair; endpoint URLs
-and authentication stay exclusively in tenant `config/settings.json`.
+For automatic fallback, replace the single `reviewer` mapping with an
+ordered list and sign the updated scope.
+
+```yaml
+reviewers:
+  - claude/claude-sonnet-5-6:medium
+  - codex/gpt-6.3-astra:medium
+```
+
+Each entry specifies `adapter/model:effort`. Use `low`, `medium` or `high`.
+Each gate starts at the top. It advances on a confirmed rate limit or temporary
+provider outage. An approval, rejection or escalation ends that review.
+Missing or invalid decisions, authentication failures, unknown errors and
+exhausted lists fail closed. The report shows the selected reviewer and why
+earlier attempts were skipped.
+
+A single `reviewer` still takes `adapter` and `model` and runs once. Omit both
+fields to inherit the [tenant or shared defaults](bootstrap.md#ordered-reviewers).
+The gate checks every requested adapter and model against tenant policy
+before loading credentials. Only the tenant controls endpoints and authentication.
 
 To prevent pull requests from replaying an older signed scope with a weaker
 reviewer, PR runs resolve the active reviewer for both `trust-gate` and
 `scope-gate` from the verified signed `infra/scope.md` on the admitted base
 branch. A reviewer change in a PR takes effect after merge. On first-time
 onboarding when neither `infra/scope.md` nor `infra/scope.md.sig` exists on the
-admitted base branch, PR runs use the tenant default. The PR's proposed scope
+admitted base branch, PR runs inherit the tenant or shared defaults. The PR's proposed scope
 is still verified for signature validity, context, and allowlist compliance.
 
 `exports` maps sensitive OpenTofu output names to lists of public age
@@ -105,7 +117,7 @@ optional consumer allowlist (`allowed`), and optional custom HTTPS endpoints
 with explicit keyless access (`base_url` and `"auth": "none"`, top-level or
 per-adapter under `adapters`) are configured in `<state-repo>`
 `config/settings.json`, not in consumer workflow inputs. Consumers may override
-only the `(adapter, model)` pair via signed `infra/scope.md` frontmatter.
+the reviewer selection and effort via signed `infra/scope.md` frontmatter.
 
 On a PR the base branch must match the signed ref, and the run stops after the
 scope gate. A PR plan is never applied. A push to the admitted branch starts a

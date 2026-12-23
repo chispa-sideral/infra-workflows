@@ -278,6 +278,18 @@ class SignedScopeTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(Rejected):
                 document(raw, self.expected)
 
+    def test_signed_preferences_and_conflicting_selection(self):
+        entries = ["claude/sonnet:medium", "codex/astra:medium"]
+        raw = self.raw.replace(b"---\n", b"---\n" + yaml.safe_dump({"reviewers": entries}).encode(), 1)
+        signature = self.sign(raw)
+        self.assertEqual(verify(raw, signature, self.signers, self.expected)["reviewer"], entries)
+        with self.assertRaises(Rejected):
+            verify(raw.replace(b"medium", b"high"), signature, self.signers, self.expected)
+        with self.assertRaises(Rejected):
+            document(
+                raw.replace(b"reviewers:", b"reviewer: {adapter: claude, model: sonnet}\nreviewers:"), self.expected
+            )
+
     def test_optional_reviewer_frontmatter_validation_and_tampering(self):
         base_header = {"schema_version": 3, **self.expected, **self.fixed}
         without = ("---\n" + yaml.safe_dump(base_header) + "---\nScope.\n").encode()
@@ -437,6 +449,13 @@ class SignedScopeTests(unittest.TestCase):
             _, grant_pr, binding_pr = authorize(pr_env, gh_a, cfg, require_binding=False)
             self.assertEqual(grant_pr["reviewer"], {"adapter": "codex", "model": "gpt-5.4"})
             self.assertEqual(grant_pr["effective_reviewer"], {"adapter": "claude", "model": "claude-opus-5-5"})
+
+            entries = ["claude/claude-opus-5-5:medium", "codex/gpt-5.4:high"]
+            ordered = ("---\n" + yaml.safe_dump(base_header | {"reviewers": entries}) + "---\nScope.\n").encode()
+            base = self._base_scope_github(pr_head, ordered, self.sign(ordered), base_sha="3" * 40)
+            _, grant, binding = authorize(pr_env, base, cfg, require_binding=False)
+            self.assertEqual(grant["effective_reviewer"], entries)
+            self.assertNotEqual(binding, binding_pr)
 
             # Unrelated commit advances base_sha while keeping scope_a -> binding stays stable across gates.
             gh_a_advanced = self._base_scope_github(pr_head, scope_a, sig_a, base_sha="9" * 40)

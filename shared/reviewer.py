@@ -6,14 +6,16 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import tempfile
 import time
 
 from . import redaction, sops
+from .config import reviewer_pair
 from .contracts import Rejected, encoded, require, sha256, source_path
 from .git_state import private_write
 from .job import context, output
 from .opentofu import process_environment
-from .review import adapter_result, decision_schema, effects_packet, prompt, review_document
+from .review import adapter_result, decision_schema, effects_packet, prompt, review_document, validate
 
 CLAUDE_KEYLESS_PLACEHOLDER = "keyless"
 CODEX_CUSTOM_PROVIDER = "infra_custom"
@@ -66,6 +68,16 @@ def _require_secret(secrets, key, label):
     return token
 
 
+def _claude_credential(secrets):
+    oauth = bool(secrets.get("claude_oauth_token"))
+    require(
+        oauth != bool(secrets.get("anthropic_api_key")),
+        "config/reviewer.sops.json must set exactly one of claude_oauth_token or anthropic_api_key",
+    )
+    key = "claude_oauth_token" if oauth else "anthropic_api_key"
+    return ("CLAUDE_CODE_OAUTH_TOKEN" if oauth else "ANTHROPIC_API_KEY"), _require_secret(secrets, key, key)
+
+
 def prepare_review():
     env = os.environ
     phase = env["INFRA_REVIEW_PHASE"]
@@ -76,14 +88,11 @@ def prepare_review():
         isinstance(approved_scope, dict) and "effective_reviewer" in approved_scope,
         "approved scope effective reviewer missing",
     )
-    proposed_reviewer = approved_scope.get("reviewer")
-    if proposed_reviewer is not None:
-        config.resolve_reviewer(proposed_reviewer)
-    adapter, model, endpoint = config.resolve_reviewer(approved_scope["effective_reviewer"])
-    base_url = endpoint.base_url
-    auth = endpoint.auth
-    if base_url:
-        require(auth == "none", "custom reviewer base_url requires keyless auth")
+    requested = approved_scope["effective_reviewer"]
+    proposed = approved_scope.get("reviewer")
+    if proposed != requested:
+        config.preferences(proposed)
+    preferences = config.preferences(requested)
     if phase == "effects":
         review = preview_review(env["INFRA_REVIEW_FILE"], env["INFRA_REVIEW_SHA256"])
         review_packet = effects_packet(review_packet, review, env["INFRA_PLAN_SHA256"])
@@ -95,6 +104,20 @@ def prepare_review():
     review_file = area / "review-packet.json"
     review_file.write_bytes(packet_data)
     review_file.chmod(0o600)
+    output("area", str(area))
+    output("packet_sha256", sha256(packet_data))
+    schema = decision_schema(phase)
+    schema_file = area / "decision-schema.json"
+    schema_file.write_text(json.dumps(schema), encoding="utf-8")
+    schema_file.chmod(0o600)
+    if preferences:
+        output("adapter", "ordered")
+        run_preferences(
+            area, config, boot, preferences, requested is None and config.inherited_reviewers, review_packet
+        )
+        return
+    adapter, model, endpoint = config.resolve_reviewer(requested)
+    base_url = endpoint.base_url
     # Line arrays keep file-reading agents from truncating each source body as one huge JSON line.
     readable = review_packet | {
         "sources": {name: body.splitlines(keepends=True) for name, body in review_packet["sources"].items()}
@@ -102,10 +125,6 @@ def prepare_review():
     model_file = area / "review-input.json"
     model_file.write_text(json.dumps(readable, indent=2), encoding="utf-8")
     model_file.chmod(0o600)
-    schema = decision_schema(review_packet["phase"])
-    schema_file = area / "decision-schema.json"
-    schema_file.write_text(json.dumps(schema), encoding="utf-8")
-    schema_file.chmod(0o600)
     agent_prompt = (
         prompt(env["INFRA_REVIEW_PHASE"]).replace("\n", " ")
         + " Read the complete review packet at "
@@ -119,8 +138,6 @@ def prepare_review():
 
     output("adapter", adapter)
     output("model", model)
-    output("area", str(area))
-    output("packet_sha256", sha256(packet_data))
     output("prompt_file", str(prompt_file))
     output("schema_file", str(schema_file))
 
@@ -135,20 +152,11 @@ def prepare_review():
             output("anthropic_base_url", base_url)
         else:
             secrets = _load_reviewer_secrets(config, area, boot.state_age_key)
-            oauth = secrets.get("claude_oauth_token")
-            api_key = secrets.get("anthropic_api_key")
-            require(
-                bool(oauth) ^ bool(api_key),
-                "config/reviewer.sops.json must set exactly one of claude_oauth_token or anthropic_api_key",
-            )
+            key, token = _claude_credential(secrets)
             output("claude_home", env.get("HOME", ""))
             output("claude_config_dir", "")
-            if oauth:
-                output("claude_oauth_token", _require_secret(secrets, "claude_oauth_token", "claude_oauth_token"))
-                output("anthropic_api_key", "")
-            else:
-                output("claude_oauth_token", "")
-                output("anthropic_api_key", _require_secret(secrets, "anthropic_api_key", "anthropic_api_key"))
+            output("claude_oauth_token", token if key == "CLAUDE_CODE_OAUTH_TOKEN" else "")
+            output("anthropic_api_key", token if key == "ANTHROPIC_API_KEY" else "")
             output("anthropic_base_url", "")
         args = [
             "--tools",
@@ -255,6 +263,11 @@ def decide():
         "review packet belongs to another operation",
     )
     adapter = env.get("INFRA_REVIEW_ADAPTER", "")
+    if adapter == "ordered":
+        record = json.loads(source_path(area, "decision.json").read_bytes())
+        validate(record["decision"], review_packet)
+        publish_decision(record["decision"], review_packet)
+        return
     model = env.get("INFRA_REVIEW_MODEL", "")
     require(adapter in {"claude", "codex"}, "unsupported reviewer adapter")
     custom_codex = adapter == "codex" and env.get("INFRA_CODEX_CUSTOM") == "true"
@@ -285,6 +298,10 @@ def decide():
     reviewer_label = f"{adapter}:{model}" if model else adapter
     record = {"decision": decision, "reviewer": reviewer_label, "session_id": session_id}
     (area / "decision.json").write_bytes(encoded(record))
+    publish_decision(decision, review_packet)
+
+
+def publish_decision(decision, review_packet):
     output("decision", decision["decision"])
     if review_packet["phase"] == "source":
         output("binding", review_packet["binding"])
@@ -292,3 +309,160 @@ def decide():
         # Apply runs only the saved plan with this digest, of this source.
         output("plan_sha256", review_packet["preview"]["plan_sha256"])
         output("source_sha", review_packet["identity"]["source_sha"])
+
+
+def terminal_result(adapter, result):
+    """Only the CLI's terminal error envelope can authorize another attempt."""
+    status = None
+    if adapter == "claude":
+        event = json.loads(result.stdout)
+        require(isinstance(event, dict) and event.get("type") == "result", "invalid Claude result")
+        if result.returncode == 0 and event.get("is_error") is False and not event.get("api_error_status"):
+            return json.dumps(event.get("structured_output")), None
+        if result.returncode == 1 and event.get("is_error") is True and "structured_output" not in event:
+            status = event.get("api_error_status")
+    else:
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        require(events and all(isinstance(e, dict) for e in events), "invalid Codex events")
+        messages = [
+            e["item"]["text"]
+            for e in events
+            if e.get("type") == "item.completed" and e["item"]["type"] == "agent_message"
+        ]
+        terminal = events[-1]
+        require(
+            not any(e.get("type") in {"turn.completed", "turn.failed"} for e in events[:-1]),
+            "conflicting Codex results",
+        )
+        if result.returncode == 0 and terminal.get("type") == "turn.completed" and messages:
+            require(len(messages) == 1, "ambiguous Codex decision")
+            return messages[0], None
+        if result.returncode == 1 and terminal.get("type") == "turn.failed" and not messages:
+            message = terminal["error"]["message"]
+            match = re.match(r"(?:exceeded retry limit, last status: |unexpected status )(\d{3})\b", message)
+            if match:
+                status = int(match[1])
+    if status == 429:
+        return None, "rate limited"
+    if status in (502, 503, 504, 529):
+        return None, "provider unavailable"
+    raise Rejected(f"{adapter} review did not complete")
+
+
+def attempt(binary, adapter, model, effort, endpoint, secrets, area, packet):
+    with tempfile.TemporaryDirectory(dir=area) as home:
+        env = process_environment(os.environ) | {"HOME": home}
+        schema = area / "decision-schema.json"
+        if adapter == "claude":
+            env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+            env["CLAUDE_CODE_MAX_RETRIES"] = "0"
+            if endpoint.base_url:
+                env.update(ANTHROPIC_BASE_URL=endpoint.base_url, ANTHROPIC_API_KEY=CLAUDE_KEYLESS_PLACEHOLDER)
+            else:
+                key, token = _claude_credential(secrets)
+                env[key] = token
+            args = [
+                "-p",
+                "--model",
+                model,
+                "--effort",
+                effort,
+                "--output-format",
+                "json",
+                "--json-schema",
+                schema.read_text(),
+                "--tools",
+                "",
+                "--setting-sources",
+                "user",
+                "--strict-mcp-config",
+                "--settings",
+                '{"disableAllHooks":true}',
+                "--disable-slash-commands",
+                "--permission-mode",
+                "dontAsk",
+                "--no-session-persistence",
+            ]
+        else:
+            env["CODEX_HOME"] = home
+            if endpoint.base_url:
+                private_write(Path(home) / "config.toml", _codex_config_toml(endpoint.base_url).encode())
+            else:
+                env["CODEX_API_KEY"] = _require_secret(secrets, "openai_api_key", "openai_api_key")
+            args = [
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--ignore-rules",
+                "--json",
+                "--sandbox",
+                "read-only",
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "view_image",
+                "-c",
+                'web_search="disabled"',
+                "--model",
+                model,
+                "-c",
+                f'model_reasoning_effort="{effort}"',
+                "--output-schema",
+                str(schema),
+                "-",
+            ]
+        result = subprocess.run(
+            [str(binary), *args],
+            input=packet,
+            text=True,
+            capture_output=True,
+            cwd=home,
+            env=env,
+            timeout=480,
+            check=False,
+        )
+        return terminal_result(adapter, result)
+
+
+def run_preferences(area, config, boot, preferences, inherited, review_packet):
+    attempts = []
+    secrets = None
+    packet = prompt(review_packet["phase"]) + "\nReview packet:\n" + encoded(review_packet).decode()
+    tools = area / "review-cli"
+    try:
+        tools.mkdir(mode=0o700)
+        manifest = Path(__file__).resolve().parents[1] / "jobs/review-gate/package.json"
+        (tools / "package.json").write_bytes(manifest.read_bytes())
+        subprocess.run(
+            ["npm", "install", "--no-audit", "--no-fund"],
+            cwd=tools,
+            env=process_environment(os.environ) | {"HOME": str(tools)},
+            check=True,
+            timeout=120,
+            capture_output=True,
+        )
+        for entry in preferences:
+            adapter, model = reviewer_pair(entry)
+            effort = entry.rsplit(":", 1)[1]
+            endpoint = config.reviewer_endpoint(adapter)
+            if not endpoint.base_url:
+                if secrets is None:
+                    secrets = _load_reviewer_secrets(config, area, boot.state_age_key)
+                keys = {"claude_oauth_token", "anthropic_api_key"} if adapter == "claude" else {"openai_api_key"}
+                if inherited and keys.isdisjoint(secrets):
+                    attempts.append(f"{entry} (unconfigured)")
+                    continue
+            binary = tools / "node_modules/.bin" / adapter
+            raw, reason = attempt(binary, adapter, model, effort, endpoint, secrets or {}, area, packet)
+            if reason:
+                attempts.append(f"{entry} ({reason})")
+                continue
+            decision = adapter_result(adapter, "success", raw, review_packet)
+            record = {"reviewer": entry, "attempts": attempts, "decision": decision}
+            private_write(area / "decision.json", encoded(record))
+            return
+        raise Rejected("no reviewer available")
+    except (Rejected, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        message = str(error) if isinstance(error, Rejected) else "reviewer execution failed"
+        private_write(area / "failure.json", encoded({"failure": message, "attempts": attempts}))
+        raise Rejected(message) from None

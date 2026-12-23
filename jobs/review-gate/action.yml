@@ -40,6 +40,15 @@ runs:
       with:
         artifact-ids: ${{ env.INFRA_ARTIFACT_ID }}
         path: ${{ runner.temp }}/infra-review-${{ github.run_id }}-${{ github.run_attempt }}
+    - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+      env:
+        GH_TOKEN: ''
+        INFRA_BOOTSTRAP: ''
+        INFRA_STATE_TOKEN: ''
+        OPENAI_API_KEY: ''
+        CODEX_API_KEY: ''
+      with:
+        node-version: '24'
     - id: prepare
       shell: bash
       if: success()
@@ -81,16 +90,6 @@ runs:
         sandbox: read-only
         safety-strategy: read-only
     - if: success() && steps.prepare.outputs.adapter == 'codex' && steps.prepare.outputs.codex_custom == 'true'
-      uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-      env:
-        GH_TOKEN: ''
-        INFRA_BOOTSTRAP: ''
-        INFRA_STATE_TOKEN: ''
-        OPENAI_API_KEY: ''
-        CODEX_API_KEY: ''
-      with:
-        node-version: '24'
-    - if: success() && steps.prepare.outputs.adapter == 'codex' && steps.prepare.outputs.codex_custom == 'true'
       shell: bash
       env:
         GH_TOKEN: ''
@@ -129,7 +128,7 @@ runs:
         INFRA_CODEX_OUTPUT: ${{ steps.codex.outputs.final-message }}
         INFRA_CODEX_CONCLUSION: ${{ steps.prepare.outputs.codex_custom == 'true' && steps.codex-custom.outcome || steps.codex.outcome }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" decide
-    - if: always() && steps.prepare.outcome == 'success'
+    - if: always() && steps.prepare.outputs.area != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: infra-${{ inputs.phase }}-decision-${{ github.run_id }}-${{ github.run_attempt }}

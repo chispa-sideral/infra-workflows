@@ -42,13 +42,20 @@ and no `Authorization` header. When a tenant uses vendor credentials for one
 or more adapters, `config/reviewer.sops.json` is decrypted as one JSON object
 only after the selected `(adapter, model)` pair passes tenant allowlist
 validation, and only the selected adapter's credential is passed to its gate
-step. On pull requests, the active reviewer pair is resolved from the verified
+step. Ordered reviews validate the full selection first. The trusted preparation
+process installs the pinned CLIs with a filtered environment. It decrypts
+vendor credentials only on reaching a vendor attempt. Each CLI runs in a
+fresh private directory with just its own authentication, receives the same
+packet on standard input and has shell or file tools disabled. The report
+receives reviewer labels and fixed failure categories. Raw CLI diagnostics
+stay out of artifacts and logs.
+
+On pull requests, the active reviewer selection is resolved from the verified
 signed `infra/scope.md` on the admitted base branch (bound into
 `INFRA_AUTHORIZATION_BINDING` across `trust-gate`, `plans-preview`, and
 `scope-gate`), preventing historical signed-scope replay downgrades; when
 neither `infra/scope.md` nor `infra/scope.md.sig` exists on the admitted base
-branch (first-time onboarding, or after scope deletion), PR runs use the tenant
-default. Bootstrap secrets and state tokens are excluded from OpenTofu
+branch (first-time onboarding, or after scope deletion), PR runs inherit the tenant or shared defaults. Bootstrap secrets and state tokens are excluded from OpenTofu
 subprocesses, verification scripts, and artifacts.
 
 Changing `config/` takes two things that only the tenant's administrator
