@@ -137,6 +137,8 @@ class SchedulingTests(unittest.TestCase):
             option = workflow["on"]["workflow_call"]["inputs"][name]
             self.assertEqual(option["type"], "boolean")
             self.assertIs(option["default"], False)
+        # An exit-node request alone is valid, so the trust gate must not judge these inputs.
+        self.assertNotIn("inputs.tailscale", str(self.jobs["trust-gate"]))
         for job, spec in self.jobs.items():
             operation = job in {"plans-preview", "apply"}
             for step in spec["steps"]:

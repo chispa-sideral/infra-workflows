@@ -5,11 +5,15 @@
 The `infra.yml` `tailscale` input now defaults to `false`. Tenant settings alone
 no longer make `plans-preview` and `apply` join the tailnet.
 
-- **Action needed:** a consumer that relied on the automatic join, without
-  `tailscale-exit-node: true`, must pass `tailscale: true`. Otherwise its
-  preview and apply run without tailnet access. `v1.7.0` already accepts the
-  input, so callers on `v1.7.0` can add it before upgrading; earlier releases
-  reject it.
+- **Action needed before the tags move:** a consumer that relied on the
+  automatic join, without `tailscale-exit-node: true`, must pass
+  `tailscale: true`. Otherwise its preview and apply run without tailnet access.
+  Callers on `@v1` or `@stable` pick up the new default as soon as those tags
+  move to `v1.7.1`, with no change on their side. `v1.7.0` already accepts the
+  input, so add it while the tags still point there. Callers pinned to an earlier
+  release must add it together with the upgrade, because those releases reject it.
+- This changes a default within `v1`, an exception to the non-breaking rule under
+  [Versioning and tags](#versioning-and-tags).
 - `tailscale-exit-node: true` joins on its own, so existing exit-node callers
   need no change. Combining it with `tailscale: false` is no longer an error and
   still joins.
