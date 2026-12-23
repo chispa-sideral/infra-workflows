@@ -24,10 +24,10 @@ keeps one private state repository with two branches:
 Managed jobs run on `inputs.runs-on` (default `["ubuntu-24.04"]`); `report`
 always runs on `ubuntu-24.04`. For private network connectivity or fixed egress
 IPs, configure optional Tailscale OIDC (and optional `exit_node` routing) in
-`<state-repo>` `config/settings.json` so `plans-preview` and `apply` join the
-tenant tailnet as ephemeral nodes unless the consumer passes
-`tailscale: false`, or pass a custom runner selector in `runs-on`. The approval
-binds the caller identity, `state_repository`,
+`<state-repo>` `config/settings.json`; `plans-preview` and `apply` join the
+tenant tailnet as ephemeral nodes when the consumer passes `tailscale: true` or
+`tailscale-exit-node: true`. Alternatively, pass a custom runner selector in
+`runs-on`. The approval binds the caller identity, `state_repository`,
 `config_commit`, `workflow_repository`, source, and saved-plan digest. OpenTofu
 validates the saved plan when applying it.
 

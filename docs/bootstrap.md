@@ -238,16 +238,17 @@ the state repository's protected `main`.
 
 The optional `audience` defaults to Tailscale's generated
 `api.tailscale.com/<oauth_client_id>`. Set it explicitly for a custom audience.
-Preview and apply each join as an ephemeral node using GitHub OIDC. No static
-Tailscale secret is needed. To use fixed egress, configure `exit_node` with
+When a consumer opts in, preview and apply each join as an ephemeral node using
+GitHub OIDC. No static Tailscale secret is needed. To use fixed egress, configure `exit_node` with
 the approved exit node's Tailscale IP or hostname, include any tag required by
 tailnet policy to use that exit node in `tags`, and pass
 `tailscale-exit-node: true` to `infra.yml`.
 
-The setting applies to every consumer in the tenant. A consumer that does not
-need the tailnet can pass `tailscale: false` to `infra.yml` to skip the join.
-That is the caller's choice, so do not rely on the join or on exit-node egress
-as an access control over consumers.
+The setting makes the tailnet available to every consumer in the tenant but
+joins none of them. A consumer opts in by passing `tailscale: true` to
+`infra.yml`, or `tailscale-exit-node: true` for exit-node routing. That is the
+caller's choice, so do not rely on the join or on exit-node egress as an access
+control over consumers.
 
 Check the organization's GitHub OIDC `sub` format before creating the
 federated identity: organizations with custom `sub` templates include the

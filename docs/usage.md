@@ -86,18 +86,18 @@ in OpenTofu; preview and apply reject nonsensitive exports.
 | `project-age-recipient` | The project's public age recipient, normally `vars.INFRA_STATE_AGE_RECIPIENT`. Optional when the [state repository manages itself](bootstrap.md#self-managed-infra-in-state-repo). |
 | `state-commit` | The `commit` output of `read-state` in the caller. PR previews plan against it. |
 | `paths` | Optional include patterns for additional source files outside `infra/`. |
-| `tailscale` | Boolean, default `true`. Set to `false` to skip the tailnet join in preview and apply when the tenant configures one. |
-| `tailscale-exit-node` | Boolean, default `false`. Set to `true` to route preview and apply through the tenant’s configured exit node. The job fails before OpenTofu runs if the exit node or Tailscale configuration is missing. With `tailscale: false`, the run fails at the start of `trust-gate`. |
+| `tailscale` | Boolean, default `false`. Set to `true` to join the tenant’s tailnet in preview and apply. The job fails before OpenTofu runs if the tenant does not configure Tailscale. |
+| `tailscale-exit-node` | Boolean, default `false`. Set to `true` to join the tailnet, with or without `tailscale: true`, and route preview and apply through the tenant’s configured exit node. The job fails before OpenTofu runs if the exit node or Tailscale configuration is missing. |
 | `runs-on` | Optional JSON runner selector (default `'["ubuntu-24.04"]'`). |
 | `bootstrap` secret | Required JSON bootstrap credential (`INFRA_BOOTSTRAP`) for the tenant's state repository and age identity. |
 | `project-inputs` secret | Optional JSON map of project-exclusive secret input variables; see [OpenTofu execution](adapters.md). |
 
 Tenants enable private connectivity with the optional `tailscale` block in
-the pinned state repository's `config/settings.json`. With the default inputs,
-configured jobs join the tailnet and keep their usual internet route. Only
-`plans-preview` and `apply` join. Joining needs a runner that can start
-`tailscaled`; on an unprivileged container runner without `/dev/net/tun` or
-`CAP_NET_ADMIN`, pass `tailscale: false` if the root needs no tailnet access.
+the pinned state repository's `config/settings.json`. A consumer joins only
+when it passes `tailscale: true`, which keeps the usual internet route, or
+`tailscale-exit-node: true`. Only `plans-preview` and `apply` join. Joining
+needs a runner that can start `tailscaled`, which an unprivileged container
+runner without `/dev/net/tun` or `CAP_NET_ADMIN` cannot.
 The caller grants `id-token: write` for short-lived OIDC authentication. See
 [Tailscale connectivity](bootstrap.md#tailscale-connectivity)
 for the required caller and reusable workflow claim bindings.
