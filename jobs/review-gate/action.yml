@@ -14,9 +14,6 @@ outputs:
   authorization:
     description: Bound authorized caller, config commit, and product (source phase)
     value: ${{ steps.prepare.outputs.authorization }}
-  has_tailscale:
-    description: Whether the pinned tenant settings enable Tailscale
-    value: ${{ steps.prepare.outputs.has_tailscale }}
   config_commit:
     description: Pinned state-repository config commit selected by trust-gate (source phase)
     value: ${{ steps.prepare.outputs.config_commit }}

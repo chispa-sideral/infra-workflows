@@ -16,11 +16,11 @@ on:
         default: ''
         type: string
       tailscale:
-        description: Join the tailnet in tenant settings during preview and apply; false opts this consumer out
-        default: true
+        description: Join the tailnet in tenant settings during preview and apply
+        default: false
         type: boolean
       tailscale-exit-node:
-        description: Route preview and apply through the exit node in tenant settings
+        description: Join the tailnet and route preview and apply through the exit node in tenant settings
         default: false
         type: boolean
       runs-on:
@@ -66,17 +66,10 @@ jobs:
       pull-requests: read
     outputs:
       authorization: ${{ steps.gate.outputs.authorization }}
-      has_tailscale: ${{ steps.gate.outputs.has_tailscale }}
       config_commit: ${{ steps.gate.outputs.config_commit }}
       decision: ${{ steps.gate.outputs.decision }}
       binding: ${{ steps.gate.outputs.binding }}
     steps:
-      # Before checkout and bootstrap use; every operation job needs this gate to succeed.
-      - name: Reject conflicting Tailscale inputs
-        if: inputs.tailscale-exit-node && !inputs.tailscale
-        run: |
-          echo '::error::tailscale-exit-node: true conflicts with tailscale: false'
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -138,7 +131,7 @@ jobs:
         with:
           access: read
           allow-provider: 'true'
-          prepare-tailscale: ${{ inputs.tailscale && (needs.trust-gate.outputs.has_tailscale != 'false' || inputs.tailscale-exit-node) }}
+          prepare-tailscale: ${{ inputs.tailscale || inputs.tailscale-exit-node }}
           tailscale-exit-node: ${{ inputs.tailscale-exit-node }}
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
@@ -235,7 +228,7 @@ jobs:
         with:
           access: write
           allow-provider: 'true'
-          prepare-tailscale: ${{ inputs.tailscale && (needs.trust-gate.outputs.has_tailscale != 'false' || inputs.tailscale-exit-node) }}
+          prepare-tailscale: ${{ inputs.tailscale || inputs.tailscale-exit-node }}
           tailscale-exit-node: ${{ inputs.tailscale-exit-node }}
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}

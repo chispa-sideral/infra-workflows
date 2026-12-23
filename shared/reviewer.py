@@ -99,7 +99,6 @@ def prepare_review():
     else:
         output("authorization", authorization)
         output("config_commit", config.config_commit)
-        output("has_tailscale", "true" if config.tailscale else "false")
     packet_data = encoded(review_packet)
     review_file = area / "review-packet.json"
     review_file.write_bytes(packet_data)

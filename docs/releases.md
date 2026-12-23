@@ -1,15 +1,22 @@
 # Releases and migration
 
-## Unreleased — per-consumer Tailscale opt-out
+## v1.7.1 — explicit Tailscale opt-in
 
-`infra.yml` accepts a boolean `tailscale` input, default `true`. Existing
-callers need no change. A consumer whose runners cannot start `tailscaled`, and
-whose root needs no tailnet access, can pass `tailscale: false` so
-`plans-preview` and `apply` skip the join. Passing it with
-`tailscale-exit-node: true` fails the run at the start of `trust-gate`. See
-[Tailscale connectivity](bootstrap.md#tailscale-connectivity). Releases without
-this input reject a caller that passes it, so upgrade the workflow reference
-first.
+The `infra.yml` `tailscale` input now defaults to `false`. Tenant settings alone
+no longer make `plans-preview` and `apply` join the tailnet.
+
+- **Action needed:** a consumer that relied on the automatic join, without
+  `tailscale-exit-node: true`, must pass `tailscale: true`. Otherwise its
+  preview and apply run without tailnet access. `v1.7.0` already accepts the
+  input, so callers on `v1.7.0` can add it before upgrading; earlier releases
+  reject it.
+- `tailscale-exit-node: true` joins on its own, so existing exit-node callers
+  need no change. Combining it with `tailscale: false` is no longer an error and
+  still joins.
+- `tailscale: false`, added in `v1.7.0` to opt out, is now the default.
+- Either input fails the job before OpenTofu runs when the tenant does not
+  configure `tailscale`. See
+  [Tailscale connectivity](bootstrap.md#tailscale-connectivity).
 
 ## Unreleased — opt-in `github-provider` permissions
 
