@@ -38,6 +38,10 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
      }
      ```
      (`recovery_recipient` and `tailscale` are optional; `tailscale.audience` and `tailscale.exit_node` are optional; `reviewer.adapter` accepts `claude` or `codex` with optional `model`, optional `allowed` consumer `(adapter, model)` allowlist, and optional HTTPS `base_url` with explicit `"auth": "none"` top-level or per-adapter under `adapters` for keyless custom endpoints.)
+     To try another model when quota runs out, replace the single selection with
+     [ordered tenant defaults](docs/bootstrap.md#ordered-reviewers) or omit it
+     to inherit the shared list. A [signed scope](docs/usage.md#signed-scope)
+     can override that order for one consumer.
    - `config/providers-preview.sops.json` and `config/providers-apply.sops.json` (optional; SOPS-encrypted to `state_age_recipient` + optional recovery key).
    - `config/reviewer.sops.json` (SOPS-encrypted reviewer token for `claude` and/or `codex`; optional only when every authorized reviewer adapter sets `base_url` with `"auth": "none"`).
    - `config/github-provider.sops.json` (optional; only if consumers use the `integrations/github` OpenTofu provider).

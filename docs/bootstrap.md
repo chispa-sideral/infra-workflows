@@ -338,7 +338,41 @@ organization.
 
 ## 6. Reviewer adapters
 
-Configure `reviewer` in `config/settings.json`:
+### Ordered reviewers
+
+Both gates use the first selection defined by the signed scope, the tenant
+and finally the shared workflow. A selection replaces the whole list.
+To set a tenant order in `config/settings.json`, use the following form.
+
+```json
+{
+  "reviewer": {
+    "defaults": ["claude/claude-sonnet-5-6:medium", "codex/gpt-6.3-astra:medium"]
+  }
+}
+```
+
+Use a nonempty list of distinct `adapter/model:effort` strings. Model names
+start with a letter or digit and may include dots, underscores and hyphens.
+Effort is `low`, `medium` or `high`. Use `reviewer.adapters` for custom endpoints.
+An explicit list authorizes its adapter/model pairs. Use `allowed` for
+additional pairs a signed scope may select.
+
+To inherit the order above from `SHARED_REVIEWERS` in
+[shared/config.py](../shared/config.py), omit `defaults` and the single
+selection fields (`adapter`, `model`, `base_url`, `auth`). If `allowed` is
+present, only matching shared pairs are inherited. An empty intersection
+fails closed when the gate needs that default. An inherited entry without a
+configured credential or keyless endpoint is skipped. Supply credentials for
+every explicit choice. Existing single selections stay single until migrated.
+
+Ordered reviews use pinned Claude Code and Codex CLIs. Each gate advances
+on a terminal HTTP 429, 502, 503, 504 or 529 without a decision. A timeout,
+an ambiguous failure or an invalid response stops the gate.
+
+### Single reviewer
+
+Configure `reviewer` in `config/settings.json`.
 
 - `claude` (default): uses `anthropics/claude-code-action/base-action` with
   exactly one of `claude_oauth_token` or `anthropic_api_key` in
@@ -381,10 +415,9 @@ sent to a custom endpoint.
 
 ### Consumer reviewer allowlist and per-adapter endpoints
 
-Consumers can optionally select a reviewer `(adapter, model)` pair in their
+Consumers can select a single reviewer or an ordered list in their
 signed `infra/scope.md` frontmatter (see [signed scope](usage.md#signed-scope)).
-Without `reviewer.allowed` in `config/settings.json`, only the tenant default
-pair is authorized.
+Without `reviewer.allowed` in `config/settings.json`, only the active default pairs are authorized.
 
 Use `reviewer.allowed` to authorize additional exact `(adapter, model)` pairs,
 and `reviewer.adapters` to configure per-adapter HTTPS endpoints and explicit
@@ -418,7 +451,7 @@ keyless auth so `claude` and `codex` can be wired simultaneously:
   that adapter's credential is passed to its step.
 - **Rollout compatibility:** older workflow versions reject unknown fields in
   `config/settings.json`. Upgrade all consumers sharing the tenant's
-  `config/settings.json` before enabling `allowed` or `adapters`.
+  `config/settings.json` before enabling `defaults`, `allowed` or `adapters`.
 - **Retiring an allowed pair:** because pull requests resolve the active
   reviewer from the admitted base branch's signed scope, authorize the
   replacement pair first, merge consumer `infra/scope.md` updates, and only

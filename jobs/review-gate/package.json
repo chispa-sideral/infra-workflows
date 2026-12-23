@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "allowScripts": {"@anthropic-ai/claude-code": true},
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.357",
+    "@openai/codex": "0.180.0"
+  }
+}

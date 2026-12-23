@@ -1,5 +1,6 @@
 """Review packet custody and both reviewer adapters (claude, codex)."""
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -248,6 +249,7 @@ class ReviewerCustodyTests(unittest.TestCase):
                 "effective reviewer missing",
             ),
             (make_prepared({"adapter": "codex", "model": "gpt-4.1"}), "not authorized"),
+            (make_prepared(None, reviewer_choice=["codex/gpt-5.4:medium", "claude/other:high"]), "not authorized"),
             (
                 make_prepared(None, reviewer_choice={"adapter": "codex", "model": "gpt-4.1"}),
                 "not authorized",
@@ -618,3 +620,216 @@ class ReviewerCustodyTests(unittest.TestCase):
                 output_file.unlink()
                 with patch.dict(os.environ, base_env, clear=True), self.assertRaises(Rejected):
                     reviewer.decide()
+
+
+class OrderedReviewerTests(unittest.TestCase):
+    entries = ["claude/sonnet:medium", "codex/astra:high"]
+    limited = subprocess.CompletedProcess([], 1, '{"type":"result","is_error":true,"api_error_status":429}', "")
+
+    def test_removing_selection_requires_an_authorized_default_before_inference(self):
+        cfg = replace(make_config("claude", allowed=(("codex", "astra"),)), inherited_reviewers=True)
+        prepared = make_prepared(["codex/astra:medium"])
+        with (
+            patch.dict(os.environ, {"INFRA_REVIEW_PHASE": "source"}),
+            patch.object(
+                reviewer, "context", return_value=(os.environ, prepared, None, "authorization", make_boot(), cfg)
+            ),
+            self.assertRaisesRegex(Rejected, "no authorized shared reviewer"),
+        ):
+            reviewer.prepare_review()
+
+    def test_quota_falls_back_with_isolated_credentials_and_preserves_both_bindings(self):
+        for phase in ("source", "effects"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as root:
+                area = Path(root) / "infra-fixture"
+                area.mkdir()
+                cfg = make_config(
+                    "claude", "sonnet", base_url="https://example.invalid", auth="none", allowed=(("codex", "astra"),)
+                )
+                prepared = packet(
+                    "source",
+                    IDENTITY,
+                    {"root": "infra"},
+                    {"effective_reviewer": self.entries},
+                    {"infra/main.tf": "# source"},
+                )
+                reviewed = prepared
+                decision = {"decision": "approve", "reasons": ["Safe"], "safety_assessment": "Reviewed"}
+                if phase == "effects":
+                    reviewed = packet(
+                        "effects",
+                        IDENTITY,
+                        prepared["specification"],
+                        prepared["approved_scope"],
+                        prepared["sources"],
+                        {"status": "changes", "plan_sha256": "a" * 64, "effects": {}},
+                    )
+                    decision = {
+                        "decision": "approve",
+                        "reasons": ["Safe"],
+                        "scope_assessment": "OK",
+                        "effects_assessment": "OK",
+                    }
+                events = [
+                    {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(decision)}},
+                    {"type": "turn.completed"},
+                ]
+                result = subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, events)), "")
+                env = dict(
+                    RUNNER_TEMP=root,
+                    INFRA_REVIEW_PHASE=phase,
+                    GITHUB_RUN_ID="17",
+                    GITHUB_RUN_ATTEMPT="2",
+                    INFRA_REVIEW_AREA=str(area),
+                    INFRA_REVIEW_PACKET_SHA256=sha256(encoded(reviewed)),
+                    INFRA_REVIEW_ADAPTER="ordered",
+                    INFRA_REVIEW_FILE="review",
+                    INFRA_REVIEW_SHA256="hash",
+                    INFRA_PLAN_SHA256="a" * 64,
+                    GH_TOKEN="sensitive",
+                    ANTHROPIC_AUTH_TOKEN="sensitive",
+                )
+                with (
+                    patch.dict(os.environ, env),
+                    patch.object(
+                        reviewer,
+                        "context",
+                        return_value=(os.environ, prepared, area, "authorization", make_boot(), cfg),
+                    ),
+                    patch.object(reviewer, "preview_review"),
+                    patch.object(reviewer, "effects_packet", return_value=reviewed),
+                    patch.object(
+                        reviewer,
+                        "_load_reviewer_secrets",
+                        return_value={"openai_api_key": "test-key", "anthropic_api_key": "private"},
+                    ),
+                    patch.object(reviewer, "output") as output,
+                    patch.object(subprocess, "run", side_effect=[None, self.limited, result]) as run,
+                    patch("builtins.print"),
+                ):
+                    reviewer.prepare_review()
+                    reviewer.decide()
+                install, first, second = run.call_args_list
+                for call in (install, first, second):
+                    self.assertNotIn("sensitive", call.kwargs["env"].values())
+                    self.assertNotIn("private", call.kwargs["env"].values())
+                self.assertNotEqual(first.kwargs["cwd"], second.kwargs["cwd"])
+                self.assertEqual(first.kwargs["input"], second.kwargs["input"])
+                self.assertEqual(first.kwargs["env"]["ANTHROPIC_API_KEY"], "keyless")
+                self.assertNotIn("CODEX_API_KEY", first.kwargs["env"])
+                self.assertEqual(second.kwargs["env"]["CODEX_API_KEY"], "test-key")
+                self.assertNotIn("ANTHROPIC_API_KEY", second.kwargs["env"])
+                self.assertIn('model_reasoning_effort="high"', second.args[0])
+                self.assertIn('web_search="disabled"', second.args[0])
+                self.assertIn("view_image", second.args[0])
+                output.assert_any_call("decision", "approve")
+                if phase == "source":
+                    output.assert_any_call("binding", prepared["binding"])
+                else:
+                    output.assert_any_call("plan_sha256", "a" * 64)
+                    output.assert_any_call("source_sha", IDENTITY["source_sha"])
+                record = json.loads((area / "decision.json").read_bytes())
+                self.assertEqual(record["reviewer"], self.entries[1])
+                self.assertEqual(record["attempts"], ["claude/sonnet:medium (rate limited)"])
+
+    def test_terminal_decisions_and_ambiguous_failures_never_advance(self):
+        cfg = make_config(
+            "claude", "sonnet", base_url="https://example.invalid", auth="none", allowed=(("codex", "astra"),)
+        )
+        prepared = packet(
+            "source", IDENTITY, {"root": "infra"}, {"effective_reviewer": self.entries}, {"infra/main.tf": "#"}
+        )
+        for choice in ["reject", "escalate", "approve", None]:
+            with self.subTest(choice=choice), tempfile.TemporaryDirectory() as root:
+                area = Path(root)
+                (area / "decision-schema.json").write_text("{}")
+                event = {
+                    "type": "result",
+                    "is_error": False,
+                    "structured_output": {"decision": choice, "safety_assessment": "OK", "reasons": ["429"]},
+                }
+                with (
+                    patch.object(
+                        subprocess, "run", side_effect=[None, subprocess.CompletedProcess([], 0, json.dumps(event), "")]
+                    ) as run,
+                    patch.object(reviewer, "_load_reviewer_secrets") as decrypt,
+                ):
+                    if choice:
+                        reviewer.run_preferences(area, cfg, make_boot(), self.entries, False, prepared)
+                        self.assertEqual(
+                            json.loads((area / "decision.json").read_bytes())["decision"]["decision"], choice
+                        )
+                    else:
+                        with self.assertRaises(Rejected):
+                            reviewer.run_preferences(area, cfg, make_boot(), self.entries, False, prepared)
+                    decrypt.assert_not_called()
+                    self.assertEqual(run.call_count, 2)
+
+    def test_only_terminal_provider_status_can_advance(self):
+        for event in [
+            {"type": "result", "is_error": True, "result": "429 rate_limit_error"},
+            {"type": "result", "is_error": True, "api_error_status": 401},
+            {"type": "result", "is_error": True, "api_error_status": 429, "structured_output": {"decision": "reject"}},
+            {"type": "turn.failed", "error": {"message": "untrusted 429"}},
+        ]:
+            with self.subTest(event=event), self.assertRaises(Rejected):
+                reviewer.terminal_result(
+                    "codex" if event["type"] == "turn.failed" else "claude",
+                    subprocess.CompletedProcess([], 1, json.dumps(event), ""),
+                )
+
+    def test_only_inherited_defaults_skip_an_unconfigured_vendor(self):
+        cfg = make_config("claude", adapters={"codex": ReviewerAdapterConfig("https://example.invalid", "none")})
+        prepared = packet("source", IDENTITY, {"root": "infra"}, {"scope": "test"}, {"infra/main.tf": "#"})
+        decision = json.dumps({"decision": "approve", "reasons": ["Safe"], "safety_assessment": "Reviewed"})
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(subprocess, "run"),
+            patch.object(reviewer, "attempt", return_value=(decision, None)) as invoked,
+        ):
+            area = Path(root)
+            reviewer.run_preferences(area, cfg, make_boot(), self.entries, True, prepared)
+            self.assertEqual(invoked.call_count, 1)
+            self.assertEqual(invoked.call_args.args[1], "codex")
+            self.assertEqual(
+                json.loads((area / "decision.json").read_bytes())["attempts"], ["claude/sonnet:medium (unconfigured)"]
+            )
+        with tempfile.TemporaryDirectory() as root, patch.object(subprocess, "run") as run:
+            with self.assertRaisesRegex(Rejected, "exactly one"):
+                reviewer.run_preferences(Path(root), cfg, make_boot(), self.entries, False, prepared)
+            self.assertEqual(run.call_count, 1)
+
+    def test_codex_quota_and_outage_envelopes(self):
+        for message, reason in [
+            ("exceeded retry limit, last status: 429 Too Many Requests. Try again later.", "rate limited"),
+            (
+                "unexpected status 503 Service Unavailable: service unavailable, url: https://example.invalid",
+                "provider unavailable",
+            ),
+        ]:
+            events = [{"type": "error", "message": message}, {"type": "turn.failed", "error": {"message": message}}]
+            result = subprocess.CompletedProcess([], 1, "\n".join(map(json.dumps, events)), "")
+            self.assertEqual(reviewer.terminal_result("codex", result), (None, reason))
+
+    def test_exhaustion_emits_only_safe_reasons(self):
+        cfg = make_config(
+            "claude",
+            "sonnet",
+            adapters={a: ReviewerAdapterConfig("https://example.invalid", "none") for a in ("claude", "codex")},
+        )
+        failed = subprocess.CompletedProcess(
+            [], 1, '{"type":"turn.failed","error":{"message":"unexpected status 503 private"}}', ""
+        )
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(subprocess, "run", side_effect=[None, self.limited, failed]),
+        ):
+            area = Path(root)
+            (area / "decision-schema.json").write_text("{}")
+            with self.assertRaisesRegex(Rejected, "no reviewer available"):
+                reviewer.run_preferences(area, cfg, make_boot(), self.entries, False, {"phase": "source"})
+            record = json.loads((area / "failure.json").read_bytes())
+            self.assertEqual(
+                record["attempts"], ["claude/sonnet:medium (rate limited)", "codex/astra:high (provider unavailable)"]
+            )
+            self.assertFalse((area / "decision.json").exists())

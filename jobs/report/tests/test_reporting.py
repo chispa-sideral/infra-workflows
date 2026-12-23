@@ -9,10 +9,20 @@ import unittest
 from unittest.mock import Mock
 
 from shared.contracts import Rejected
-from jobs.report.scripts.report import collect, publish, render
+from jobs.report.scripts.report import collect, decision_rows, publish, render
 
 
 class ReportingTests(unittest.TestCase):
+    def test_attempts_survive_failure_and_no_change_summaries(self):
+        for record in [
+            {"failure": "no reviewer available"},
+            {"reviewer": "codex/astra:medium", "decision": {"decision": "approve"}},
+        ]:
+            record = {**record, "attempts": ["claude/sonnet:medium (rate limited)"]}
+            lines = decision_rows("effects-decision", "Effects", record, True)
+            self.assertIn("rate limited", " ".join(lines))
+            self.assertIn(record.get("reviewer", "no reviewer available"), " ".join(lines))
+
     def setUp(self):
         self.env = {
             "GITHUB_REPOSITORY": "owner/consumer",

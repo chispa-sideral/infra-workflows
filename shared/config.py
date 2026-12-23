@@ -10,11 +10,16 @@ from urllib.parse import urlsplit
 from . import redaction, sops
 from .contracts import require
 from .runtime import AGE_RECIPIENT_PATTERN, valid_repository
-from .signed_scope import MODEL_PATTERN, REVIEWER_ADAPTERS, parse_signers
+from .signed_scope import MODEL_PATTERN, REVIEWER_ADAPTERS, parse_reviewers, parse_signers
 
 DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
+SHARED_REVIEWERS = ("claude/claude-sonnet-5-6:medium", "codex/gpt-6.3-astra:medium")
 REVIEWER_AUTH_MODES = {"none"}
 SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale"}
+
+
+def reviewer_pair(entry):
+    return tuple(entry.rsplit(":", 1)[0].split("/", 1))
 
 
 def valid_base_url(value):
@@ -110,6 +115,8 @@ class ParsedSettings(NamedTuple):
     reviewer_auth: str
     reviewer_allowed: tuple[tuple[str, str], ...]
     reviewer_adapters: dict[str, ReviewerAdapterConfig]
+    reviewer_defaults: tuple[str, ...]
+    inherited_reviewers: bool
     tailscale: TailscaleConfig | None
 
 
@@ -128,6 +135,22 @@ class TenantConfig:
     reviewer_auth: str = ""
     reviewer_allowed: tuple[tuple[str, str], ...] = ()
     reviewer_adapters: dict[str, ReviewerAdapterConfig] = field(default_factory=dict)
+    reviewer_defaults: tuple[str, ...] = ()
+    inherited_reviewers: bool = False
+
+    def preferences(self, requested):
+        if isinstance(requested, list):
+            entries = parse_reviewers(requested)
+        elif requested is None and (self.reviewer_defaults or self.inherited_reviewers):
+            require(self.reviewer_defaults, "no authorized shared reviewer")
+            entries = self.reviewer_defaults
+        else:
+            self.resolve_reviewer(requested)
+            return ()
+        for entry in entries:
+            adapter, model = reviewer_pair(entry)
+            self.resolve_reviewer({"adapter": adapter, "model": model})
+        return tuple(entries)
 
     def reviewer_endpoint(self, adapter):
         require(isinstance(adapter, str) and adapter in REVIEWER_ADAPTERS, "unsupported reviewer adapter")
@@ -156,7 +179,9 @@ class TenantConfig:
             require(isinstance(model, str) and bool(MODEL_PATTERN.fullmatch(model)), "invalid reviewer model")
             pair = (adapter, model)
             require(
-                pair == (self.reviewer_adapter, self.reviewer_model) or pair in self.reviewer_allowed,
+                pair == (self.reviewer_adapter, self.reviewer_model)
+                or pair in self.reviewer_allowed
+                or any(pair == reviewer_pair(e) for e in self.reviewer_defaults),
                 "requested reviewer is not authorized by tenant settings",
             )
         return adapter, model, self.reviewer_endpoint(adapter)
@@ -248,7 +273,7 @@ def _parse_reviewer_adapters(raw_adapters):
 
 def parse_settings(raw):
     if raw is None:
-        return ParsedSettings(DEFAULT_WORKFLOW_REPOSITORY, None, "claude", "", "", "", (), {}, None)
+        raw = b"{}"
     try:
         data = json.loads(raw)
     except ValueError:
@@ -262,9 +287,10 @@ def parse_settings(raw):
             isinstance(recovery_recipient, str) and AGE_RECIPIENT_PATTERN.fullmatch(recovery_recipient),
             "invalid recovery_recipient in config/settings.json",
         )
-    reviewer = data.get("reviewer", {"adapter": "claude"})
+    reviewer = data.get("reviewer", {})
     require(
-        isinstance(reviewer, dict) and set(reviewer) <= {"adapter", "model", "base_url", "auth", "allowed", "adapters"},
+        isinstance(reviewer, dict)
+        and set(reviewer) <= {"adapter", "model", "base_url", "auth", "allowed", "adapters", "defaults"},
         "invalid reviewer in config/settings.json",
     )
     adapter = reviewer.get("adapter", "claude")
@@ -279,6 +305,13 @@ def parse_settings(raw):
     )
     top_level_endpoint = _parse_reviewer_endpoint(reviewer, "reviewer")
     allowed = _parse_reviewer_allowed(reviewer["allowed"]) if "allowed" in reviewer else ()
+    legacy = bool({"adapter", "model", "base_url", "auth"} & reviewer.keys())
+    defaults = ()
+    if "defaults" in reviewer:
+        require(not legacy, "reviewer.defaults conflicts with single reviewer settings")
+        defaults = tuple(parse_reviewers(reviewer["defaults"]))
+    elif not legacy:
+        defaults = tuple(e for e in SHARED_REVIEWERS if "allowed" not in reviewer or reviewer_pair(e) in allowed)
     adapters = _parse_reviewer_adapters(reviewer["adapters"]) if "adapters" in reviewer else {}
     if ("base_url" in reviewer or "auth" in reviewer) and adapter in adapters:
         require(
@@ -299,6 +332,8 @@ def parse_settings(raw):
         reviewer_allowed=allowed,
         reviewer_adapters=adapters,
         tailscale=tailscale,
+        reviewer_defaults=defaults,
+        inherited_reviewers=not legacy and "defaults" not in reviewer,
     )
 
 
@@ -308,9 +343,10 @@ def load_config(store, commit=""):
     require("allowed_signers" in files, "config/allowed_signers missing in state repository")
     allowed_signers = parse_signers(files["allowed_signers"])
     parsed = parse_settings(files.get("settings.json"))
-    authorized_adapters = {parsed.reviewer_adapter} | {
-        allowed_adapter for allowed_adapter, _ in parsed.reviewer_allowed
-    }
+    authorized_adapters = {adapter for adapter, _ in parsed.reviewer_allowed}
+    if not parsed.reviewer_defaults and not parsed.inherited_reviewers:
+        authorized_adapters.add(parsed.reviewer_adapter)
+    authorized_adapters.update(reviewer_pair(e)[0] for e in parsed.reviewer_defaults)
     if all(parsed.reviewer_adapters.get(name, ReviewerAdapterConfig()).auth == "none" for name in authorized_adapters):
         files = {name: blob for name, blob in files.items() if name != "reviewer.sops.json"}
     return TenantConfig(
@@ -327,4 +363,6 @@ def load_config(store, commit=""):
         reviewer_auth=parsed.reviewer_auth,
         reviewer_allowed=parsed.reviewer_allowed,
         reviewer_adapters=parsed.reviewer_adapters,
+        reviewer_defaults=parsed.reviewer_defaults,
+        inherited_reviewers=parsed.inherited_reviewers,
     )
