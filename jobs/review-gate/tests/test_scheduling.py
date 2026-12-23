@@ -5,6 +5,7 @@ establish GitHub's actual scheduling and credential boundaries.
 """
 
 import copy
+from itertools import product
 from pathlib import Path
 import re
 from typing import Any
@@ -22,7 +23,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertFalse((root / ".github/workflows/common-review.yml").exists())
         self.assertEqual(
             set(workflow["on"]["workflow_call"]["inputs"]),
-            {"paths", "state-commit", "project-age-recipient", "runs-on", "tailscale-exit-node"},
+            {"paths", "state-commit", "project-age-recipient", "runs-on", "tailscale", "tailscale-exit-node"},
         )
         self.assertEqual(workflow["on"]["workflow_call"]["inputs"]["runs-on"]["default"], '["ubuntu-24.04"]')
         self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), {"bootstrap", "project-inputs"})
@@ -123,12 +124,33 @@ class SchedulingTests(unittest.TestCase):
         # Report holds no custody and stays on a hosted runner.
         self.assertEqual(self.jobs["report"]["runs-on"], "ubuntu-24.04")
 
+    def tailscale_expression(self, expression, join, exit_node, configured):
+        """Evaluate a workflow boolean expression for one choice of Tailscale inputs and tenant setting."""
+        values = {
+            "inputs.tailscale": join,
+            "inputs.tailscale-exit-node": exit_node,
+            "needs.trust-gate.outputs.has_tailscale": configured,
+        }
+        expression = re.sub(r"(?:inputs|needs)\.[\w.-]+", lambda name: repr(values[name[0]]), expression)
+        expression = re.sub(r"!(?!=)", " not ", expression).replace("&&", " and ").replace("||", " or ")
+        return eval(expression, {"__builtins__": {}}, {})
+
+    def test_conflicting_tailscale_inputs_fail_before_any_other_trust_gate_step(self):
+        reject = self.jobs["trust-gate"]["steps"][0]
+        self.assertNotIn("uses", reject)
+        self.assertNotIn("continue-on-error", reject)
+        self.assertEqual(reject["run"].splitlines()[-1], "exit 1")
+        for join, exit_node in product([True, False], repeat=2):
+            with self.subTest(join=join, exit_node=exit_node):
+                self.assertIs(self.tailscale_expression(reject["if"], join, exit_node, "true"), exit_node and not join)
+
     def test_tailscale_only_runs_for_configured_operations_or_explicit_exit_request(self):
         root = Path(__file__).resolve().parents[3]
         workflow = yaml.load((root / ".github/workflows/infra.yml").read_text(), Loader=UniqueLoader)
-        option = workflow["on"]["workflow_call"]["inputs"]["tailscale-exit-node"]
-        self.assertEqual(option["type"], "boolean")
-        self.assertIs(option["default"], False)
+        for name, default in [("tailscale", True), ("tailscale-exit-node", False)]:
+            option = workflow["on"]["workflow_call"]["inputs"][name]
+            self.assertEqual(option["type"], "boolean")
+            self.assertIs(option["default"], default)
         for job, spec in self.jobs.items():
             operation = job in {"plans-preview", "apply"}
             for step in spec["steps"]:
@@ -137,10 +159,15 @@ class SchedulingTests(unittest.TestCase):
                     if operation:
                         self.assertEqual(spec["permissions"]["id-token"], "write")
                         self.assertEqual(inputs["tailscale-exit-node"], "${{ inputs.tailscale-exit-node }}")
-                        self.assertEqual(
-                            inputs["prepare-tailscale"],
-                            "${{ needs.trust-gate.outputs.has_tailscale != 'false' || inputs.tailscale-exit-node }}",
-                        )
+                        # Without the delimiters GitHub would pass the expression as literal text.
+                        self.assertRegex(inputs["prepare-tailscale"], r"^\$\{\{ .+ \}\}$")
+                        expression = inputs["prepare-tailscale"][3:-2].strip()
+                        for join, exit_node, configured in product([True, False], [True, False], ["true", "false", ""]):
+                            with self.subTest(job=job, join=join, exit_node=exit_node, configured=configured):
+                                self.assertIs(
+                                    self.tailscale_expression(expression, join, exit_node, configured),
+                                    join and (configured != "false" or exit_node),
+                                )
                     else:
                         self.assertNotIn("prepare-tailscale", inputs)
                 self.assertFalse(step.get("uses", "").startswith("tailscale/"))

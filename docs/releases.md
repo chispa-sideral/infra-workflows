@@ -1,5 +1,16 @@
 # Releases and migration
 
+## Unreleased — per-consumer Tailscale opt-out
+
+`infra.yml` accepts a boolean `tailscale` input, default `true`. Existing
+callers need no change. A consumer whose runners cannot start `tailscaled`, and
+whose root needs no tailnet access, can pass `tailscale: false` so
+`plans-preview` and `apply` skip the join. Passing it with
+`tailscale-exit-node: true` fails the run at the start of `trust-gate`. See
+[Tailscale connectivity](bootstrap.md#tailscale-connectivity). Releases without
+this input reject a caller that passes it, so upgrade the workflow reference
+first.
+
 ## Unreleased — opt-in `github-provider` permissions
 
 Tenants that need optional `integrations/github` repository permissions (such

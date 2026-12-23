@@ -72,6 +72,10 @@ class PrepareTests(unittest.TestCase):
             with self.subTest(settings=settings), self.assertRaisesRegex(Rejected, "must be configured"):
                 self.tailscale_outputs(settings, "true")
 
+    def test_preparation_without_exit_request_still_requires_tenant_settings(self):
+        with self.assertRaisesRegex(Rejected, "tailscale must be configured"):
+            self.tailscale_outputs({}, "false")
+
     def provider_outputs(self, permissions, access):
         pem = "-----BEGIN PRIVATE KEY-----\n" + ("A" * 64) + "\n-----END PRIVATE KEY-----"
         with tempfile.TemporaryDirectory() as area:

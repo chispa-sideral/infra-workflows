@@ -244,6 +244,11 @@ the approved exit node's Tailscale IP or hostname, include any tag required by
 tailnet policy to use that exit node in `tags`, and pass
 `tailscale-exit-node: true` to `infra.yml`.
 
+The setting applies to every consumer in the tenant. A consumer that does not
+need the tailnet can pass `tailscale: false` to `infra.yml` to skip the join.
+That is the caller's choice, so do not rely on the join or on exit-node egress
+as an access control over consumers.
+
 Check the organization's GitHub OIDC `sub` format before creating the
 federated identity: organizations with custom `sub` templates include the
 owner ID (for example `repo:OWNER@<owner_id>/*`), and Tailscale does not allow
