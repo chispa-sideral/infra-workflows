@@ -73,6 +73,8 @@ def prepare_tailscale():
 
 def prepare_provider():
     env = os.environ
+    access = env.get("INFRA_PROVIDER_ACCESS", "")
+    require(access in {"read", "write"}, "invalid provider access")
     boot = runtime.bootstrap(env)
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="infra-gh-provider-") as workspace:
         root = Path(workspace)
@@ -103,6 +105,7 @@ def prepare_provider():
     )
     output("client-id", client_id)
     _multiline_output("private-key", private_key)
+    output("permission-pages", access if "pages" in config.github_provider_permissions else "")
 
 
 if __name__ == "__main__":

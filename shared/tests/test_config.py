@@ -317,3 +317,35 @@ class PreferenceTests(unittest.TestCase):
                 self.config({"defaults": entries})
         with self.assertRaises(Rejected):
             self.config({"defaults": ["claude/a:medium"], "adapter": "claude"})
+
+
+class GitHubProviderSettingsTests(unittest.TestCase):
+    def test_optional_permissions_default_empty_and_propagate(self):
+        for raw in [None, b"{}", b'{"github_provider": {}}', b'{"github_provider": {"permissions": []}}']:
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_settings(raw).github_provider_permissions, ())
+        settings = json.dumps({"github_provider": {"permissions": ["pages"]}}).encode()
+        self.assertEqual(parse_settings(settings).github_provider_permissions, ("pages",))
+        cfg = load_config(_FakeStore({"allowed_signers": SIGNERS, "settings.json": settings}))
+        self.assertEqual(cfg.github_provider_permissions, ("pages",))
+
+    def test_invalid_github_provider_settings_rejected(self):
+        for block in [
+            None,
+            [],
+            "pages",
+            {"extra": True},
+            {"permissions": "pages"},
+            {"permissions": None},
+            {"permissions": ["secrets"]},
+            {"permissions": ["contents"]},
+            {"permissions": ["pages:write"]},
+            {"permissions": ["pages", "pages"]},
+            {"permissions": [123]},
+            {"permissions": [True]},
+            {"permissions": [None]},
+            {"permissions": [{"pages": "write"}]},
+            {"permissions": [["pages"]]},
+        ]:
+            with self.subTest(block=block), self.assertRaises(Rejected):
+                parse_settings(json.dumps({"github_provider": block}).encode())
