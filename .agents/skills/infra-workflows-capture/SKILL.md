@@ -35,6 +35,10 @@ is public. It uses no labels or templates.
   needs a durable record beyond the thread, ask the owner where it goes.
 - Product work that a tenant state request reveals gets an issue that
   describes the product gap alone.
+- A settled design or work breakdown splits the same way: its product units
+  are issues, while a unit that changes a tenant's state repository stays in
+  the thread with its request. A product issue that waits on such a unit has
+  no record to link, so it names the prerequisite in tenant-neutral words.
 
 Nothing written to this repository's issues, PRs, commits or files may carry a
 tenant's organization or repository names, cloud account or project
