@@ -355,7 +355,8 @@ def attempt(binary, adapter, model, effort, endpoint, secrets, area, packet):
         schema = area / "decision-schema.json"
         if adapter == "claude":
             env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
-            env["CLAUDE_CODE_MAX_RETRIES"] = "0"
+            # Custom endpoint access can arrive just after the runner starts. Retry within this reviewer.
+            env["CLAUDE_CODE_MAX_RETRIES"] = "4" if endpoint.base_url else "0"
             if endpoint.base_url:
                 env.update(ANTHROPIC_BASE_URL=endpoint.base_url, ANTHROPIC_API_KEY=CLAUDE_KEYLESS_PLACEHOLDER)
             else:

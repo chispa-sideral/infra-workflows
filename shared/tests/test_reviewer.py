@@ -716,6 +716,7 @@ class OrderedReviewerTests(unittest.TestCase):
                 self.assertNotEqual(first.kwargs["cwd"], second.kwargs["cwd"])
                 self.assertEqual(first.kwargs["input"], second.kwargs["input"])
                 self.assertEqual(first.kwargs["env"]["ANTHROPIC_API_KEY"], "keyless")
+                self.assertEqual(first.kwargs["env"]["CLAUDE_CODE_MAX_RETRIES"], "4")
                 self.assertNotIn("CODEX_API_KEY", first.kwargs["env"])
                 self.assertEqual(second.kwargs["env"]["CODEX_API_KEY"], "test-key")
                 self.assertNotIn("ANTHROPIC_API_KEY", second.kwargs["env"])
@@ -764,6 +765,30 @@ class OrderedReviewerTests(unittest.TestCase):
                             reviewer.run_preferences(area, cfg, make_boot(), self.entries, False, prepared)
                     decrypt.assert_not_called()
                     self.assertEqual(run.call_count, 2)
+
+    def test_statusless_connection_failure_stops_at_claude(self):
+        failed = subprocess.CompletedProcess([], 1, '{"type":"result","is_error":true,"api_error_status":null}', "")
+        for url, retries in [("https://example.invalid", "4"), ("", "0")]:
+            cfg = make_config(
+                "claude", "sonnet", base_url=url, auth="none" if url else "", allowed=(("codex", "astra"),)
+            )
+            with (
+                self.subTest(url=url),
+                tempfile.TemporaryDirectory() as root,
+                patch.object(subprocess, "run", side_effect=[None, failed]) as run,
+                patch.object(
+                    reviewer, "_load_reviewer_secrets", return_value={"anthropic_api_key": "test-key"}
+                ) as decrypt,
+                patch("builtins.print"),
+            ):
+                area = Path(root)
+                (area / "decision-schema.json").write_text("{}")
+                with self.assertRaisesRegex(Rejected, "claude review did not complete"):
+                    reviewer.run_preferences(area, cfg, make_boot(), self.entries, False, {"phase": "effects"})
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CODE_MAX_RETRIES"], retries)
+                self.assertEqual(decrypt.call_count, 0 if url else 1)
+                self.assertEqual(json.loads((area / "failure.json").read_bytes())["attempts"], [])
 
     def test_only_terminal_provider_status_can_advance(self):
         for event in [
