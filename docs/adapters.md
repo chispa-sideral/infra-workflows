@@ -21,8 +21,10 @@ OpenTofu providers a consumer uses. Providers fall into two levels:
   The one special-cased provider is
   `integrations/github`, which decrypts `config/github-provider.sops.json` at
   the pinned config commit and mints a short-lived repository-scoped GitHub App
-  token (`Secrets`, `Environments`, `Administration`: read in preview, write in
-  apply), with no fallback to the state-repository bootstrap App.
+  token (`Secrets`, `Environments`, `Administration`, plus any tenant opt-in
+  permissions from `github_provider.permissions` in `config/settings.json` such
+  as `Pages`: read in preview, write in apply), with no fallback to the
+  state-repository bootstrap App.
 - **Consumer-repo level:** any lockfile provider other than
   `integrations/github` that is absent from `config/providers-*.sops.json` is
   skipped without error. Consumers can use keyless/utility providers directly

@@ -107,6 +107,18 @@ class SchedulingTests(unittest.TestCase):
         state_login = next(step for step in app["runs"]["steps"] if step.get("id") == "state")
         self.assertEqual(state_login["with"]["repositories"], "${{ steps.app.outputs.repo }}")
         self.assertEqual(state_login["with"]["permission-contents"], "${{ inputs.access }}")
+        provider_prep = next(step for step in app["runs"]["steps"] if step.get("id") == "provider")
+        self.assertEqual(provider_prep["env"]["INFRA_PROVIDER_ACCESS"], "${{ inputs.access }}")
+        provider_login = next(step for step in app["runs"]["steps"] if step.get("id") == "login")
+        self.assertEqual(
+            {k: v for k, v in provider_login["with"].items() if k.startswith("permission-")},
+            {
+                "permission-secrets": "${{ inputs.access }}",
+                "permission-environments": "${{ inputs.access }}",
+                "permission-administration": "${{ inputs.access }}",
+                "permission-pages": "${{ steps.provider.outputs.permission-pages }}",
+            },
+        )
         self.assertNotIn("issue", self.jobs)
         # Report holds no custody and stays on a hosted runner.
         self.assertEqual(self.jobs["report"]["runs-on"], "ubuntu-24.04")

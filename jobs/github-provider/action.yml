@@ -43,6 +43,7 @@ runs:
       shell: bash
       env:
         INFRA_STATE_TOKEN: ${{ steps.state.outputs.token }}
+        INFRA_PROVIDER_ACCESS: ${{ inputs.access }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" provider
     - id: login
       if: inputs.allow-provider == 'true' && steps.app.outputs.needs-provider == 'true'
@@ -55,6 +56,7 @@ runs:
         permission-secrets: ${{ inputs.access }}
         permission-environments: ${{ inputs.access }}
         permission-administration: ${{ inputs.access }}
+        permission-pages: ${{ steps.provider.outputs.permission-pages }}
     - id: tailscale
       if: inputs.prepare-tailscale == 'true'
       shell: bash

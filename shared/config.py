@@ -15,7 +15,8 @@ from .signed_scope import MODEL_PATTERN, REVIEWER_ADAPTERS, parse_reviewers, par
 DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
 SHARED_REVIEWERS = ("claude/claude-sonnet-5-6:medium", "codex/gpt-6.3-astra:medium")
 REVIEWER_AUTH_MODES = {"none"}
-SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale"}
+OPTIONAL_GITHUB_PROVIDER_PERMISSIONS = frozenset({"pages"})
+SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale", "github_provider"}
 
 
 def reviewer_pair(entry):
@@ -100,6 +101,26 @@ def parse_tailscale(data):
     return TailscaleConfig(client_id, tuple(tags), audience, data.get("exit_node"))
 
 
+def parse_github_provider(data):
+    require(
+        isinstance(data, dict) and set(data) <= {"permissions"},
+        "invalid github_provider fields in config/settings.json",
+    )
+    raw_permissions = data.get("permissions", [])
+    require(isinstance(raw_permissions, list), "invalid github_provider.permissions in config/settings.json")
+    permissions = []
+    seen = set()
+    for entry in raw_permissions:
+        require(
+            isinstance(entry, str) and entry in OPTIONAL_GITHUB_PROVIDER_PERMISSIONS,
+            "unsupported github_provider permission in config/settings.json",
+        )
+        require(entry not in seen, "duplicate github_provider permission in config/settings.json")
+        seen.add(entry)
+        permissions.append(entry)
+    return tuple(permissions)
+
+
 @dataclass(frozen=True)
 class ReviewerAdapterConfig:
     base_url: str = ""
@@ -117,6 +138,7 @@ class ParsedSettings(NamedTuple):
     reviewer_adapters: dict[str, ReviewerAdapterConfig]
     reviewer_defaults: tuple[str, ...]
     inherited_reviewers: bool
+    github_provider_permissions: tuple[str, ...]
     tailscale: TailscaleConfig | None
 
 
@@ -137,6 +159,7 @@ class TenantConfig:
     reviewer_adapters: dict[str, ReviewerAdapterConfig] = field(default_factory=dict)
     reviewer_defaults: tuple[str, ...] = ()
     inherited_reviewers: bool = False
+    github_provider_permissions: tuple[str, ...] = ()
 
     def preferences(self, requested):
         if isinstance(requested, list):
@@ -321,6 +344,7 @@ def parse_settings(raw):
     if adapter not in adapters and (top_level_endpoint.base_url or top_level_endpoint.auth):
         adapters[adapter] = top_level_endpoint
     default_endpoint = adapters.get(adapter, ReviewerAdapterConfig())
+    github_provider_permissions = parse_github_provider(data["github_provider"]) if "github_provider" in data else ()
     tailscale = parse_tailscale(data["tailscale"]) if "tailscale" in data else None
     return ParsedSettings(
         workflow_repository=workflow_repository,
@@ -331,6 +355,7 @@ def parse_settings(raw):
         reviewer_auth=default_endpoint.auth,
         reviewer_allowed=allowed,
         reviewer_adapters=adapters,
+        github_provider_permissions=github_provider_permissions,
         tailscale=tailscale,
         reviewer_defaults=defaults,
         inherited_reviewers=not legacy and "defaults" not in reviewer,
@@ -365,4 +390,5 @@ def load_config(store, commit=""):
         reviewer_adapters=parsed.reviewer_adapters,
         reviewer_defaults=parsed.reviewer_defaults,
         inherited_reviewers=parsed.inherited_reviewers,
+        github_provider_permissions=parsed.github_provider_permissions,
     )

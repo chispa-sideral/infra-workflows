@@ -1,5 +1,23 @@
 # Releases and migration
 
+## Unreleased — opt-in `github-provider` permissions
+
+Tenants that need optional `integrations/github` repository permissions (such
+as `pages` for `github_repository_pages`) can enable them via
+`github_provider.permissions` in `config/settings.json` (see
+[GitHub provider optional permissions](bootstrap.md#github-provider-optional-permissions)).
+Tenants that do not set `github_provider` keep the existing `Secrets`,
+`Environments`, and `Administration` permission set with no behavior change.
+Before adding `github_provider` to `config/settings.json`:
+
+1. Upgrade every workflow sharing that `config/settings.json` (including
+   self-managed state repositories), because older releases reject unknown
+   fields in `config/settings.json` even when provider login is skipped.
+2. Grant and approve the corresponding repository permission (for example
+   `Pages: Read & Write`) on the tenant's `github-provider` App installation,
+   since the opt-in applies to every ordinary consumer using
+   `integrations/github` in the tenant.
+
 ## Unreleased — ordered reviewer fallback
 
 Upgrade the workflow for all consumers of a tenant before adding

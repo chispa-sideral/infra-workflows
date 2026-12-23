@@ -222,6 +222,7 @@ class RuntimeAndConfigTests(unittest.TestCase):
                 "INFRA_BOOTSTRAP": boot_json,
                 "INFRA_CONFIG_COMMIT": c1,
                 "INFRA_STATE_TOKEN": "fake-token",
+                "INFRA_PROVIDER_ACCESS": "read",
                 "RUNNER_TEMP": str(root),
                 "GITHUB_REPOSITORY_ID": "123",
                 "GITHUB_REPOSITORY": "org/consumer",
