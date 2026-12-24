@@ -177,6 +177,8 @@ class ReencryptTests(unittest.TestCase):
             "verification identity": [*identity, "--verify-identity", key],
             "extra argument": [*identity, key],
             "output": [*identity, "--output", str(self.work / key)],
+            "post-quantum key": [*identity, "--output", str(self.work / key.replace("KEY-1", "KEY-PQ-1"))],
+            "help": [f"--help={key}"],
         }.items():
             with self.subTest(name):
                 printed = io.StringIO()
@@ -187,7 +189,7 @@ class ReencryptTests(unittest.TestCase):
                         status = stopped.code
                 self.assertNotEqual(status, 0)
                 self.assertIn("error: ", printed.getvalue())
-                self.assertNotIn(key, printed.getvalue())
+                self.assertNotIn("AGE-SECRET-KEY-", printed.getvalue())
                 self.assertEqual(set(self.work.iterdir()), before)
 
     def test_failed_replacement_leaves_no_partial_file(self):

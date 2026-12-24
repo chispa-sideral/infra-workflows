@@ -10,15 +10,6 @@ import tempfile
 
 from . import state_codec
 from .contracts import Rejected, require
-from .runtime import AGE_SECRET_PATTERN
-
-
-def read(path, role):
-    try:
-        return path.read_bytes()
-    except OSError as error:
-        # The path may be a private key given in place of its file, so it is not repeated.
-        raise Rejected(f"cannot read the {role} file: {error.strerror}") from None
 
 
 def replace_file(path, contents):
@@ -45,31 +36,27 @@ def arguments(argv):
     )
     parser.add_argument("--verify-identity", type=Path, help="age identity file that must decrypt the result")
     parser.add_argument("--output", type=Path, required=True, help="file to write, replaced only on success")
-    options, unexpected = parser.parse_known_args(argv)
-    if unexpected:
-        parser.error("unexpected arguments")
-    return options
+    # Usage and file errors, and the output's name, would repeat a key given in place of its file.
+    if any("AGE-SECRET-KEY-" in argument.upper() for argument in argv):
+        parser.error("an argument contains a private key; pass the path of an identity file")
+    return parser.parse_args(argv)
 
 
 def main(argv=None):
-    options = arguments(argv)
+    options = arguments(sys.argv[1:] if argv is None else argv)
     try:
-        require(not AGE_SECRET_PATTERN.search(str(options.output)), "the output path is a private key")
         executable = shutil.which("sops")
         require(executable, "sops is not on PATH")
         encrypted = state_codec.reencrypt_state(
             executable,
-            read(options.snapshot, "snapshot"),
-            read(options.identity, "identity").decode(),
+            options.snapshot.read_bytes(),
+            options.identity.read_text(),
             options.recipient,
-            read(options.verify_identity, "verification identity").decode() if options.verify_identity else None,
+            options.verify_identity.read_text() if options.verify_identity else None,
         )
         replace_file(options.output, encrypted)
-    except Rejected as error:
+    except (Rejected, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
-        return 1
-    except OSError as error:
-        print(f"error: cannot run sops or write the output file: {error.strerror}", file=sys.stderr)
         return 1
     except (ValueError, LookupError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError):
         # These can quote the input they failed on.
