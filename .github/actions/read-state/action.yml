@@ -61,4 +61,4 @@ runs:
         INFRA_STATE_READ_TOKEN: ${{ steps.login.outputs.token }}
         INFRA_PROJECT_AGE_KEY: ${{ inputs.age-key }}
         INFRA_STATE_COMMIT: ${{ inputs.commit }}
-      run: PYTHONPATH="$GITHUB_ACTION_PATH/../../.." uv run --no-config --script "$GITHUB_ACTION_PATH/read.py"
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../../../components/workflow" uv run --no-config --script "$GITHUB_ACTION_PATH/read.py"

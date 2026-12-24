@@ -36,9 +36,10 @@ contract changes.
 ## Judge notes
 
 - Require a different-model review for credentials and security boundaries.
-- Review changes to `shared/runtime.py`, `shared/config.py`,
-  `shared/signed_scope.py`, `shared/github.py`, `shared/state_codec.py`,
-  `jobs/review-gate/`, `jobs/github-provider/`, or the state read/write path
+- Review changes to `runtime.py`, `config.py`, `signed_scope.py`, `github.py`
+  or `state_codec.py` in `components/workflow/infra_workflow/`,
+  `components/workflow/jobs/review-gate/`,
+  `components/workflow/jobs/github-provider/`, or the state read/write path
   for cross-consumer effects.
 - Update the usage or operator page that owns a changed contract. Keep live
   observations and credential values out of product documentation.

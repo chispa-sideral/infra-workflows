@@ -19,13 +19,15 @@ def main():
         path = ROOT / error["filepath"]
         line = path.read_text().splitlines()[error["line"] - 1].strip()
         match = re.fullmatch(
-            r"(?:- )?uses: \$/jobs/(review-gate|plans-preview|apply|report|github-provider|failure-diagnostics)", line
+            r"(?:- )?uses: \$/components/workflow/jobs/"
+            r"(review-gate|plans-preview|apply|report|github-provider|failure-diagnostics)",
+            line,
         )
         self_reference = (
             match
             and error["kind"] == "action"
             and "in invalid format because ref is missing." in error["message"]
-            and (ROOT / "jobs" / match[1] / "action.yml").is_file()
+            and (ROOT / "components/workflow/jobs" / match[1] / "action.yml").is_file()
         )
         workflow_context = (
             line

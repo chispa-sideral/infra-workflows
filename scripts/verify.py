@@ -10,12 +10,15 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from shared.contracts import UniqueLoader  # noqa: E402
+sys.path.insert(0, str(ROOT / "components/workflow"))
+from infra_workflow.contracts import UniqueLoader  # noqa: E402
 import yaml  # noqa: E402
 
 # owner-approved: framework callback overrides called by urllib and sentry_sdk; no local call site.
 FRAMEWORK_CALLBACKS = "redirect_request,capture_envelope"
+
+# Each component is checked on its own import path, with the code outside it that imports it.
+COMPONENTS = {"components/workflow": [".github", "scripts"]}
 
 
 def run(*args):
@@ -46,10 +49,12 @@ def main():
     # The test script declares every dependency the jobs import; types resolve against its environment.
     run("uv", "sync", "--script", "scripts/test.py")
     interpreter = subprocess.check_output(["uv", "python", "find", "--script", "scripts/test.py"], cwd=ROOT, text=True)
-    environment = ["--python", interpreter.strip(), "--python-version", "3.12", "--extra-search-path", "."]
-    run(sys.executable, "-m", "ty", "check", *environment)
+    environment = ["--python", interpreter.strip(), "--python-version", "3.12"]
+    for component, importers in COMPONENTS.items():
+        run(sys.executable, "-m", "ty", "check", *environment, "--extra-search-path", component, component, *importers)
     run(sys.executable, "scripts/lint_workflows.py")
-    run("uv", "run", "--script", "scripts/test.py")
+    for suite in [*COMPONENTS, "scripts"]:
+        run("uv", "run", "--script", "scripts/test.py", suite)
     run("git", "diff", "HEAD", "--check")
 
 

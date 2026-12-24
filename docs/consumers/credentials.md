@@ -27,8 +27,9 @@ optional.
 
 Use native provider configurations for all providers. Shared organization
 providers use the tenant state repository's phase files
-(`config/providers-{preview,apply}.sops.json`); `shared/providers.py` skips any
-other lockfile provider absent from them, leaving it without shared logins.
+(`config/providers-{preview,apply}.sops.json`);
+`components/workflow/infra_workflow/providers.py` skips any other
+lockfile provider absent from them, leaving it without shared logins.
 Request onboarding in your tenant state repository for an unlisted shared
 provider. Reserve `project-inputs` (`INFRA_PROJECT_INPUTS`) for
 project-exclusive secret inputs and project-only provider logins; see the
