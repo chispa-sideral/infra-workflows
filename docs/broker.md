@@ -60,12 +60,15 @@ after taking it needs the workflow run re-run.
 
 `GET /health` answers `200` with `Content-Type: application/json`,
 `Cache-Control: no-store` and the body `{"status":"ok"}`, for post-deploy
-checks and monitoring. Any other method on it answers `404`. A `200` writes no
-log line.
+checks and monitoring. Any other method on it answers `404`. The broker writes no
+log line of its own for a `200`; Cloud Run still records its request log.
 
 The broker asks for no `X-GitHub-OIDC-Token` here, but Cloud Run still requires
-a Google ID token from a `roles/run.invoker` member (`--no-allow-unauthenticated`);
-never grant `allUsers` to expose it. The check is shallow: it calls neither KMS,
+a Google ID token from a principal holding `run.routes.invoke`
+(`--no-allow-unauthenticated`); never grant `allUsers` to expose it. The service's
+`roles/run.invoker` list is not the whole set: roles inherited from the project,
+folder or organization can carry that permission too, so review those grants. The
+check is shallow: it calls neither KMS,
 Cloud Storage, GitHub nor its key endpoint, so `200` says only that the process
 is serving, which it does after `BROKER_CONFIG` passes validation. It does not
 say that a bootstrap would succeed.
