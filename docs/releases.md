@@ -24,6 +24,15 @@ broker operator prepare the tenant first.
   `report` now use it.
 - Managed jobs are refused on self-hosted runners unless the operator enables
   them for the tenant; see [custom runners](bootstrap.md#5-optional-custom-runners).
+- `report` now runs on the caller's `runs-on` like every other job, instead of
+  always on GitHub-hosted `ubuntu-24.04`. A caller with a self-hosted
+  `runs-on` no longer needs a hosted runner for the run to finish; its runners
+  now also receive the `report` job's workflow token (`pull-requests: write`).
+  The broker's self-hosted opt-in does not cover this job, which never calls
+  the broker: `report` runs on the selected runners even when the broker
+  refuses the others. A caller must trust the runners it selects with pull
+  request writes and with the report itself. Callers on the default runner see
+  no change.
 - A single `reviewer` now runs through the pinned CLI in a filtered child
   process instead of a reviewer action. Its decision record has the same shape
   as an ordered review's. The custom-endpoint Codex path no longer retries

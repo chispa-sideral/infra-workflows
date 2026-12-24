@@ -380,6 +380,14 @@ keep nothing between jobs: a job on a self-hosted runner receives the same
 credentials, and whoever controls that runner can read them. `read-state` in a
 consumer's own job is not affected.
 
+That opt-in governs what the broker releases, nothing else. `report` runs on
+the selected runners too and never calls the broker, so it runs there with or
+without the opt-in, holding the workflow token that writes the PR comment
+(`pull-requests: write`). Whoever controls a selected runner can therefore
+write to the repository's pull requests and alter the report. The report is
+informational and cannot authorize an apply, but select only runners you trust
+with both.
+
 ## 6. Reviewer adapters
 
 ### Ordered reviewers

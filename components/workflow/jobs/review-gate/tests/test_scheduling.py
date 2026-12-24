@@ -107,8 +107,14 @@ class SchedulingTests(unittest.TestCase):
                 self.jobs[job]["env"]["INFRA_CONFIG_COMMIT"], "${{ needs.trust-gate.outputs.config_commit }}"
             )
         self.assertNotIn("issue", self.jobs)
-        # Report holds no custody and stays on a hosted runner.
-        self.assertEqual(self.jobs["report"]["runs-on"], "ubuntu-24.04")
+        # Every job follows the caller's runner selector, so a caller without GitHub-hosted runners
+        # can finish a run. Report still holds no brokered custody: no OIDC permission, no bootstrap.
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertEqual(job["runs-on"], expected_runs_on)
+        self.assertEqual(
+            self.jobs["report"]["permissions"], {"contents": "read", "actions": "read", "pull-requests": "write"}
+        )
 
     def tailscale_expression(self, expression, join, exit_node):
         """Evaluate a workflow boolean expression for one choice of Tailscale inputs."""

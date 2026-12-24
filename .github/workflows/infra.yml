@@ -275,7 +275,9 @@ jobs:
   report:
     needs: [trust-gate, plans-preview, scope-gate, apply]
     if: always()
-    runs-on: ubuntu-24.04
+    # The caller's runner, like every other job: a caller without GitHub-hosted runners must
+    # still be able to finish a run. This job holds the workflow token only, no brokered custody.
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
       actions: read
