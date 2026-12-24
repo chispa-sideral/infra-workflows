@@ -28,7 +28,8 @@ The broker derives the tenant from the token's `repository_owner_id` and
 list. The State App is installed only on the tenant's private state repository
 and the Org Provider App only on consumer repositories; their private keys
 exist only in Cloud KMS. The tenant's key registry (`config/keys.json`) admits
-each repository and holds its age identities wrapped by the tenant's KMS key.
+each repository to these credentials and holds its age identities wrapped by
+the tenant's KMS key.
 
 The `github-provider` step makes the one broker call and passes the answer to
 the job's later steps as step outputs, which each step receives through its own
@@ -58,7 +59,8 @@ from another commit stops and asks for a full re-run.
 broker that serves test tenants only), on a GitHub-hosted runner unless the
 tenant opted in to self-hosted runners. In the other direction, a job accepts
 only a broker location the workflow release lists for its own ref. A workflow a consumer writes itself therefore obtains no
-state identity, config identity or write token. It can call
+state identity, no config identity and no write token for the state
+repository. It can call
 `/v1/state-reader` (through `read-state`) for a read-only token on the whole
 state repository. That token shows an admitted repository everything stored
 there in the clear: `config/allowed_signers`, `config/settings.json`, the key
@@ -71,12 +73,32 @@ repository per trust domain, protect `main` on
 `<state-repo>` with no bypass for the State App, and protect the `v2` tag of
 the workflow repository with a tag ruleset.
 
+**Tokens for another repository.** A workflow a consumer writes itself can
+also call `/v1/github-token` (through the `github-token` action) for a token
+of another repository. The broker releases one only when that repository's
+signed `infra/scope.md`, verified against `config/allowed_signers` of that
+repository's own tenant, [grants](usage.md#grants-to-other-repositories) the
+calling job by its immutable owner and repository IDs, `ref`, `event_name`,
+`workflow_ref` and `runner_environment`. The token is for that one
+repository, carries only `contents` or `packages` at the requested level, and
+is minted by the target organization's Org Provider App; the caller's own
+tenant contributes nothing but its verified identity, and the key registry is
+not consulted. A `write` is never released to a run a pull request controls,
+and a state repository is never a target. A scope signer therefore decides
+who may read or write the repositories of its trust domain from outside it:
+keep `config/allowed_signers` as short as the list of people who may make that
+decision, and protect the default and admitted branches of a repository that
+declares grants, because an older signed scope committed there is honored
+again. The token is revoked when the job ends as a best effort and otherwise
+expires within an hour; see
+[tokens for another repository](broker.md#tokens-for-another-repository).
+
 **One bootstrap per job.** The broker records each job execution's
 `check_run_id` and refuses a second bootstrap for it. Code that runs later in
 the job, such as an OpenTofu provider or a `local-exec` of the reviewed root,
 may be able to request a GitHub OIDC token when a tenant uses a native `oidc`
 provider profile, but that token is refused by `/v1/bootstrap` (lease consumed)
-and by `/v1/state-reader` (managed job). A provider profile cannot name the
+and by `/v1/state-reader` and `/v1/github-token` (managed job). A provider profile cannot name the
 broker's audience or the federation audience used to reach it. Prefer
 [`token_file` profiles](bootstrap.md#github-oidc-token-files): they hand
 OpenTofu one token for one audience and never the request capability. Reviewed

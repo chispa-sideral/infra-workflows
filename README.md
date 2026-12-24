@@ -42,7 +42,7 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
      [ordered tenant defaults](docs/bootstrap.md#ordered-reviewers) or omit it
      to inherit the shared list. A [signed scope](docs/usage.md#signed-scope)
      can override that order for one consumer.
-   - `config/keys.json`: the [key registry](docs/broker.md#tenant-key-registry). It holds the tenant's config identity and one state identity per admitted repository ID, each wrapped by the tenant's Cloud KMS key. A repository that is not listed gets nothing from the broker.
+   - `config/keys.json`: the [key registry](docs/broker.md#tenant-key-registry). It holds the tenant's config identity and one state identity per admitted repository ID, each wrapped by the tenant's Cloud KMS key. A repository that is not listed gets no state or config credential from the broker.
    - `config/providers-preview.sops.json` and `config/providers-apply.sops.json` (optional; SOPS-encrypted to the config identity's recipient + the recovery key).
    - `config/reviewer.sops.json` (SOPS-encrypted reviewer token for `claude` and/or `codex`; optional only when every authorized reviewer adapter sets `base_url` with `"auth": "none"`).
    - `config/sentry.sops.json` (optional; `{"dsn": "https://..."}` for failure diagnostics).
@@ -65,6 +65,16 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
 4. Add `.github/workflows/release.yml` calling `chispa-sideral/infra-workflows/.github/workflows/infra.yml@v2` and `chispa-sideral/infra-workflows/.github/actions/read-state@v2`, passing `broker: ${{ vars.INFRA_BROKER }}` to both and granting `id-token: write` to the jobs that call them.
 
 See [Consumer setup](CONSUMERS.md) for the complete copy-paste workflow.
+
+### 3. Access another repository (optional)
+
+A job can read or write another repository, in its own organization or another one the same broker serves, without a personal access token, deploy key or extra GitHub App:
+
+1. The repository to be accessed adds a [`grants`](docs/usage.md#grants-to-other-repositories) entry to its signed `infra/scope.md` naming the calling repository's IDs, ref, event, workflow and runner environment, and the permissions (`contents` or `packages`, `read` or `write`).
+2. Its tenant's Org Provider App is installed on it with `Contents: Read` and the granted permissions.
+3. The calling job, with `id-token: write`, uses `chispa-sideral/infra-workflows/.github/actions/github-token@v2` with `broker: ${{ vars.INFRA_BROKER }}` and `repository: OWNER/NAME`, and passes its `token` output to `actions/checkout` or `git`.
+
+The token is for that one repository, lasts at most an hour and is revoked when the job ends. See [access to another repository](docs/usage.md#access-to-another-repository).
 
 ## Documentation
 

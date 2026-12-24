@@ -1,6 +1,7 @@
 # Verification
 
-Run the product check with OpenTofu 1.12.5, `actionlint`, and `age` on `PATH`:
+Run the product check with OpenTofu 1.12.5, `actionlint`, `age`, OpenSSH
+(`ssh-keygen`) and Node.js 24 on `PATH`:
 
 ```sh
 just check
@@ -15,9 +16,17 @@ each is type-checked and tested with only its own directory as an import root,
 so an import of the other fails both. The one exception is
 [`tests/contract`](../tests/contract/test_broker_wire.py), which runs with both
 roots and drives the workflow's real broker client into the real broker
-application, so a change to the wire contract on either side fails there.
+application, so a change to the wire contract on either side fails there. The
+same suite runs the `github-token` action's own code in `node` against the
+broker through a loopback relay, requires the broker and the workflow to reach
+the same verdict on a corpus of scope documents (each holds its own copy of
+the rules), and requires the action to trust exactly the broker locations the
+workflow release lists. The action's own tests run with `node --test` on a
+fake network: the requests it sends, the order in which a token is masked,
+saved and returned, what it prints on a refusal, and its post-step revocation.
 Native tests exercise the broker (token verification, release policy,
-the one-shot lease, and its Cloud KMS, Cloud Storage and GitHub requests against
+the one-shot lease, grants read from a target's signed scope with real SSH
+signatures, and its Cloud KMS, Cloud Storage and GitHub requests against
 a fake transport), the workflow's broker client and pinned broker location,
 brokered key derivation, state-repository
 `config/` loading and pinning, `run_identity` provenance, the encrypted saved
@@ -31,6 +40,7 @@ before promoting a release.
 
 CI also builds the broker image from `components/broker` on every PR and
 starts it with a synthetic configuration: it must answer a junk token with
-`401 invalid_token` and must refuse to start on an invalid configuration.
+`401 invalid_token`, must refuse to start on an invalid configuration, and
+must contain `ssh-keygen`.
 Nothing is pushed from a PR. With Docker installed, the same build is
 `docker build components/broker`.

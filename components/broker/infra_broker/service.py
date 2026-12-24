@@ -1,7 +1,8 @@
-"""Broker policy and its two endpoints.
+"""Broker policy and its endpoints.
 
-Authority comes only from the verified token's claims, the operator's configuration and the
-tenant's protected registry. Nothing in the request body can widen what a job receives.
+Authority comes only from the verified token's claims, the operator's configuration, the
+tenant's protected registry and, for another repository's token, that repository's signed
+scope. Nothing in the request body can widen what a job receives.
 """
 
 from http import HTTPStatus
@@ -9,6 +10,7 @@ import json
 import re
 import sys
 
+from . import grants
 from .auth import GITHUB_ACTIONS, GITHUB_ACTIONS_JWKS, Issuer, verify
 from .transport import Denied, json_object
 
@@ -30,6 +32,8 @@ PLANNER, EXECUTOR = "machines-planner", "machines-executor"
 MANAGED_EVENTS = {"push", "workflow_dispatch", "schedule", "pull_request"}
 PROVIDER_PERMISSIONS = ("secrets", "environments", "administration")
 OPTIONAL_PROVIDER_PERMISSIONS = {"pages"}
+PULL_REQUEST_EVENTS = {"pull_request", "pull_request_target"}
+GRANT_CLAIMS = ("ref", "event_name", "workflow_ref", "runner_environment")
 
 
 def allow(condition, category, status=403):
@@ -208,8 +212,110 @@ class Broker:
         reader, _, _, _ = self._admitted(tenant, claims["repository_id"])
         return {"state_repository": tenant["state_repository"], "state_token": reader}
 
+    def github_token(self, token, body, context):
+        """A token for another repository, when that repository's signed scope grants it to this job."""
+        repository, permissions = body.get("repository"), body.get("permissions")
+        allow(
+            set(body) == {"repository", "permissions"}
+            and isinstance(repository, str)
+            and bool(REPOSITORY.fullmatch(repository))
+            and grants.valid_permissions(permissions),
+            "body",
+            400,
+        )
+        claims, _ = self._job(token, context)
+        allow(all(isinstance(claims.get(name), str) for name in GRANT_CLAIMS), "claims")
+        # As for the state reader: code running inside a managed job gets nothing more from the broker.
+        allow(not claims.get("job_workflow_ref", "").lower().startswith(self.workflow.lower()), "workflow")
+        # No grant can release a write to a run that a pull request controls.
+        allow(
+            "write" not in permissions.values()
+            or (claims["event_name"] not in PULL_REQUEST_EVENTS and not claims["ref"].startswith("refs/pull/")),
+            "pull_request",
+        )
+        context.update(permissions=",".join(f"{name}:{level}" for name, level in sorted(permissions.items())))
+        try:
+            return {"token": self._granted(claims, repository, permissions, context)}
+        except Denied as denied:
+            if denied.status != 403:
+                raise
+            # The caller is not told which fact about another organization's repository refused it.
+            context.update(reason=denied.category)
+            raise Denied(403, "denied") from None
 
-ROUTES = {"/v1/bootstrap": Broker.bootstrap, "/v1/state-reader": Broker.state_reader}
+    def _target(self, repository):
+        """The owner ID, tenant, Provider App reader and numeric ID of the repository a caller named.
+
+        The name selects only where to look. GitHub's answer for the installation and the
+        repository supplies every ID, and the IDs select the tenant exactly as a job's claims do.
+        """
+        tenants = self.config["tenants"]
+        login = repository.split("/")[0].lower()
+        entries = {
+            key: entry for key, entry in tenants.items() if entry["state_repository"].lower().startswith(login + "/")
+        }
+        owners = {key.split("/")[0] for key in entries}
+        allow(len(owners) == 1, "target")
+        owner = owners.pop()
+        allow(repository.lower() not in {entry["state_repository"].lower() for entry in entries.values()}, "target")
+        apps = [entry["provider_app"] for entry in entries.values() if "provider_app" in entry]
+        found = None
+        for app in (app for index, app in enumerate(apps) if app not in apps[:index]):
+            try:
+                found = (app, *self.cloud.reader(app, repository, owner))
+                break
+            except Denied as denied:
+                if (denied.status, denied.category) != (403, "installation"):
+                    raise
+        if found is None:
+            raise Denied(403, "installation")
+        app, reader, repository_id = found
+        tenant = tenants.get(f"{owner}/{repository_id}") or tenants.get(owner)
+        allow(tenant is not None and "provider_app" in tenant, "target")
+        if tenant["provider_app"] != app:
+            # The repository's own entry names another App: only that App reads and mints for it.
+            reader, confirmed = self.cloud.reader(tenant["provider_app"], repository, owner)
+            allow(confirmed == repository_id, "target")
+        # No state repository of this owner is ever a target, whatever it is named now.
+        states = {
+            (entry["state_repository"].lower(), json.dumps(entry["state_app"], sort_keys=True)): entry
+            for entry in entries.values()
+        }
+        state_reader = None
+        for entry in states.values():
+            candidate, state_id = self.cloud.reader(entry["state_app"], entry["state_repository"], owner)
+            allow(state_id != repository_id, "state_repository")
+            if (entry["state_repository"], entry["state_app"]) == (tenant["state_repository"], tenant["state_app"]):
+                state_reader = candidate
+        allow(state_reader is not None, "target")
+        return owner, repository_id, tenant, reader, state_reader
+
+    def _granted(self, claims, repository, permissions, context):
+        owner, repository_id, tenant, reader, state_reader = self._target(repository)
+        facts = self.cloud.repository(reader, repository)
+        allow((facts["id"], facts["owner_id"]) == (repository_id, owner), "target")
+        context.update(target_owner_id=owner, target_repository_id=repository_id)
+        _, config = self.cloud.config_files(state_reader, tenant["state_repository"], ("allowed_signers",))
+        signers = grants.signers(config.get("allowed_signers"))
+        identity = {"repository": facts["full_name"], "repository_id": repository_id, "owner_id": owner}
+        # The default branch's signed scope names the admitted branch; that branch's own signed
+        # scope, naming itself, holds the grants. Neither read takes a ref from the caller.
+        default = self.cloud.scope_files(reader, repository, facts["default_branch"])
+        admitted = grants.scope(default, signers, identity)
+        if admitted["ref"] != "refs/heads/" + facts["default_branch"]:
+            branch = self.cloud.scope_files(reader, repository, admitted["ref"].removeprefix("refs/heads/"))
+            admitted = grants.scope(branch, signers, identity | {"ref": admitted["ref"]})
+        allow(any(grants.covers(grant, claims, permissions) for grant in admitted.get("grants", [])), "grant")
+        return self.cloud.installation_token(
+            tenant["provider_app"], facts["full_name"], permissions, repository_id=repository_id, owner_id=owner
+        )
+
+
+ROUTES = {
+    "/v1/bootstrap": Broker.bootstrap,
+    "/v1/state-reader": Broker.state_reader,
+    "/v1/github-token": Broker.github_token,
+}
 
 
 def application(broker, environ, start_response):

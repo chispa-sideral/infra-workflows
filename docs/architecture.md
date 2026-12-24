@@ -5,13 +5,21 @@ reads its state before deciding whether to call the infrastructure workflow,
 and runs its own build, test and deploy jobs.
 
 Infra-workflows owns [`read-state`](../.github/actions/read-state/action.yml),
-the [Infrastructure workflow](../.github/workflows/infra.yml) and the
+[`github-token`](../.github/actions/github-token/action.yml), the
+[Infrastructure workflow](../.github/workflows/infra.yml) and the
 [token broker](broker.md), which an operator deploys once for its tenants.
 The repository has two components that share no code: `components/workflow`
 (the jobs and the `infra_workflow` package they run) and `components/broker`
-(the `infra_broker` service and its image). They meet only over HTTP, and one
-contract test under `tests/contract` runs the workflow's client against the
-broker.
+(the `infra_broker` service and its image). They meet only over HTTP, and the
+contract tests under `tests/contract` run the workflow's client and the
+`github-token` action against the broker.
+
+A project job that needs another repository, in its own organization or
+another one the broker serves, calls `github-token`. The broker reads the
+`grants` of that repository's signed `infra/scope.md`, verifies the signature
+against the signers of that repository's own tenant, and mints a token for
+that one repository when a grant names the calling job. See
+[tokens for another repository](broker.md#tokens-for-another-repository).
 
 Every job except `report` starts by exchanging its GitHub OIDC token at the
 broker for a state-repository token and the age identities it may hold; there

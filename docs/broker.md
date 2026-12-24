@@ -3,10 +3,11 @@
 The broker is a small Cloud Run service
 ([`components/broker`](../components/broker/infra_broker/service.py)) that an
 operator runs once for every tenant it serves. It is its own component: it
-shares no code with the workflow, and its image contains nothing else. A job proves who it is with
-its GitHub Actions OIDC token and receives the short-lived credentials it is
-entitled to. No tenant, organization or repository stores a static bootstrap
-credential.
+shares no code with the workflow, and its image contains the service, its
+locked dependencies and the OpenSSH client it verifies scope signatures with.
+A job proves who it is with its GitHub Actions OIDC token and receives the
+short-lived credentials it is entitled to. No tenant, organization or
+repository stores a static bootstrap credential.
 
 The broker itself holds no secret:
 
@@ -30,9 +31,12 @@ against GitHub's published keys, issuer, the broker's own audience, and the
 | --- | --- | --- | --- |
 | `POST /v1/bootstrap` | A job of `infra.yml` | `job_workflow_ref` exactly the configured `workflow_ref`; `runner_environment` `github-hosted` unless the tenant opts in to self-hosted runners; `event_name` `push`, `workflow_dispatch`, `schedule` or `pull_request`; no environment, `machines-planner` or `machines-executor`; an unused `check_run_id` | `state_repository`, `config_commit`, `state_token`, `config_age_key`, and for the planner and executor `state_age_key` |
 | `POST /v1/state-reader` | [`read-state`](../.github/actions/read-state/action.yml) in a consumer's own job | The job is not one of `infra.yml` | `state_repository` and a `state_token` with `contents: read`; no age identity |
+| `POST /v1/github-token` | [`github-token`](../.github/actions/github-token/action.yml) in a consumer's own job | The job is not one of `infra.yml`; the target repository's signed scope [grants](#tokens-for-another-repository) this job the requested permissions | `token`, an installation token for the one target repository with exactly the requested permissions |
 
-Both endpoints release nothing unless the tenant's
+`/v1/bootstrap` and `/v1/state-reader` release nothing unless the tenant's
 [key registry](#tenant-key-registry) lists the calling repository.
+`/v1/github-token` does not consult the registry: its authority is the target
+repository's signed grant.
 
 What `/v1/bootstrap` releases depends on the job's verified environment:
 
@@ -59,6 +63,108 @@ after taking it needs the workflow run re-run.
 Refusals answer `{"error": "<category>"}` from a fixed list. The service logs
 the path, status, category and the verified owner, repository and check-run
 IDs, and never a token, key, request body or exception text.
+
+## Tokens for another repository
+
+`/v1/github-token` gives a job a short-lived token for a repository other than
+its own, in the same organization or another one the broker serves, when that
+repository says so. The target repository owns the decision: it lists its
+inbound grants in the `grants` field of its own signed
+[`infra/scope.md`](usage.md#grants-to-other-repositories), and nothing about
+the target is configured in any state repository or in the broker.
+
+The request body is exactly
+`{"repository": "OWNER/NAME", "permissions": {"contents": "read"}}`. The
+caller names no ID, commit, branch or path. The broker:
+
+1. Verifies the job's GitHub OIDC token as for the other endpoints, and
+   refuses a token minted inside a managed `infra.yml` job.
+2. Refuses any requested `write` when the job's `event_name` is `pull_request`
+   or `pull_request_target`, or its `ref` starts with `refs/pull/`, whatever
+   the target grants.
+3. Finds the target's organization among its tenants by the owner name of
+   their state repositories, and asks GitHub, through that organization's Org
+   Provider App, for the target's numeric repository ID. The installation must
+   belong to that tenant's owner ID. The IDs then select the tenant entry as
+   they do for a calling job: an `OWNER_ID/REPOSITORY_ID` entry before the
+   owner's. That entry's Provider App and state repository are the ones used
+   from here on.
+4. Refuses a target that is a state repository: by its configured name, and by
+   the numeric ID GitHub reports for each state repository of that owner, so a
+   renamed state repository is refused too.
+5. Reads the signed scope from the target's
+   [admitted branch](#the-admitted-branch-of-a-target), with the checks the
+   workflow applies to a scope it reads through the API: one resolved commit,
+   untruncated trees, ordinary files of at most 16384 bytes, and bytes that
+   hash to the object ID the tree names.
+6. Verifies the signature over the exact bytes against `config/allowed_signers`
+   on `main` of the **target's** state repository, with `ssh-keygen` and the
+   `infra-workflows-scope` namespace, before parsing anything. A document the
+   workflow would refuse grants nothing, and `repository`, `repository_id`,
+   `owner_id` and `ref` must name the target and the branch it was read from.
+7. Requires one grant that names the job exactly: `caller_owner_id` and
+   `caller_repository_id` equal to the token's `repository_owner_id` and
+   `repository_id`, the token's `ref` in `refs`, `event_name` in `events`,
+   `workflow_ref` in `workflows`, the same `runner_environment`, and every
+   requested permission covered (`read` by `read` or `write`, `write` only by
+   `write`). Grants are not added together.
+8. Mints the token from the target organization's Org Provider App for
+   `repository_ids: [<target ID>]` with exactly the requested permissions, and
+   accepts GitHub's answer only when it names that one repository and those
+   permissions (plus the `metadata: read` GitHub always adds).
+
+A grant can release `contents` and `packages`, each at `read` or `write`, and
+nothing else: never `administration`, `secrets` or `workflows`, and no
+organization-level permission. Accepting `packages` in a grant is not a
+statement that an installation token works against the container registry;
+cross-organization package access is untested.
+
+The caller's own organization contributes nothing but its verified identity:
+its Apps, registry and signers are never used for another organization's
+repository. A job may ask for several targets, so there is no lease.
+
+### The admitted branch of a target
+
+A job of `infra.yml` takes the admitted branch from the signed scope of the
+commit it runs. The broker has no such commit and takes no branch from the
+caller, so it starts at the target's default branch:
+
+1. The verified scope at the head of the default branch names the admitted
+   branch in its signed `ref`.
+2. When that is the default branch, its `grants` apply.
+3. Otherwise the broker reads the scope at the head of the named branch and
+   verifies it the same way. It must name that same branch in its own signed
+   `ref`, and its `grants` apply; the default branch's document contributes
+   only the branch name.
+
+A repository whose default branch carries no verified signed scope has no
+grants. The two reads are separate, so a request made while a branch changes
+may see either state.
+
+Every signed document stays valid for as long as its signer is listed, and a
+signature does not say which document is newest. Whoever can commit to the
+default branch or to the admitted branch can restore an older signed scope
+with the grants it declared. Protect both branches. To withdraw a grant, sign
+and merge a scope without it on the admitted branch; to withdraw everything a
+signer ever signed, remove the signer from `config/allowed_signers`.
+
+### Refusals and token lifetime
+
+A refusal that depends only on the request or the caller is named: `body`,
+`claims`, `tenant`, `workflow`, `pull_request`. Every refusal that is a fact
+about the target answers `403 denied` (unknown organization, App not
+installed, state repository, no scope, unverified signature, no matching
+grant), so the caller is not told which. The service log carries the fixed
+reason as `reason`, with the verified `target_owner_id` and
+`target_repository_id` and the requested permissions. A GitHub or Cloud KMS
+call that fails answers `502`.
+
+The returned token lives for up to one hour. The action revokes it when the
+job ends, as a best effort: a runner that is lost or killed, or a failed
+revocation, leaves it valid until it expires. To read the target the broker
+also mints `contents: read` tokens for the target and for its organization's
+state repositories. They never leave the broker, are not revoked, and expire
+within the hour.
 
 ## Configuration
 
@@ -97,7 +203,7 @@ and no secret, and the service does not start when it is invalid.
 | `state_repository` | The tenant's state repository. |
 | `kms_key` | The tenant's symmetric `ENCRYPT_DECRYPT` key that wraps its age identities. |
 | `state_app` | The State App: installed only on the state repository, `Contents: Read & Write`. |
-| `provider_app` | Optional. The Org Provider App: installed on consumer repositories, never on the state repository. |
+| `provider_app` | Optional. The Org Provider App: installed on consumer repositories and on repositories that [grant tokens](#tokens-for-another-repository), never on the state repository. |
 | `self_hosted_runners` | Optional, default `false`. See [custom runners](bootstrap.md#5-optional-custom-runners). |
 
 An owner entry selects the state repository and Apps. It admits no repository
@@ -250,8 +356,8 @@ the service, its image build and this contract.
 
 ### Publish the broker location
 
-A caller passes the broker's location to `infra.yml` and `read-state`, but must
-not be able to choose it: a broker decides which state repository and scope
+A caller passes the broker's location to `infra.yml`, `read-state` and
+`github-token`, but must not be able to choose it: a broker decides which state repository and scope
 signers a job uses. The workflow release therefore pins the SHA-256 of the
 exact location value and refuses any other before requesting a token. This
 also keeps the operator's cloud identifiers out of this public repository.
@@ -269,10 +375,14 @@ also keeps the operator's cloud identifiers out of this public repository.
    each repository on a personal account. It is not a secret.
 4. Add its digest to `TRUSTED_BROKERS` in
    [`broker_client.py`](../components/workflow/infra_workflow/broker_client.py)
-   under the workflow ref that may use it, and release:
+   under the workflow ref that may use it, and to `TRUSTED_BROKERS` in the
+   `github-token` action's
+   [`lib.mjs`](../.github/actions/github-token/lib.mjs), and release:
    ```sh
    printf '%s' "$INFRA_BROKER" | sha256sum
    ```
+   The action has no dependencies and cannot read the Python list, so it holds
+   a copy; `just check` fails unless the two lists name the same digests.
    The digest covers the exact bytes, so a changed space or a trailing newline
    in the variable is a different value. Keep the previous digest listed while
    callers move to a new location.
@@ -281,8 +391,9 @@ also keeps the operator's cloud identifiers out of this public repository.
 broker and `refs/tags/v2` the production one. A managed job accepts only a
 broker listed for the exact ref its workflow was called at, so a production
 run cannot be pointed at the staging broker, nor a staging run at the
-production one, and a ref that is not listed trusts none. `read-state` runs in
-a consumer's own job at any ref and accepts every listed broker. Until a digest
+production one, and a ref that is not listed trusts none. `read-state` and
+`github-token` run in a consumer's own job at any ref and accept every listed
+broker. Until a digest
 is committed under a ref, managed jobs at that ref fail at bootstrap.
 
 ### Staging
@@ -314,7 +425,12 @@ the tests cannot:
   `409`, which also confirms the bucket roles;
 - a job that calls `read-state` directly from the test repository's own
   workflow gets its read token, so an ordinary job's token passes
-  `/v1/state-reader`.
+  `/v1/state-reader`;
+- a job that calls `github-token` for a test repository whose signed scope
+  grants it checks that repository out, a job the scope does not name is
+  answered `403 denied`, and the token no longer works after the job, so the
+  token's `ref`, `event_name`, `workflow_ref` and `runner_environment` arrive
+  in the form the grant is matched against and the `node24` post step revokes.
 
 Then commit the production digest under `refs/tags/v2` and move `v2`.
 
@@ -328,7 +444,14 @@ Then commit the production digest under `refs/tags/v2` and move `v2`.
 - **Repository:** the tenant administrator adds the repository's ID with a
   newly wrapped state identity under `repositories` in `config/keys.json`. This
   applies to the state repository itself when it carries its own `infra/`.
-  Removing the entry removes the repository's access to both endpoints.
+  Removing the entry removes the repository's access to `/v1/bootstrap` and
+  `/v1/state-reader`. It does not withdraw a
+  [grant](#tokens-for-another-repository) the repository declared or was
+  given: those live in signed scopes and are withdrawn there.
+- **A repository that grants tokens:** install the tenant's Org Provider App
+  on it, with `Contents: Read` (the broker reads the scope with it) and every
+  permission a grant releases, approved on the installation. The calling
+  repository's organization must be a tenant of the same broker.
 
 ## Rotate keys
 
@@ -357,8 +480,8 @@ relying on this section: a tenant without it depends on Cloud KMS and on each
 project's own identity, and a self-managed state repository that passes no
 `project-age-recipient` then has no other identity at all.
 
-- **The broker is unavailable.** Managed jobs fail at bootstrap and `read-state`
-  fails; nothing is applied. Redeploy with the operator's Google Cloud access
+- **The broker is unavailable.** Managed jobs fail at bootstrap, and
+  `read-state` and `github-token` fail; nothing is applied. Redeploy with the operator's Google Cloud access
   from this repository and the retained `BROKER_CONFIG`. The state repository,
   its administrator access and its `config/` do not depend on the broker.
 - **Read tenant data without the broker or KMS.** `recovery_recipient` in

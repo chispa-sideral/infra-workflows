@@ -1,0 +1,262 @@
+"""Inbound grants: a target repository's signed `infra/scope.md`, verified, parsed and matched.
+
+Every rule here mirrors the workflow's `signed_scope`. The two components share no code, so the
+contract suite runs one corpus of documents through both and requires the same verdict: a
+document the workflow refuses grants nothing.
+"""
+
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+import yaml
+
+from .transport import Denied
+
+NAMESPACE = "infra-workflows-scope"
+FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
+OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers", "grants"}
+IDENTITY = {"repository", "repository_id", "owner_id"}
+ID = re.compile(r"[1-9][0-9]{0,19}")
+# Bytes, not text: ssh-keygen treats fewer characters as whitespace than Python does.
+SIGNER_LINE = re.compile(
+    rb"(#[\x20-\x7e\t]*)?|[\x21\x22\x24-\x7e][\x21-\x7e]* namespaces=\"infra-workflows-scope\" "
+    rb"(ssh-[a-z0-9-]+|sk-[a-z0-9@.-]+|ecdsa-[a-z0-9-]+) [A-Za-z0-9+/=]+( [\x20-\x7e]*)?"
+)
+EXPORT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
+AGE_RECIPIENT = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+REVIEWER_ADAPTERS = {"claude", "codex"}
+MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
+REVIEWER_PREFERENCE = re.compile(r"(claude|codex)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(low|medium|high)")
+
+GRANT_FIELDS = {
+    "caller_owner_id",
+    "caller_repository_id",
+    "refs",
+    "events",
+    "workflows",
+    "runner_environment",
+    "permissions",
+}
+GRANT_REF = re.compile(r"refs/(?:heads|tags|pull)/[A-Za-z0-9][A-Za-z0-9._/-]{0,254}")
+GRANT_WORKFLOW = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@(.+)")
+GRANT_EVENT = re.compile(r"[a-z_]{1,64}")
+RUNNER_ENVIRONMENTS = {"github-hosted", "self-hosted"}
+# The only permissions a grant may release, each for the one target repository. An allowlist: it
+# never admits `administration`, `secrets` or `workflows`, nor any organization-level permission.
+PERMISSIONS = {"contents", "packages"}
+LEVELS = {"read", "write"}
+
+
+def need(condition, reason):
+    if not condition:
+        raise Denied(403, reason)
+
+
+class UniqueLoader(yaml.SafeLoader):
+    # YAML 1.2 booleans, as the workflow reads the same document.
+    yaml_implicit_resolvers = {
+        key: [(tag, regex) for tag, regex in rules if tag != "tag:yaml.org,2002:bool"]
+        for key, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+
+
+UniqueLoader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|false)$"), list("tf"))
+
+
+def mapping(loader, node):
+    result = {}
+    for key, value in node.value:
+        name = loader.construct_object(key)
+        need(isinstance(name, str) and name not in result, "scope")
+        result[name] = loader.construct_object(value)
+    return result
+
+
+UniqueLoader.add_constructor(UniqueLoader.DEFAULT_MAPPING_TAG, mapping)
+
+
+def signers(data):
+    """Validated `config/allowed_signers` bytes: plain keys limited to the scope namespace."""
+    need(isinstance(data, bytes) and 0 < len(data) <= 65536, "signers")
+    lines = data.removesuffix(b"\n").split(b"\n")
+    need(all(SIGNER_LINE.fullmatch(line) for line in lines), "signers")
+    need(any(line and not line.startswith(b"#") for line in lines), "signers")
+    return data if data.endswith(b"\n") else data + b"\n"
+
+
+def signed(raw, signature, allowed_signers):
+    """Require an admitted signer's signature over exactly `raw`, before anything parses it."""
+    need(isinstance(raw, bytes) and 0 < len(raw) <= 16384, "scope")
+    need(isinstance(signature, bytes) and 0 < len(signature) <= 16384, "signature")
+    with tempfile.TemporaryDirectory(prefix="infra-scope-") as area:
+        admitted, detached = Path(area) / "allowed_signers", Path(area) / "scope.sig"
+        admitted.write_bytes(allowed_signers)
+        detached.write_bytes(signature)
+        found = subprocess.run(
+            ["ssh-keygen", "-Y", "find-principals", "-f", str(admitted), "-s", str(detached)],
+            capture_output=True,
+            timeout=15,
+        )
+        need(found.returncode == 0, "signature")
+        principals = found.stdout.decode("utf-8", "replace").splitlines()
+        need(0 < len(principals) <= 32, "signature")
+        need(
+            any(
+                subprocess.run(
+                    ["ssh-keygen", "-Y", "verify", "-f", str(admitted), "-I", principal]
+                    + ["-n", NAMESPACE, "-s", str(detached)],
+                    input=raw,
+                    capture_output=True,
+                    timeout=15,
+                ).returncode
+                == 0
+                for principal in principals
+            ),
+            "signature",
+        )
+
+
+def strings(value, valid, limit=32):
+    """A nonempty list of at most `limit` distinct strings that each satisfy `valid`."""
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= limit
+        and all(isinstance(item, str) and valid(item) for item in value)
+        and len(value) == len(set(value))
+    )
+
+
+def valid_ref(ref):
+    return bool(GRANT_REF.fullmatch(ref)) and all(part not in {"", ".", ".."} for part in ref.split("/"))
+
+
+def valid_workflow(workflow):
+    match = GRANT_WORKFLOW.fullmatch(workflow)
+    return match is not None and valid_ref(match[1])
+
+
+def valid_permissions(permissions):
+    return (
+        isinstance(permissions, dict)
+        and bool(permissions)
+        and all(
+            name in PERMISSIONS and isinstance(level, str) and level in LEVELS for name, level in permissions.items()
+        )
+    )
+
+
+def valid_grant(grant):
+    return (
+        isinstance(grant, dict)
+        and set(grant) == GRANT_FIELDS
+        and all(
+            isinstance(grant[name], str) and ID.fullmatch(grant[name])
+            for name in ("caller_owner_id", "caller_repository_id")
+        )
+        and strings(grant["refs"], valid_ref)
+        and strings(grant["events"], GRANT_EVENT.fullmatch)
+        and strings(grant["workflows"], valid_workflow)
+        and isinstance(grant["runner_environment"], str)
+        and grant["runner_environment"] in RUNNER_ENVIRONMENTS
+        and valid_permissions(grant["permissions"])
+    )
+
+
+def valid_exports(exports):
+    return (
+        isinstance(exports, dict)
+        and len(exports) <= 64
+        and all(
+            isinstance(name, str)
+            and EXPORT_NAME.fullmatch(name)
+            and (recipients is None or recipients == [] or strings(recipients, AGE_RECIPIENT.fullmatch, 64))
+            for name, recipients in exports.items()
+        )
+    )
+
+
+def valid_reviewer(reviewer):
+    return (
+        isinstance(reviewer, dict)
+        and set(reviewer) == {"adapter", "model"}
+        and isinstance(reviewer["adapter"], str)
+        and reviewer["adapter"] in REVIEWER_ADAPTERS
+        and isinstance(reviewer["model"], str)
+        and bool(MODEL.fullmatch(reviewer["model"]))
+    )
+
+
+def frontmatter(raw):
+    """The YAML header and the prose of a scope document."""
+    need(isinstance(raw, bytes) and 0 < len(raw) <= 16384, "scope")
+    try:
+        match = re.fullmatch(r"---\r?\n(.*?)\r?\n---\r?\n(.+)", raw.decode("utf-8"), re.DOTALL)
+        header = yaml.load(match[1], Loader=UniqueLoader) if match else None
+    except (yaml.YAMLError, ValueError, RecursionError):
+        raise Denied(403, "scope") from None
+    if match is None or not isinstance(header, dict):
+        raise Denied(403, "scope")
+    return header, match[2]
+
+
+def document(raw, expected):
+    """The frontmatter of a scope document the workflow would accept for `expected`."""
+    header, prose = frontmatter(raw)
+    need(
+        type(header.get("schema_version")) is int
+        and header["schema_version"] in {1, 2, 3}
+        and FIELDS <= set(header) <= FIELDS | OPTIONAL_FIELDS,
+        "scope",
+    )
+    need(
+        IDENTITY <= set(expected) <= IDENTITY | {"ref"}
+        and all(isinstance(value, str) and value and value == header.get(name) for name, value in expected.items()),
+        "context",
+    )
+    ref = header["ref"]
+    need(
+        bool(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", header["repository"]))
+        and header["repository"].split("/")[1] not in {".", ".."}
+        and all(ID.fullmatch(header[name]) for name in ("repository_id", "owner_id"))
+        and isinstance(ref, str)
+        and bool(re.fullmatch(r"refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*", ref))
+        and all(part not in {"", ".", ".."} for part in ref.split("/"))
+        and not ref.endswith(".lock")
+        and isinstance(header["environment"], str)
+        and header["infrastructure_path"] == "infra"
+        and ("exports" not in header or valid_exports(header["exports"]))
+        and ("reviewer" not in header or valid_reviewer(header["reviewer"]))
+        and ("reviewers" not in header or "reviewer" not in header)
+        and ("reviewers" not in header or strings(header["reviewers"], REVIEWER_PREFERENCE.fullmatch, 1 << 14))
+        and bool(prose.strip()),
+        "scope",
+    )
+    declared = header.get("grants", [])
+    need(
+        "grants" not in header
+        or (isinstance(declared, list) and 1 <= len(declared) <= 32 and all(valid_grant(grant) for grant in declared)),
+        "grants",
+    )
+    return header
+
+
+def scope(files, allowed_signers, expected):
+    """The verified frontmatter of the `(scope, signature)` pair read from a branch head."""
+    raw, signature = files
+    signed(raw, signature, allowed_signers)
+    return document(raw, expected)
+
+
+def covers(grant, claims, permissions):
+    """Whether this one grant admits the verified job for every requested permission."""
+    return (
+        grant["caller_owner_id"] == claims["repository_owner_id"]
+        and grant["caller_repository_id"] == claims["repository_id"]
+        and claims["ref"] in grant["refs"]
+        and claims["event_name"] in grant["events"]
+        and claims["workflow_ref"] in grant["workflows"]
+        and claims["runner_environment"] == grant["runner_environment"]
+        and all(grant["permissions"].get(name) in {level, "write"} for name, level in permissions.items())
+    )

@@ -15,11 +15,28 @@ NAMESPACE = "infra-workflows-scope"
 # `environment` is ignored and `infrastructure_path` is always `infra`: a consumer has
 # one root. Already-signed scopes carry both, so both stay required fields.
 FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
-OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers"}
+OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers", "grants"}
 EXPORT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
 REVIEWER_ADAPTERS = {"claude", "codex"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 SCOPE_PATH = "infra/scope.md"
+# `grants` lets named jobs of other repositories ask the broker for a token of this one. The
+# workflow only validates the field; the broker reads and enforces it (docs/broker.md).
+GRANT_FIELDS = {
+    "caller_owner_id",
+    "caller_repository_id",
+    "refs",
+    "events",
+    "workflows",
+    "runner_environment",
+    "permissions",
+}
+GRANT_REF = re.compile(r"refs/(?:heads|tags|pull)/[A-Za-z0-9][A-Za-z0-9._/-]{0,254}")
+GRANT_WORKFLOW = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@(.+)")
+GRANT_EVENT = re.compile(r"[a-z_]{1,64}")
+GRANT_RUNNER_ENVIRONMENTS = {"github-hosted", "self-hosted"}
+# An allowlist: never `administration`, `secrets` or `workflows`, nor an organization-level permission.
+GRANT_PERMISSIONS = {"contents", "packages"}
 
 
 JOB_CONTEXT = frozenset({"repository", "repository_id", "owner_id"})
@@ -94,6 +111,54 @@ def parse_reviewers(entries):
     return entries
 
 
+def _grant_ref(ref):
+    return bool(GRANT_REF.fullmatch(ref)) and all(part not in {"", ".", ".."} for part in ref.split("/"))
+
+
+def _grant_workflow(workflow):
+    match = GRANT_WORKFLOW.fullmatch(workflow)
+    return match is not None and _grant_ref(match[1])
+
+
+def _grant_list(value, valid):
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= 32
+        and all(isinstance(item, str) and valid(item) for item in value)
+        and len(value) == len(set(value))
+    )
+
+
+def parse_grants(grants):
+    """Validate optional `grants` frontmatter: which jobs of other repositories may get which token."""
+    require(isinstance(grants, list) and 1 <= len(grants) <= 32, "expected a nonempty grants list")
+    for grant in grants:
+        require(isinstance(grant, dict) and set(grant) == GRANT_FIELDS, "invalid scope grant fields")
+        require(
+            all(
+                isinstance(grant[name], str) and re.fullmatch(r"[1-9][0-9]{0,19}", grant[name])
+                for name in ("caller_owner_id", "caller_repository_id")
+            ),
+            "numeric grant caller owner and repository IDs required",
+        )
+        require(_grant_list(grant["refs"], _grant_ref), "invalid grant refs; list exact refs")
+        require(_grant_list(grant["events"], GRANT_EVENT.fullmatch), "invalid grant events")
+        require(_grant_list(grant["workflows"], _grant_workflow), "invalid grant workflows; list exact workflow refs")
+        runner = grant["runner_environment"]
+        require(isinstance(runner, str) and runner in GRANT_RUNNER_ENVIRONMENTS, "invalid grant runner_environment")
+        permissions = grant["permissions"]
+        require(
+            isinstance(permissions, dict)
+            and bool(permissions)
+            and all(
+                name in GRANT_PERMISSIONS and isinstance(level, str) and level in {"read", "write"}
+                for name, level in permissions.items()
+            ),
+            "unsupported grant permissions; contents and packages at read or write",
+        )
+    return grants
+
+
 def document(raw, expected, required=JOB_CONTEXT):
     require(isinstance(raw, bytes) and 0 < len(raw) <= 16384, "scope exceeds review budget or is empty")
     try:
@@ -148,6 +213,8 @@ def document(raw, expected, required=JOB_CONTEXT):
     if "reviewers" in header:
         require("reviewer" not in header, "choose reviewer or reviewers")
         header["reviewers"] = parse_reviewers(header["reviewers"])
+    if "grants" in header:
+        header["grants"] = parse_grants(header["grants"])
     require(bool(match[2].strip()), "scope permission document is empty")
     return header, text
 
