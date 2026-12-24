@@ -8,9 +8,9 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from shared import sops, state_codec
-from shared.git_state import GitState, private_write
-from shared.job import guarded, output
+from infra_workflow import sops, state_codec
+from infra_workflow.git_state import GitState, private_write
+from infra_workflow.job import guarded, output
 
 
 def main():

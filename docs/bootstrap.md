@@ -132,8 +132,9 @@ addresses from the OpenTofu lockfile to either `env` or `oidc` variables:
 }
 ```
 
-Keep `integrations/github` out of these files (`shared/providers.py` rejects it
-there). Ordinary consumers use `config/github-provider.sops.json`.
+Keep `integrations/github` out of these files
+(`components/workflow/infra_workflow/providers.py` rejects it there). Ordinary
+consumers use `config/github-provider.sops.json`.
 
 Each profile holds exactly one nonempty map, `env` or `oidc`, validated when
 that provider is selected by a consumer's lockfile. Each value is a nonblank
@@ -146,9 +147,9 @@ reads the file fails on a selected profile that breaks these rules.
 
 ### GitHub provider optional permissions
 
-By default, `jobs/github-provider` requests only `Secrets`, `Environments`, and
-`Administration` (`read` in `plans-preview`, `write` in `apply`) when minting
-an `integrations/github` token. Tenants whose consumers manage GitHub Pages
+By default, `components/workflow/jobs/github-provider` requests only `Secrets`,
+`Environments`, and `Administration` (`read` in `plans-preview`, `write` in
+`apply`) when minting an `integrations/github` token. Tenants whose consumers manage GitHub Pages
 (`github_repository_pages`) can opt in to additional repository permissions in
 `config/settings.json`:
 
@@ -396,9 +397,9 @@ An explicit list authorizes its adapter/model pairs. Use `allowed` for
 additional pairs a signed scope may select.
 
 To inherit the order above from `SHARED_REVIEWERS` in
-[shared/config.py](../shared/config.py), omit `defaults` and the single
-selection fields (`adapter`, `model`, `base_url`, `auth`). If `allowed` is
-present, only matching shared pairs are inherited. An empty intersection
+[components/workflow/infra_workflow/config.py](../components/workflow/infra_workflow/config.py),
+omit `defaults` and the single selection fields (`adapter`, `model`,
+`base_url`, `auth`). If `allowed` is present, only matching shared pairs are inherited. An empty intersection
 fails closed when the gate needs that default. An inherited entry without a
 configured credential or keyless endpoint is skipped. Supply credentials for
 every explicit choice. Existing single selections stay single until migrated.

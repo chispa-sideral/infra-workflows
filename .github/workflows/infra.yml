@@ -77,13 +77,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: github-provider
-        uses: $/jobs/github-provider
+        uses: $/components/workflow/jobs/github-provider
         with:
           access: read
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
       - id: gate
-        uses: $/jobs/review-gate
+        uses: $/components/workflow/jobs/review-gate
         with:
           phase: source
         env:
@@ -127,7 +127,7 @@ jobs:
           path: _consumer
           persist-credentials: false
       - id: github-provider
-        uses: $/jobs/github-provider
+        uses: $/components/workflow/jobs/github-provider
         with:
           access: read
           allow-provider: 'true'
@@ -136,7 +136,7 @@ jobs:
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
       - id: preview
-        uses: $/jobs/plans-preview
+        uses: $/components/workflow/jobs/plans-preview
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
           INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
@@ -171,13 +171,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: github-provider
-        uses: $/jobs/github-provider
+        uses: $/components/workflow/jobs/github-provider
         with:
           access: read
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
       - id: gate
-        uses: $/jobs/review-gate
+        uses: $/components/workflow/jobs/review-gate
         with:
           phase: effects
         env:
@@ -224,7 +224,7 @@ jobs:
           path: _consumer
           persist-credentials: false
       - id: github-provider
-        uses: $/jobs/github-provider
+        uses: $/components/workflow/jobs/github-provider
         with:
           access: write
           allow-provider: 'true'
@@ -233,7 +233,7 @@ jobs:
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
       - id: apply
-        uses: $/jobs/apply
+        uses: $/components/workflow/jobs/apply
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
           INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
@@ -250,7 +250,7 @@ jobs:
       actions: read
       pull-requests: write
     steps:
-      - uses: $/jobs/report
+      - uses: $/components/workflow/jobs/report
         env:
           INFRA_STAGES: ${{ toJSON(needs) }}
   failure-diagnostics:
@@ -262,13 +262,13 @@ jobs:
       contents: read
     steps:
       - id: github-provider
-        uses: $/jobs/github-provider
+        uses: $/components/workflow/jobs/github-provider
         continue-on-error: true
         with:
           access: read
         env:
           INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
-      - uses: $/jobs/failure-diagnostics
+      - uses: $/components/workflow/jobs/failure-diagnostics
         continue-on-error: true
         env:
           GH_TOKEN: ''
