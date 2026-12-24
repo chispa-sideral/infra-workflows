@@ -145,7 +145,10 @@ jobs fail at bootstrap. See
 **Broker image.** The broker is released separately from the workflow: a
 `broker-vMAJOR.MINOR.PATCH` tag publishes
 `ghcr.io/chispa-sideral/infra-workflows-broker` with build provenance, and
-operators deploy the digest that run reports. Protect the `broker-v*` tag
+operators deploy the digest that run reports. A release candidate is tagged
+`broker-vMAJOR.MINOR.PATCH-rc.N` (for example `broker-v0.1.0-rc.1`) and
+published under its own image tag, leaving `broker-vMAJOR.MINOR.PATCH` free
+for the final release. Protect the `broker-v*` tag
 namespace with a tag ruleset, like `v2` and `v2-rc`.
 
 ## v1.7.1 — explicit Tailscale opt-in

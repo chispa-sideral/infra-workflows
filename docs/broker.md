@@ -215,17 +215,22 @@ the service, its image build and this contract.
 6. **Image.** Each `broker-vMAJOR.MINOR.PATCH` tag of this repository
    publishes `ghcr.io/chispa-sideral/infra-workflows-broker` with a build
    provenance attestation, using only the workflow's own token
-   ([`broker-image.yml`](../.github/workflows/broker-image.yml)). Deploy the
-   digest that run reports, never a tag, after verifying it:
+   ([`broker-image.yml`](../.github/workflows/broker-image.yml)). A release
+   candidate is tagged `broker-vMAJOR.MINOR.PATCH-rc.N` and published as image
+   tag `MAJOR.MINOR.PATCH-rc.N`, so trying a candidate on staging does not use
+   up the final version's tag. No other tag name publishes. Deploy the digest
+   that run reports, never a tag, after verifying it:
    ```sh
    gh attestation verify oci://ghcr.io/chispa-sideral/infra-workflows-broker@sha256:DIGEST \
      --repo chispa-sideral/infra-workflows
    ```
    The first publish creates the package as private. Make it public once in
    the package's settings and confirm that an anonymous `docker pull` by digest
-   works before relying on it. Cloud Run pulls from Artifact Registry, so reach
-   the image through an Artifact Registry remote repository for `ghcr.io` or
-   copy it there by digest. To build it yourself instead:
+   works before relying on it. Cloud Run deploys a public GitHub Container
+   Registry image directly, so give it the `ghcr.io/...@sha256:DIGEST`
+   reference. Pulling through an Artifact Registry remote repository for
+   `ghcr.io`, or copying the image there by digest, is optional; it can
+   improve deployment availability. To build the image yourself instead:
    `docker build components/broker`.
 7. **Service.** Create the Cloud Run service with these settings:
 
