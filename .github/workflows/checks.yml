@@ -58,11 +58,14 @@ jobs:
             [ "$status" = 401 ] && break
             sleep 1
           done
+          health=$(curl --silent --output health.json --write-out '%{http_code}' http://127.0.0.1:8080/health || true)
           docker logs broker
           docker rm --force broker
           # A started broker refuses a token it cannot verify, in its own words.
           [ "$status" = 401 ]
           grep --quiet '"invalid_token"' answer.json
+          [ "$health" = 200 ]
+          [ "$(cat health.json)" = '{"status":"ok"}' ]
       - name: The image carries the signature verifier the broker calls
         run: docker run --rm infra-broker:check sh -c 'command -v ssh-keygen'
       - name: Refuse to start on an invalid configuration

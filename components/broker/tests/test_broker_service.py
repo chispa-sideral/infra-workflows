@@ -409,6 +409,27 @@ class ApplicationTests(unittest.TestCase):
             payload = service.application(broker, environ, lambda status, headers: responses.append((status, headers)))
         return responses[0][0], dict(responses[0][1]), json.loads(b"".join(payload)), log.getvalue()
 
+    def test_health_answers_without_reading_the_request_or_reaching_the_broker(self):
+        cloud, responses = FakeCloud(), []
+        broker = service.Broker(configuration(), cloud)
+        # No body stream or token: reading either would fail the request.
+        environ = {"PATH_INFO": "/health", "REQUEST_METHOD": "GET"}
+        with patch.object(service, "verify") as verify, patch.object(service.sys, "stderr", StringIO()) as log:
+            payload = service.application(broker, environ, lambda status, headers: responses.append((status, headers)))
+        self.assertEqual(b"".join(payload), b'{"status":"ok"}')
+        headers = [("Content-Type", "application/json"), ("Cache-Control", "no-store"), ("Content-Length", "15")]
+        self.assertEqual(responses, [("200 OK", headers)])
+        self.assertEqual((log.getvalue(), cloud.calls, verify.call_count), ("", [], 0))
+
+    def test_health_is_not_found_for_any_method_but_get(self):
+        cloud = FakeCloud()
+        broker = service.Broker(configuration(), cloud)
+        for method in ("POST", "HEAD", "PUT", "DELETE", "OPTIONS"):
+            with self.subTest(method=method), patch.object(service, "verify") as verify:
+                status, _, answer, _ = self.call("/health", method, broker=broker)
+                self.assertEqual((status[:3], answer), ("404", {"error": "not_found"}))
+                self.assertEqual((cloud.calls, verify.call_count), ([], 0))
+
     def test_requests_outside_the_post_endpoints_or_with_a_bad_body_are_refused(self):
         for arguments, status, error in [
             ({"method": "GET"}, "404 Not Found", "not_found"),
