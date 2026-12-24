@@ -18,10 +18,15 @@ from .providers import fetch_token, valid_value
 # job runs at. A caller passes the broker's location, but cannot choose it: a broker decides the
 # state repository and its scope signers, so a value that is not listed for the job's own ref is
 # refused before any token is requested, and a production job never accepts the staging broker.
-# The digests keep the operator's cloud identifiers out of this public repository. Empty until
-# the operator deploys each broker and commits its digest; see
+# The digests keep the operator's cloud identifiers out of this public repository. A ref's set
+# is empty until the operator deploys that broker and commits its digest; see
 # docs/broker.md#publish-the-broker-location.
-TRUSTED_BROKERS = {"refs/tags/v2-rc": frozenset(), "refs/tags/v2": frozenset()}
+TRUSTED_BROKERS = {
+    # The staging broker, which serves test tenants only.
+    "refs/tags/v2-rc": frozenset({"57f28ee62d44067a152599121f01c0f98460eb4827f91781e75faaa12f679a89"}),
+    # No production broker is deployed yet, so no job called at `v2` can bootstrap.
+    "refs/tags/v2": frozenset(),
+}
 # `job.workflow_ref` of a managed job: owner, repository, this workflow file, then the ref.
 WORKFLOW_REF = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/\.github/workflows/infra\.yml@(.+)")
 FIELDS = {"url", "audience", "workload_identity_provider", "service_account", "nonce"}

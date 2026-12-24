@@ -48,6 +48,13 @@ class ConfigurationTests(unittest.TestCase):
                 with self.assertRaisesRegex(Rejected, "not trusted by this workflow release"):
                     select()
 
+    def test_no_committed_digest_is_trusted_under_more_than_one_ref(self):
+        listed = [digest for digests in broker_client.TRUSTED_BROKERS.values() for digest in digests]
+        for value in listed:
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+        # The staging broker's location is never also a production one, nor the reverse.
+        self.assertEqual(len(listed), len(set(listed)))
+
     def test_a_managed_job_trusts_only_the_brokers_listed_for_its_own_ref(self):
         with patch.object(broker_client, "TRUSTED_BROKERS", TRUST):
             self.assertEqual(
