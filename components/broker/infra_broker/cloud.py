@@ -170,17 +170,24 @@ class Cloud:
         )
         return commit
 
-    def config_files(self, token, repository, names=CONFIG_FILES):
+    def config_files(self, token, repository, names=CONFIG_FILES, refusal=None):
         """The named `config/` files at one commit of the protected `main` branch.
 
         The branch is resolved once and every file is read from that commit's tree, as ordinary
-        file entries only, so one request never mixes two commits or follows a symlink.
+        file entries only, so one request never mixes two commits or follows a symlink. An entry
+        that is not an ordinary bounded file is an upstream failure, or a `403` named `refusal`
+        for a caller that reports what a repository holds as a refusal.
         """
+
+        def ordinary(condition):
+            if not condition:
+                raise Denied(403, refusal) if refusal else Denied(502, "upstream")
+
         commit = self._head(token, repository, "main")
         upstream(commit is not None)
         directory = self._tree(token, repository, commit).get("config", {})
         # A submodule entry would name another repository's commit, not a directory of this one.
-        upstream(not directory or (directory.get("type") == "tree" and directory.get("mode") == "040000"))
+        ordinary(not directory or (directory.get("type") == "tree" and directory.get("mode") == "040000"))
         blobs = self._tree(token, repository, directory.get("sha"))
         files = {}
         for name in names:
@@ -188,8 +195,8 @@ class Cloud:
             if entry is None:
                 continue
             size = entry.get("size")
-            upstream(entry.get("mode") == "100644" and entry.get("type") == "blob" and type(size) is int)
-            upstream(size <= CONFIG_FILE_LIMIT)
+            ordinary(entry.get("mode") == "100644" and entry.get("type") == "blob" and type(size) is int)
+            ordinary(size <= CONFIG_FILE_LIMIT)
             status, blob = self._github("GET", f"repos/{repository}/git/blobs/{entry['sha']}", token, limit=1 << 19)
             upstream(status == 200 and blob.get("encoding") == "base64" and isinstance(blob.get("content"), str))
             files[name] = base64.b64decode(blob["content"])

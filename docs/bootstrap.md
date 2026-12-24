@@ -42,14 +42,19 @@ git push -u origin state
    The broker mints every state-repository token from it, read-only except for
    `apply`, so no separate state-reader App is needed.
 2. **Org Provider App** (only when consumers use the `integrations/github`
-   OpenTofu provider): register a private GitHub App with `Secrets`,
-   `Environments` and `Administration` read/write (plus any
-   [opt-in permission](#github-provider-optional-permissions)), installed on
-   the consumer repositories and **never** on `OWNER/infra-state`. The same App
-   serves [tokens for another repository](broker.md#tokens-for-another-repository):
-   a repository that declares `grants` needs the App installed on it with
-   `Contents: Read` and every permission its grants release. A tenant that
-   only grants such tokens registers the App with those permissions alone.
+   OpenTofu provider, or a repository
+   [grants tokens to other repositories](broker.md#tokens-for-another-repository)):
+   register a private GitHub App, installed on those repositories and
+   **never** on `OWNER/infra-state`.
+   - For `integrations/github`: `Secrets`, `Environments` and `Administration`
+     read/write (plus any
+     [opt-in permission](#github-provider-optional-permissions)), installed on
+     the consumer repositories.
+   - For grants: `Contents: Read` and every permission a grant releases,
+     installed on each repository that declares `grants`.
+
+   A tenant with only one of the two uses registers the App with that use's
+   permissions alone.
 3. **Give the broker operator a private key of each App**: generate one in
    the App's settings for this purpose. The operator
    [imports it into Cloud KMS](broker.md#deploy) and records the App's Client

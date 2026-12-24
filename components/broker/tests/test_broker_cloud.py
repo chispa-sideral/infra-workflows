@@ -197,6 +197,20 @@ class CloudTests(unittest.TestCase):
         self.tree(entries)
         commit, files = self.cloud.config_files("state-token", "tenant/infra-state", ("allowed_signers",))
         self.assertEqual((commit, files), (COMMIT, {"allowed_signers": b"allowed_signers"}))
+        # A caller that reports repository facts as refusals names the refusal; an API failure stays upstream.
+        signers = entry | {"path": "allowed_signers", "sha": "4" * 40}
+        for changed in ({"mode": "120000"}, {"type": "tree", "mode": "040000"}, {"size": cloud.CONFIG_FILE_LIMIT + 1}):
+            self.tree([signers | changed])
+            for refusal, expected in (("signers", (403, "signers")), (None, (502, "upstream"))):
+                with self.subTest(changed=changed, refusal=refusal), self.assertRaises(Denied) as denied:
+                    self.cloud.config_files("state-token", "tenant/infra-state", ("allowed_signers",), refusal)
+                self.assertEqual((denied.exception.status, denied.exception.category), expected)
+        self.tree([signers])
+        blob = ("GET", cloud.GITHUB + "repos/tenant/infra-state/git/blobs/" + "4" * 40)
+        self.answers[blob] = (500, b"")
+        with self.assertRaises(Denied) as denied:
+            self.cloud.config_files("state-token", "tenant/infra-state", ("allowed_signers",), "signers")
+        self.assertEqual((denied.exception.status, denied.exception.category), (502, "upstream"))
 
     def test_a_reader_is_a_read_token_for_one_repository_by_name_with_its_id(self):
         grant = {

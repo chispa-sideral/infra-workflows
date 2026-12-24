@@ -12,7 +12,7 @@ inputs:
     default: 'contents: read'
 outputs:
   token:
-    description: Installation token for that one repository, masked in logs and revoked when the job ends
+    description: Installation token for that one repository, masked in logs; the post step revokes it as a best effort
 runs:
   using: node24
   main: main.mjs

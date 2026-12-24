@@ -266,8 +266,8 @@ class Hub:
             raise Denied(403, "scope")
         return self.branches[(repository.lower(), branch)]
 
-    def config_files(self, token, repository, names):
-        self.calls.append(("config", token, repository, names))
+    def config_files(self, token, repository, names, refusal):
+        self.calls.append(("config", token, repository, names, refusal))
         return COMMIT, {name: self.signers[repository] for name in names if repository in self.signers}
 
     def installation_token(self, app, repository, permissions, *, repository_id=None, owner_id=None):
@@ -342,7 +342,7 @@ class GithubTokenTests(SignedTests):
             {"IvOtherProvider", "IvOtherState", "IvSecondState"},
         )
         self.assertIn(
-            ("config", "reader:IvOtherState:other/infra-state", "other/infra-state", ("allowed_signers",)),
+            ("config", "reader:IvOtherState:other/infra-state", "other/infra-state", ("allowed_signers",), "signers"),
             self.hub.calls,
         )
         self.assertIn(("scope", "reader:IvOtherProvider:other/shared", "Other/Shared", "main"), self.hub.calls)
@@ -467,7 +467,13 @@ class GithubTokenTests(SignedTests):
         # The owner's default App found the ID; the entry's own App then reads the scope.
         self.assertIn(("scope", "reader:IvSecondProvider:other/second", "other/second", "main"), self.hub.calls)
         self.assertIn(
-            ("config", "reader:IvSecondState:other/second-state", "other/second-state", ("allowed_signers",)),
+            (
+                "config",
+                "reader:IvSecondState:other/second-state",
+                "other/second-state",
+                ("allowed_signers",),
+                "signers",
+            ),
             self.hub.calls,
         )
         # The owner's default signer does not sign for the second trust domain, nor the reverse.
@@ -482,6 +488,16 @@ class GithubTokenTests(SignedTests):
             scope([grant()], repository="other/unserved", repository_id="791"), "other/unserved", signer=self.second
         )
         self.denied("target", repository="other/unserved")
+
+    def test_entries_that_share_a_state_repository_under_another_spelling_are_one_state_repository(self):
+        shared = tenant("Other/Infra-State", "IvOtherState", "IvOtherProvider")
+        entries = {"777": tenant("other/infra-state", "IvOtherState", "IvOtherProvider"), "777/790": shared}
+        for order in (list(entries), list(reversed(entries))):
+            tenants = {"456": configuration()["tenants"]["456"]} | {key: entries[key] for key in order}
+            self.broker = service.Broker(configuration() | {"tenants": tenants}, self.hub)
+            with self.subTest(order=order):
+                self.assertEqual(self.request(), {"token": "ghs_minted"})
+                self.assertEqual([call[1] for call in self.hub.calls if call[0] == "reader"].count("IvOtherState"), 1)
 
     def test_grants_come_from_the_signed_scope_of_the_admitted_branch(self):
         production = {"ref": "refs/heads/production"}

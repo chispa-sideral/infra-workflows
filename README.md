@@ -21,7 +21,7 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
    age-keygen -o recovery.agekey
    age-keygen -y recovery.agekey   # recovery_recipient (used in .sops.yaml and settings.json)
    ```
-2. Create a private GitHub App (the State App) installed **only** on `OWNER/infra-state` with `Contents: Read & Write`. If consumers use the `integrations/github` provider, create a second App (the Org Provider App) installed on the consumer repositories and never on `OWNER/infra-state`. The broker operator imports both private keys into Cloud KMS; no copy stays anywhere else.
+2. Create a private GitHub App (the State App) installed **only** on `OWNER/infra-state` with `Contents: Read & Write`. If consumers use the `integrations/github` provider, or a repository [grants tokens to other repositories](docs/usage.md#grants-to-other-repositories), create a second App (the Org Provider App) installed on those repositories and never on `OWNER/infra-state`. The broker operator imports both private keys into Cloud KMS; no copy stays anywhere else.
 3. Populate `config/` on `OWNER/infra-state` `main`:
    - `config/allowed_signers`: SSH public keys allowed to sign consumer scopes (`<name> namespaces="infra-workflows-scope" ssh-ed25519 ...`).
    - `config/settings.json`:
@@ -74,7 +74,7 @@ A job can read or write another repository, in its own organization or another o
 2. Its tenant's Org Provider App is installed on it with `Contents: Read` and the granted permissions.
 3. The calling job, with `id-token: write`, uses `chispa-sideral/infra-workflows/.github/actions/github-token@v2` with `broker: ${{ vars.INFRA_BROKER }}` and `repository: OWNER/NAME`, and passes its `token` output to `actions/checkout` or `git`.
 
-The token is for that one repository, lasts at most an hour and is revoked when the job ends. See [access to another repository](docs/usage.md#access-to-another-repository).
+The token is for that one repository and lasts at most an hour; the action revokes it when the job ends, as a best effort. See [access to another repository](docs/usage.md#access-to-another-repository).
 
 ## Documentation
 

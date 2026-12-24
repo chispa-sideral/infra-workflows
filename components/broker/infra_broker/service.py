@@ -281,21 +281,20 @@ class Broker:
             (entry["state_repository"].lower(), json.dumps(entry["state_app"], sort_keys=True)): entry
             for entry in entries.values()
         }
-        state_reader = None
-        for entry in states.values():
-            candidate, state_id = self.cloud.reader(entry["state_app"], entry["state_repository"], owner)
+        readers = {}
+        for key, entry in states.items():
+            readers[key], state_id = self.cloud.reader(entry["state_app"], entry["state_repository"], owner)
             allow(state_id != repository_id, "state_repository")
-            if (entry["state_repository"], entry["state_app"]) == (tenant["state_repository"], tenant["state_app"]):
-                state_reader = candidate
-        allow(state_reader is not None, "target")
-        return owner, repository_id, tenant, reader, state_reader
+        own = (tenant["state_repository"].lower(), json.dumps(tenant["state_app"], sort_keys=True))
+        allow(own in readers, "target")
+        return owner, repository_id, tenant, reader, readers[own]
 
     def _granted(self, claims, repository, permissions, context):
         owner, repository_id, tenant, reader, state_reader = self._target(repository)
         facts = self.cloud.repository(reader, repository)
         allow((facts["id"], facts["owner_id"]) == (repository_id, owner), "target")
         context.update(target_owner_id=owner, target_repository_id=repository_id)
-        _, config = self.cloud.config_files(state_reader, tenant["state_repository"], ("allowed_signers",))
+        _, config = self.cloud.config_files(state_reader, tenant["state_repository"], ("allowed_signers",), "signers")
         signers = grants.signers(config.get("allowed_signers"))
         identity = {"repository": facts["full_name"], "repository_id": repository_id, "owner_id": owner}
         # The default branch's signed scope names the admitted branch; that branch's own signed

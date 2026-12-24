@@ -102,12 +102,16 @@ OIDC token; there are no patterns.
 
 | Field | Matches |
 | --- | --- |
-| `caller_owner_id`, `caller_repository_id` | The caller's numeric owner and repository IDs, as quoted strings. Names are not used, so a rename or transfer changes nothing. |
+| `caller_owner_id`, `caller_repository_id` | The caller's numeric owner and repository IDs, as quoted strings. A rename changes neither; a transfer to another owner changes the owner ID. |
 | `refs` | The token's `ref`, such as `refs/heads/main` or `refs/tags/v1`. |
 | `events` | The token's `event_name`. |
-| `workflows` | The token's `workflow_ref`: `OWNER/REPO/.github/workflows/FILE@REF`, the workflow the run started from. It contains the caller's current name, so sign the scope again after the caller is renamed. |
+| `workflows` | The token's `workflow_ref`: `OWNER/REPO/.github/workflows/FILE@REF`, the workflow the run started from. It contains the caller's current owner and repository names. |
 | `runner_environment` | `github-hosted` or `self-hosted`. |
 | `permissions` | What the job may request: `contents` and `packages`, each `read` or `write`. A job may ask for less. |
+
+After the caller is renamed, update `workflows`; after it is transferred,
+update `workflows` and `caller_owner_id`. Either way sign the scope again:
+until then the grant matches nothing.
 
 A list holds 1 to 32 distinct entries and a scope 1 to 32 grants. One grant
 must cover the whole request; grants are not added together. A `write` is

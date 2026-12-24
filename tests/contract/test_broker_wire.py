@@ -579,6 +579,8 @@ class SharedRuleTests(unittest.TestCase):
         }
         for name, (raw, expected) in documents.items():
             for context in (identity, identity | {"ref": "refs/heads/main"}, identity | {"repository_id": "790"}):
+                # Acceptance is what is compared: each side refuses in its own way (the workflow
+                # may raise something other than `Rejected`), and a refusal on either side grants nothing.
                 verdicts = []
                 for validate in (lambda: signed_scope.document(raw, context)[0], lambda: grants.document(raw, context)):
                     try:

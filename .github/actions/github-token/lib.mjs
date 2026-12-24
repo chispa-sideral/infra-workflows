@@ -224,8 +224,12 @@ export async function main({ env, fetch, write, trusted = TRUSTED_BROKERS, appen
       // Saved first: from here the post step revokes the token however the job ends.
       append(env.GITHUB_STATE, `token=${token}\n`);
     } catch {
-      await revoke(fetch, token);
-      throw new Refused('could not save the token for revocation; it was revoked and is not returned');
+      // Without saved state there is no post step for this token, so it is not handed out.
+      const revoked = await revoke(fetch, token);
+      throw new Refused(
+        'could not save the token for the post step; it is not returned and ' +
+          (revoked ? 'was revoked' : 'could not be revoked, so it expires within an hour of its issue'),
+      );
     }
     append(env.GITHUB_OUTPUT, `token=${token}\n`);
     return true;

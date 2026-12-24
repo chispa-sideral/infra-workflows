@@ -28,6 +28,8 @@ function world(overrides = {}) {
     requests: [],
     lines: [],
     files: [],
+    // Every line written and every file append, in the order they happened.
+    sequence: [],
     answers: {
       sts: () => answer(200, { access_token: 'federated-access' }),
       identity: () => answer(200, { token: 'google-identity' }),
@@ -58,10 +60,14 @@ function world(overrides = {}) {
     if (target.hostname === 'api.github.com') return run.answers.revoke();
     return run.answers.broker();
   };
-  run.write = (line) => run.lines.push(line);
+  run.write = (line) => {
+    run.lines.push(line);
+    run.sequence.push(line);
+  };
   run.append = (file, text) => {
     if (overrides.failing === file) throw new Error('disk full: ' + text);
     run.files.push([file, text]);
+    run.sequence.push(`${file} << ${text.trim()}`);
   };
   run.main = () => main({ env: run.env, fetch: run.fetch, write: run.write, trusted: run.trusted, append: run.append });
   return run;
@@ -102,6 +108,11 @@ test('a granted request sends the job identity through Google to the broker and 
   assert.deepEqual(JSON.parse(broker.body), { repository: 'other/shared', permissions: { contents: 'read', packages: 'write' } });
   assert.ok(run.requests.every((request) => request.redirect === 'error'));
   // Masked, then saved for the post step, then handed out; every credential is masked on arrival.
+  assert.deepEqual(run.sequence.slice(-3), [
+    '::add-mask::ghs_installation',
+    'state-file << token=ghs_installation',
+    'output-file << token=ghs_installation',
+  ]);
   assert.deepEqual(run.files, [['state-file', 'token=ghs_installation\n'], ['output-file', 'token=ghs_installation\n']]);
   assert.deepEqual(
     run.lines,
@@ -229,8 +240,16 @@ test('a token that cannot be saved for the post step is revoked at once and not 
   assert.deepEqual([revocation.url, revocation.method], ['https://api.github.com/installation/token', 'DELETE']);
   assert.equal(revocation.headers.Authorization, 'Bearer ghs_installation');
   assert.deepEqual(run.files, []);
-  assert.equal(run.lines.at(-1), '::error::could not save the token for revocation; it was revoked and is not returned');
+  assert.equal(run.lines.at(-1), '::error::could not save the token for the post step; it is not returned and was revoked');
   assert.deepEqual(printedOutsideMasks(run), []);
+  // The report says what happened to the token, not what was attempted.
+  const stranded = world({ failing: 'state-file', answers: { revoke: () => answer(503, null) } });
+  assert.equal(await stranded.main(), false);
+  assert.equal(
+    stranded.lines.at(-1),
+    '::error::could not save the token for the post step; it is not returned and could not be revoked, so it expires within an hour of its issue',
+  );
+  assert.deepEqual([stranded.files, printedOutsideMasks(stranded)], [[], []]);
   // A token already saved is the post step's to revoke, whatever happens to the output.
   const saved = world({ failing: 'output-file' });
   assert.equal(await saved.main(), false);
