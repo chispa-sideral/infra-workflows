@@ -8,21 +8,33 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from infra_workflow import sops, state_codec
+from infra_workflow import broker_client, sops, state_codec
 from infra_workflow.git_state import GitState, private_write
 from infra_workflow.job import guarded, output
 
 
 def main():
     env = os.environ
+    # The broker names the tenant's state repository and mints a read-only token for it; no age key.
+    grant = broker_client.call("/v1/state-reader", broker_client.reader(env.get("INFRA_BROKER", "")), env, {})
+    try:
+        target, snapshot = read(env, grant)
+    finally:
+        broker_client.revoke(grant["state_token"])
+    output("path", str(target))
+    output("commit", snapshot.commit)
+    output("blob", snapshot.blob)
+
+
+def read(env, grant):
     with TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="read-state-") as workspace:
         root = Path(workspace)
         store = GitState(
             root / "git",
             env["GITHUB_REPOSITORY_ID"],
             env["GITHUB_REPOSITORY"],
-            state_repository=env["INFRA_STATE_REPOSITORY"],
-            token=env["INFRA_STATE_READ_TOKEN"],
+            state_repository=grant["state_repository"],
+            token=grant["state_token"],
         )
         snapshot = store.snapshot(env.get("INFRA_STATE_COMMIT", ""))
         encrypted = store.read(snapshot)
@@ -32,9 +44,7 @@ def main():
             raw = state_codec.decrypt_state(sops.binary(root), encrypted, env["INFRA_PROJECT_AGE_KEY"])
         target = Path(env["RUNNER_TEMP"]) / (root.name + ".tfstate")
         private_write(target, raw)
-    output("path", str(target))
-    output("commit", snapshot.commit)
-    output("blob", snapshot.blob)
+    return target, snapshot
 
 
 if __name__ == "__main__":

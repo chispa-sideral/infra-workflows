@@ -32,11 +32,12 @@ working in this project makes the change directly in the affected
 This covers the tenant side of the product:
 
 - the state repository's `config/` on `main`: shared provider logins, admitted
-  signers, `settings.json`, the reviewer and GitHub-provider credentials;
-- `.sops.yaml` recipients and re-encryption, including onboarding or removing a
-  consumer repository's recipient;
+  signers, `settings.json`, the reviewer credentials and the
+  [key registry](broker.md#tenant-key-registry) that admits each repository;
+- `.sops.yaml` recipients and re-encryption of `config/`, and admitting or
+  removing a consumer repository in the key registry;
 - the state repository itself, its rulesets and `state` branch, its GitHub
-  Apps, and the tenant-level `INFRA_BOOTSTRAP` and state-reader secrets;
+  Apps, and the tenant's registration with the [token broker](broker.md);
 - bootstrapping a state repository for a new organization or trust domain.
 
 The consumer keeps what it owns: its `infra/` root, signed scope, calling

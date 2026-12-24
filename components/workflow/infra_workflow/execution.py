@@ -87,7 +87,9 @@ class Executor:
             state_repository=bootstrap.state_repository,
             token=env["INFRA_STATE_TOKEN"],
         )
-        self.identity_key = bootstrap.state_age_key
+        require(bootstrap.state_age_key, "this job holds no state identity")
+        # Decryption also accepts the identity a rotation is moving away from; encryption never does.
+        self.identity_key = bootstrap.state_identities
         self.executable = sops.binary(self.scratch)
         self.initial = None
         from . import state_codec
@@ -140,9 +142,14 @@ class Executor:
         providers = self.prepared["specification"].get("providers", [])
         self.provider_credentials, use_oidc, files = {}, False, {}
         if providers:
-            payload = self.config.provider_payload(self.phase, self.executable, self.identity_key)
+            payload = self.config.provider_payload(self.phase, self.executable, self.bootstrap.config_age_key)
             self.provider_credentials, use_oidc, files = login(
-                payload, providers, self.repository, self.bootstrap.state_repository, self.env
+                payload,
+                providers,
+                self.repository,
+                self.bootstrap.state_repository,
+                self.env,
+                self.bootstrap.reserved_audiences,
             )
         redaction.protect_credentials(self.provider_credentials)
         environment = process_environment(self.env) | self.provider_credentials

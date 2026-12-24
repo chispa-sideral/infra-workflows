@@ -1,5 +1,5 @@
 name: review-gate
-description: Read-only source or effects review through the configured reviewer adapter
+description: Read-only source or effects review by the configured reviewer CLI in a filtered child process
 inputs:
   phase:
     description: Review phase (source or effects)
@@ -46,6 +46,8 @@ runs:
         CODEX_API_KEY: ''
       with:
         node-version: '24'
+    # Runs the reviewer too. Its CLI is a child process with an allowlisted environment; a JavaScript
+    # reviewer action would receive the job's OIDC request variables whatever its step `env` says.
     - id: prepare
       shell: bash
       if: success()
@@ -53,60 +55,6 @@ runs:
         INFRA_REVIEW_PHASE: ${{ inputs.phase }}
         INFRA_REVIEW_FILE: ${{ inputs.phase == 'effects' && format('{0}/review.json', steps.review.outputs.download-path) || '' }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" prepare
-    - id: claude
-      if: success() && steps.prepare.outputs.adapter == 'claude'
-      uses: anthropics/claude-code-action/base-action@f431adaf77e0fecf918431e75a2b5b45b85af002 # v1.0.283
-      env:
-        NODE_VERSION: '22'
-        GH_TOKEN: ''
-        INFRA_BOOTSTRAP: ''
-        INFRA_STATE_TOKEN: ''
-        HOME: ${{ steps.prepare.outputs.claude_home }}
-        CLAUDE_CONFIG_DIR: ${{ steps.prepare.outputs.claude_config_dir }}
-        ANTHROPIC_BASE_URL: ${{ steps.prepare.outputs.anthropic_base_url }}
-        ANTHROPIC_AUTH_TOKEN: ''
-        ANTHROPIC_CUSTOM_HEADERS: ''
-      with:
-        claude_code_oauth_token: ${{ steps.prepare.outputs.claude_oauth_token }}
-        anthropic_api_key: ${{ steps.prepare.outputs.anthropic_api_key }}
-        prompt: ${{ steps.prepare.outputs.prompt }}
-        claude_args: ${{ steps.prepare.outputs.claude_args }}
-        settings: '{"disableAllHooks":true}'
-    - id: codex
-      if: success() && steps.prepare.outputs.adapter == 'codex' && steps.prepare.outputs.codex_custom != 'true'
-      uses: openai/codex-action@v1
-      env:
-        GH_TOKEN: ''
-        INFRA_BOOTSTRAP: ''
-        INFRA_STATE_TOKEN: ''
-      with:
-        openai-api-key: ${{ steps.prepare.outputs.openai_api_key }}
-        prompt-file: ${{ steps.prepare.outputs.prompt_file }}
-        output-schema-file: ${{ steps.prepare.outputs.schema_file }}
-        model: ${{ steps.prepare.outputs.model }}
-        sandbox: read-only
-        safety-strategy: read-only
-    - if: success() && steps.prepare.outputs.adapter == 'codex' && steps.prepare.outputs.codex_custom == 'true'
-      shell: bash
-      env:
-        GH_TOKEN: ''
-        INFRA_BOOTSTRAP: ''
-        INFRA_STATE_TOKEN: ''
-        OPENAI_API_KEY: ''
-        CODEX_API_KEY: ''
-      run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_RUNTIME_TOKEN npm install -g @openai/codex
-    - id: codex-custom
-      if: success() && steps.prepare.outputs.adapter == 'codex' && steps.prepare.outputs.codex_custom == 'true'
-      shell: bash
-      env:
-        GH_TOKEN: ''
-        INFRA_BOOTSTRAP: ''
-        INFRA_STATE_TOKEN: ''
-        OPENAI_API_KEY: ''
-        CODEX_API_KEY: ''
-        INFRA_REVIEW_AREA: ${{ steps.prepare.outputs.area }}
-        INFRA_REVIEW_MODEL: ${{ steps.prepare.outputs.model }}
-      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" run-codex
     - id: decision
       shell: bash
       if: success()
@@ -116,14 +64,6 @@ runs:
         INFRA_REVIEW_PHASE: ${{ inputs.phase }}
         INFRA_REVIEW_AREA: ${{ steps.prepare.outputs.area }}
         INFRA_REVIEW_PACKET_SHA256: ${{ steps.prepare.outputs.packet_sha256 }}
-        INFRA_REVIEW_ADAPTER: ${{ steps.prepare.outputs.adapter }}
-        INFRA_REVIEW_MODEL: ${{ steps.prepare.outputs.model }}
-        INFRA_CLAUDE_OUTPUT: ${{ steps.claude.outputs.structured_output }}
-        INFRA_CLAUDE_CONCLUSION: ${{ steps.claude.outputs.conclusion }}
-        INFRA_CLAUDE_SESSION: ${{ steps.claude.outputs.session_id }}
-        INFRA_CODEX_CUSTOM: ${{ steps.prepare.outputs.codex_custom }}
-        INFRA_CODEX_OUTPUT: ${{ steps.codex.outputs.final-message }}
-        INFRA_CODEX_CONCLUSION: ${{ steps.prepare.outputs.codex_custom == 'true' && steps.codex-custom.outcome || steps.codex.outcome }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/review.py" decide
     - if: always() && steps.prepare.outputs.area != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

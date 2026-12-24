@@ -326,8 +326,8 @@ class GitHubProviderSettingsTests(unittest.TestCase):
                 self.assertEqual(parse_settings(raw).github_provider_permissions, ())
         settings = json.dumps({"github_provider": {"permissions": ["pages"]}}).encode()
         self.assertEqual(parse_settings(settings).github_provider_permissions, ("pages",))
-        cfg = load_config(_FakeStore({"allowed_signers": SIGNERS, "settings.json": settings}))
-        self.assertEqual(cfg.github_provider_permissions, ("pages",))
+        # The broker grants the opt-in; the workflow only checks that tenant settings stay well formed.
+        load_config(_FakeStore({"allowed_signers": SIGNERS, "settings.json": settings}))
 
     def test_invalid_github_provider_settings_rejected(self):
         for block in [

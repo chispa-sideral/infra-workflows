@@ -1,18 +1,12 @@
 name: Read infrastructure state
 description: Fetch and decrypt the caller repository's state into this job
 inputs:
-  app-client-id:
-    description: Client ID of the read-only state App
-    required: true
-  app-private-key:
-    description: Private key of the read-only state App
+  broker:
+    description: Broker location (vars.INFRA_BROKER); the calling job needs id-token write permission
     required: true
   age-key:
     description: Project age identity
     required: true
-  state-repository:
-    description: Private state repository (owner/repo)
-    default: ''
   commit:
     description: Exact state Git commit, or the current state branch when empty
     default: ''
@@ -29,27 +23,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - id: target
-      shell: bash
-      env:
-        INPUT_STATE_REPO: ${{ inputs.state-repository }}
-        DEFAULT_OWNER: ${{ github.repository_owner }}
-      run: |
-        set -euo pipefail
-        repo="${INPUT_STATE_REPO:-${DEFAULT_OWNER}/infra-state}"
-        [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ ]]
-        owner="${repo%%/*}"
-        name="${repo#*/}"
-        [[ $name != "." && $name != ".." ]]
-        printf 'repository=%s\nowner=%s\nrepo=%s\n' "$repo" "$owner" "$name" >> "$GITHUB_OUTPUT"
-    - id: login
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-      with:
-        client-id: ${{ inputs.app-client-id }}
-        private-key: ${{ inputs.app-private-key }}
-        owner: ${{ steps.target.outputs.owner }}
-        repositories: ${{ steps.target.outputs.repo }}
-        permission-contents: read
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
         python-version: '3.12'
@@ -57,8 +30,7 @@ runs:
     - id: state
       shell: bash
       env:
-        INFRA_STATE_REPOSITORY: ${{ steps.target.outputs.repository }}
-        INFRA_STATE_READ_TOKEN: ${{ steps.login.outputs.token }}
+        INFRA_BROKER: ${{ inputs.broker }}
         INFRA_PROJECT_AGE_KEY: ${{ inputs.age-key }}
         INFRA_STATE_COMMIT: ${{ inputs.commit }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../../../components/workflow" uv run --no-config --script "$GITHUB_ACTION_PATH/read.py"

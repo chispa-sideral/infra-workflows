@@ -50,7 +50,7 @@ def protect_tree(value, name=""):
 
 
 def protect_bootstrap(raw):
-    """Mask bootstrap secret fields and derived plan key without masking public repository IDs."""
+    """Mask the brokered age identities and the derived plan key without masking public repository IDs."""
     if not raw:
         return
     try:
@@ -61,7 +61,7 @@ def protect_bootstrap(raw):
     if not isinstance(parsed, dict):
         protect(raw, mask=True)
         return
-    for key in ("state_age_key", "app_private_key"):
+    for key in ("state_age_key", "previous_state_age_key", "config_age_key"):
         protect(parsed.get(key), mask=True)
     age_key = parsed.get("state_age_key")
     if isinstance(age_key, str):

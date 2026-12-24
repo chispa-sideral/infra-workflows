@@ -242,15 +242,14 @@ committed file already holds the same values, it uploads nothing.
     if: github.event_name == 'push' && needs.infra.result == 'success' && needs.infra.outputs.state-commit != ''
     runs-on: ubuntu-24.04
     environment: production
-    permissions: {contents: read}
+    permissions: {contents: read, id-token: write}
     outputs:
       pending: ${{ steps.encrypt.outputs.pending }}
     steps:
       - id: state
-        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v1
+        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v2
         with:
-          app-client-id: ${{ vars.INFRA_STATE_READER_CLIENT_ID }}
-          app-private-key: ${{ secrets.INFRA_STATE_READER_PRIVATE_KEY }}
+          broker: ${{ vars.INFRA_BROKER }}
           age-key: ${{ secrets.INFRA_STATE_AGE_KEY }}
           commit: ${{ needs.infra.outputs.state-commit }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -445,13 +444,12 @@ target directory and renames it into place once the transfer succeeded.
     if: github.event_name == 'push' && needs.infra.result == 'success' && needs.infra.outputs.state-commit != ''
     runs-on: ubuntu-24.04
     environment: production
-    permissions: {contents: read}
+    permissions: {contents: read, id-token: write}
     steps:
       - id: state
-        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v1
+        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v2
         with:
-          app-client-id: ${{ vars.INFRA_STATE_READER_CLIENT_ID }}
-          app-private-key: ${{ secrets.INFRA_STATE_READER_PRIVATE_KEY }}
+          broker: ${{ vars.INFRA_BROKER }}
           age-key: ${{ secrets.INFRA_STATE_AGE_KEY }}
           commit: ${{ needs.infra.outputs.state-commit }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -8,7 +8,9 @@ and [SSH delivery](consumers/credentials.md#example-ssh-delivery-to-a-host),
 [Cloudflare](consumers/cloudflare.md),
 [deployments](consumers/deployment.md) and [Komodo](consumers/komodo.md).
 [Operator setup](bootstrap.md) covers state-repository setup, SOPS config, OIDC
-and custom runners. [Credentials and state encryption](machine-custody.md),
+and custom runners. [Token broker](broker.md) covers the service that releases
+each job's credentials: its configuration, deployment, key registry and
+recovery. [Credentials and state encryption](machine-custody.md),
 [OpenTofu execution](adapters.md), [execution references](execution-references.md)
 and [releases and migration](releases.md) describe their interfaces.
 [Verification](verification.md) owns the check command.

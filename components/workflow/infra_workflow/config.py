@@ -159,7 +159,6 @@ class TenantConfig:
     reviewer_adapters: dict[str, ReviewerAdapterConfig] = field(default_factory=dict)
     reviewer_defaults: tuple[str, ...] = ()
     inherited_reviewers: bool = False
-    github_provider_permissions: tuple[str, ...] = ()
 
     def preferences(self, requested):
         if isinstance(requested, list):
@@ -209,17 +208,17 @@ class TenantConfig:
             )
         return adapter, model, self.reviewer_endpoint(adapter)
 
-    def decrypt_json(self, filename, executable, state_age_key):
+    def decrypt_json(self, filename, executable, config_age_key):
         raw = self.files.get(filename)
         if raw is None:
             return None
-        decrypted = sops.decrypt_json(executable, raw, state_age_key)
+        decrypted = sops.decrypt_json(executable, raw, config_age_key)
         redaction.protect_tree(decrypted)
         return decrypted
 
-    def provider_payload(self, phase, executable, state_age_key):
+    def provider_payload(self, phase, executable, config_age_key):
         require(phase in {"preview", "apply"}, "invalid provider phase")
-        data = self.decrypt_json(f"providers-{phase}.sops.json", executable, state_age_key)
+        data = self.decrypt_json(f"providers-{phase}.sops.json", executable, config_age_key)
         if data is None:
             return b"{}"
         require(isinstance(data, dict), f"invalid providers-{phase}.sops.json")
@@ -390,5 +389,4 @@ def load_config(store, commit=""):
         reviewer_adapters=parsed.reviewer_adapters,
         reviewer_defaults=parsed.reviewer_defaults,
         inherited_reviewers=parsed.inherited_reviewers,
-        github_provider_permissions=parsed.github_provider_permissions,
     )

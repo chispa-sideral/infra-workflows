@@ -41,6 +41,23 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "invalid managed provider profiles"):
             self.select({"integrations/github": {"env": {"OTHER_TOKEN": "configured"}}})
 
+    def test_profile_cannot_ask_for_a_token_naming_a_broker_audience(self):
+        reserved = ("broker-audience", "https://iam.googleapis.com/projects/1/example")
+        file_profile = {"oidc": {"CREDENTIALS": "${SERVICE_FILE}"}, "token_file": "SERVICE_FILE"}
+        for audience in reserved:
+            for profile in [file_profile | {"audience": audience}, {"oidc": {"SERVICE_AUDIENCE": audience}}]:
+                with (
+                    self.subTest(profile=profile),
+                    self.assertRaisesRegex(Rejected, "reserved OIDC audience for example/service"),
+                ):
+                    login(json.dumps({self.provider: profile}).encode(), [self.provider], "o/p", "o/s", {}, reserved)
+        allowed = {self.provider: file_profile | {"audience": "service-audience"}}
+        _, use_oidc, files = login(json.dumps(allowed).encode(), [self.provider], "o/p", "o/s", {}, reserved)
+        self.assertEqual((use_oidc, list(files)), (False, ["SERVICE_FILE"]))
+        # A profile of a provider the reviewed lockfile does not select is never read.
+        unselected = {"example/other": {"oidc": {"OTHER_AUDIENCE": reserved[0]}}}
+        self.assertEqual(login(json.dumps(unselected).encode(), [self.provider], "o/p", "o/s", {}, reserved)[0], {})
+
     def test_profile_cannot_override_job_controls_or_another_selected_login(self):
         for name in [
             "PATH",

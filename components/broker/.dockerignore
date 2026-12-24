@@ -1,0 +1,5 @@
+# The image is built from this directory alone and receives only the service and its locked dependencies.
+*
+!infra_broker/*.py
+!pyproject.toml
+!uv.lock

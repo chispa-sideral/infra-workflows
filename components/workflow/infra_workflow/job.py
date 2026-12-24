@@ -20,6 +20,16 @@ def output(name, value):
         stream.write(name + "=" + value + "\n")
 
 
+CONFIG_CHANGED = "tenant configuration changed since the trust gate; re-run all jobs"
+
+
+def pinned_config_commit(config_commit, boot):
+    """The trust gate's config pin, which must be the commit the broker served this job from."""
+    require(bool(re.fullmatch(r"[0-9a-f]{40}", config_commit)), "pinned config commit required")
+    require(config_commit == boot.config_commit, CONFIG_CHANGED)
+    return config_commit
+
+
 def context(*, require_config_pin=True):
     from . import runtime
     from .config import load_config
@@ -30,9 +40,10 @@ def context(*, require_config_pin=True):
     boot = runtime.bootstrap(env)
     config_commit = env.get("INFRA_CONFIG_COMMIT", "")
     if require_config_pin:
-        require(bool(re.fullmatch(r"[0-9a-f]{40}", config_commit)), "pinned config commit required")
+        pinned_config_commit(config_commit, boot)
     else:
-        config_commit = ""
+        # The trust gate pins the commit the broker read the tenant's keys and settings from.
+        config_commit = boot.config_commit
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="infra-config-") as workspace:
         store = GitState(
             Path(workspace) / "git",
@@ -62,6 +73,7 @@ def failure_diagnostic(error):
             "run attempt changed; rerun the complete chain",
             "source review is absent or belongs to another source/run/attempt",
             "pinned config commit required",
+            CONFIG_CHANGED,
         }:
             return {"stage": "authorization"}
         return {"stage": "rejected"}
