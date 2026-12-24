@@ -552,7 +552,44 @@ project's own identity, and a self-managed state repository that passes no
   scheduled-destruction period, during which it can be restored. After a real
   loss: for an App, generate and import a new private key; for the config
   identity, follow [rotate keys](#rotate-keys) with the recovery identity; for a
-  state identity, the snapshot must be decrypted with the recovery identity as
-  above and encrypted again for a new identity. There is no command for that
-  re-encryption yet, so it is an administrator procedure with
-  [`state_codec.py`](../components/workflow/infra_workflow/state_codec.py).
+  state identity, wrap a new one as in the
+  [key registry](#tenant-key-registry), without `previous_age_key`, and
+  [re-encrypt the snapshot](#re-encrypt-a-state-snapshot) for it.
+
+### Re-encrypt a state snapshot
+
+Jobs move a snapshot to a new state identity themselves while the old one is
+still available ([rotate keys](#rotate-keys)). When it is not, an administrator
+holding another identity that decrypts the snapshot, normally the recovery
+identity, does it offline. With `age` and `sops` on `PATH`, no run of the
+repository in progress, `NEW_IDENTITY` holding the new state identity and the
+snapshot fetched as above:
+
+```sh
+PYTHONPATH=INFRA_WORKFLOWS_CHECKOUT/components/workflow \
+  uv run --with PyYAML==6.0.3 --with simplejson==3.20.2 --with cryptography==46.0.5 \
+  python -m infra_workflow.reencrypt snapshot.enc.tfstate \
+  --identity recovery.agekey \
+  --recipient "$(age-keygen -y <(printf '%s\n' "$NEW_IDENTITY"))" \
+  --recipient RECOVERY_RECIPIENT \
+  --recipient PROJECT_AGE_RECIPIENT \
+  --verify-identity <(printf '%s\n' "$NEW_IDENTITY") \
+  --output reencrypted.enc.tfstate
+```
+
+- **Recipients:** give one to three, the same ones the workflow uses: the new
+  state recipient, `recovery_recipient` when the tenant sets it, and the
+  project's `project-age-recipient` when it passes one. The result is encrypted
+  to exactly these; nothing carries over from the old snapshot.
+- **Result:** the same `.enc.tfstate` format with the same values encrypted.
+  `--verify-identity` is optional and makes the command decrypt the result with
+  that identity and compare it before writing. The output file has mode `0600`
+  and is replaced only on success. Decrypted state is neither printed nor
+  written to disk.
+- **Publish it:** commit the file over the snapshot at its existing path on the
+  state repository's `state` branch, as a normal fast-forward push with
+  administrator access, together with committing the new registry entry on
+  `main`. Then start a new run: plans made from the old snapshot are refused.
+  The next `apply` re-encrypts exports that use the default recipients.
+- **Old commits** on the `state` branch stay readable by the old identity. If it
+  may be exposed, also rotate the credentials the state contains.
