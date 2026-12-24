@@ -170,11 +170,13 @@ class ReencryptTests(unittest.TestCase):
     def test_misplaced_private_key_is_not_repeated(self):
         key = self.keys["new"][0].read_text().split()[-1]
         valid = [str(self.snapshot), "--recipient", *self.recipients("new"), "--output", str(self.output)]
+        before = set(self.work.iterdir())
         identity = ["--identity", str(self.keys["recovery"][0])]
         for name, extra in {
             "identity": ["--identity", key],
             "verification identity": [*identity, "--verify-identity", key],
             "extra argument": [*identity, key],
+            "output": [*identity, "--output", str(self.work / key)],
         }.items():
             with self.subTest(name):
                 printed = io.StringIO()
@@ -186,7 +188,7 @@ class ReencryptTests(unittest.TestCase):
                 self.assertNotEqual(status, 0)
                 self.assertIn("error: ", printed.getvalue())
                 self.assertNotIn(key, printed.getvalue())
-                self.assertFalse(self.output.exists())
+                self.assertEqual(set(self.work.iterdir()), before)
 
     def test_failed_replacement_leaves_no_partial_file(self):
         self.output.mkdir()

@@ -10,6 +10,7 @@ import tempfile
 
 from . import state_codec
 from .contracts import Rejected, require
+from .runtime import AGE_SECRET_PATTERN
 
 
 def read(path, role):
@@ -53,6 +54,7 @@ def arguments(argv):
 def main(argv=None):
     options = arguments(argv)
     try:
+        require(not AGE_SECRET_PATTERN.search(str(options.output)), "the output path is a private key")
         executable = shutil.which("sops")
         require(executable, "sops is not on PATH")
         encrypted = state_codec.reencrypt_state(
