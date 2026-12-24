@@ -8,7 +8,10 @@ import { appendFileSync } from 'node:fs';
 // own job at any ref, so it accepts every broker `TRUSTED_BROKERS` lists in
 // components/workflow/infra_workflow/broker_client.py. The contract suite fails unless the two
 // sets are equal; see docs/broker.md#publish-the-broker-location.
-export const TRUSTED_BROKERS = new Set(['57f28ee62d44067a152599121f01c0f98460eb4827f91781e75faaa12f679a89']);
+export const TRUSTED_BROKERS = new Set([
+  '57f28ee62d44067a152599121f01c0f98460eb4827f91781e75faaa12f679a89',
+  'b02e053d5382e4756837dc97a676cf6704925d12fd30737545a5bd384b8cb55d',
+]);
 
 const FIELDS = ['audience', 'nonce', 'service_account', 'url', 'workload_identity_provider'];
 const PROVIDER = /^projects\/[0-9]+\/locations\/global\/workloadIdentityPools\/[a-z0-9-]+\/providers\/[a-z0-9-]+$/;

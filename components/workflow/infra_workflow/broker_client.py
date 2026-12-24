@@ -25,8 +25,8 @@ from .providers import fetch_token, valid_value
 TRUSTED_BROKERS = {
     # The staging broker, which serves test tenants only.
     "refs/tags/v2-rc": frozenset({"57f28ee62d44067a152599121f01c0f98460eb4827f91781e75faaa12f679a89"}),
-    # No production broker is deployed yet, so no job called at `v2` can bootstrap.
-    "refs/tags/v2": frozenset(),
+    # The production broker.
+    "refs/tags/v2": frozenset({"b02e053d5382e4756837dc97a676cf6704925d12fd30737545a5bd384b8cb55d"}),
 }
 # `job.workflow_ref` of a managed job: owner, repository, this workflow file, then the ref.
 WORKFLOW_REF = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/\.github/workflows/infra\.yml@(.+)")
