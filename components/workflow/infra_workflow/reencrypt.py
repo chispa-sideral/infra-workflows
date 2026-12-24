@@ -12,6 +12,14 @@ from . import state_codec
 from .contracts import Rejected, require
 
 
+def read(path, role):
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        # The path may be a private key given in place of its file, so it is not repeated.
+        raise Rejected(f"cannot read the {role} file: {error.strerror}") from None
+
+
 def replace_file(path, contents):
     """Write through a private (0600) sibling file, so `path` holds either its old contents or all of the new."""
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
@@ -19,6 +27,7 @@ def replace_file(path, contents):
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(contents)
             stream.flush()
+            os.fchmod(stream.fileno(), 0o600)
             os.fsync(stream.fileno())
         os.replace(temporary, path)
     except BaseException:
@@ -35,7 +44,10 @@ def arguments(argv):
     )
     parser.add_argument("--verify-identity", type=Path, help="age identity file that must decrypt the result")
     parser.add_argument("--output", type=Path, required=True, help="file to write, replaced only on success")
-    return parser.parse_args(argv)
+    options, unexpected = parser.parse_known_args(argv)
+    if unexpected:
+        parser.error("unexpected arguments")
+    return options
 
 
 def main(argv=None):
@@ -45,14 +57,17 @@ def main(argv=None):
         require(executable, "sops is not on PATH")
         encrypted = state_codec.reencrypt_state(
             executable,
-            options.snapshot.read_bytes(),
-            options.identity.read_text(),
+            read(options.snapshot, "snapshot"),
+            read(options.identity, "identity").decode(),
             options.recipient,
-            options.verify_identity.read_text() if options.verify_identity else None,
+            read(options.verify_identity, "verification identity").decode() if options.verify_identity else None,
         )
         replace_file(options.output, encrypted)
-    except (Rejected, OSError) as error:
+    except Rejected as error:
         print(f"error: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"error: cannot run sops or write the output file: {error.strerror}", file=sys.stderr)
         return 1
     except (ValueError, LookupError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError):
         # These can quote the input they failed on.

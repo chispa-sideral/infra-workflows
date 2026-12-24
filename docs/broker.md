@@ -534,6 +534,7 @@ project's own identity, and a self-managed state repository that passes no
   administrator access to the state repository and the recovery identity,
   `sops decrypt` reads a config file, and the state codec reads a snapshot:
   ```sh
+  git -C STATE_REPOSITORY_CLONE fetch origin state
   git -C STATE_REPOSITORY_CLONE show origin/state:state/SNAPSHOT.enc.tfstate > snapshot.enc.tfstate
   umask 077
   PYTHONPATH=INFRA_WORKFLOWS_CHECKOUT/components/workflow RECOVERY_IDENTITY_FILE=recovery.agekey \
@@ -561,9 +562,10 @@ project's own identity, and a self-managed state repository that passes no
 Jobs move a snapshot to a new state identity themselves while the old one is
 still available ([rotate keys](#rotate-keys)). When it is not, an administrator
 holding another identity that decrypts the snapshot, normally the recovery
-identity, does it offline. With `age` and `sops` on `PATH`, no run of the
-repository in progress, `NEW_IDENTITY` holding the new state identity and the
-snapshot fetched as above:
+identity, does it offline. Let running workflow runs finish, fetch the current
+snapshot as above and hold the new state identity in `NEW_IDENTITY`. Then, in
+Bash with `age`, `sops` and `uv` on `PATH` (the command itself uses no network;
+`uv` downloads the three Python packages unless they are cached):
 
 ```sh
 PYTHONPATH=INFRA_WORKFLOWS_CHECKOUT/components/workflow \
@@ -586,10 +588,12 @@ PYTHONPATH=INFRA_WORKFLOWS_CHECKOUT/components/workflow \
   that identity and compare it before writing. The output file has mode `0600`
   and is replaced only on success. Decrypted state is neither printed nor
   written to disk.
-- **Publish it:** commit the file over the snapshot at its existing path on the
-  state repository's `state` branch, as a normal fast-forward push with
-  administrator access, together with committing the new registry entry on
-  `main`. Then start a new run: plans made from the old snapshot are refused.
-  The next `apply` re-encrypts exports that use the default recipients.
+- **Publish it:** on top of the `state` commit the snapshot was read from,
+  commit the file at the snapshot's existing path and push without force, with
+  administrator access. If the push is rejected, the branch has moved: fetch
+  the snapshot and re-encrypt again, so that newer state is not overwritten.
+  Commit the new registry entry on `main`, then start a new run: plans made
+  from the old snapshot are refused. The next `apply` re-encrypts exports that
+  use the default recipients.
 - **Old commits** on the `state` branch stay readable by the old identity. If it
   may be exposed, also rotate the credentials the state contains.

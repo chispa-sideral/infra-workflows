@@ -147,7 +147,7 @@ class ReencryptTests(unittest.TestCase):
             "no recipient": ([], {}),
             "empty recipient": ([""], {}),
             "duplicate recipient": (new * 2, {}),
-            "four recipients": (["age1" + char * 58 for char in "qpzr"], {}),
+            "four recipients": (self.recipients("old", "recovery", "new", "project"), {}),
             "private key as recipient": ([self.keys["new"][0].read_text().split()[-1]], {}),
             "bad checksum": ([new[0][:-1] + ("q" if new[0][-1] != "q" else "p")], {}),
             "identity that cannot decrypt": (new, {"identity": "project"}),
@@ -166,6 +166,27 @@ class ReencryptTests(unittest.TestCase):
                 self.assertIn("error: ", printed)
                 self.assertEqual(self.output.read_text(), "previous contents")
                 self.assertEqual({path.name for path in self.work.iterdir()}, {self.snapshot.name, self.output.name})
+
+    def test_misplaced_private_key_is_not_repeated(self):
+        key = self.keys["new"][0].read_text().split()[-1]
+        valid = [str(self.snapshot), "--recipient", *self.recipients("new"), "--output", str(self.output)]
+        identity = ["--identity", str(self.keys["recovery"][0])]
+        for name, extra in {
+            "identity": ["--identity", key],
+            "verification identity": [*identity, "--verify-identity", key],
+            "extra argument": [*identity, key],
+        }.items():
+            with self.subTest(name):
+                printed = io.StringIO()
+                with redirect_stdout(printed), redirect_stderr(printed):
+                    try:
+                        status = reencrypt.main(valid + extra)
+                    except SystemExit as stopped:
+                        status = stopped.code
+                self.assertNotEqual(status, 0)
+                self.assertIn("error: ", printed.getvalue())
+                self.assertNotIn(key, printed.getvalue())
+                self.assertFalse(self.output.exists())
 
     def test_failed_replacement_leaves_no_partial_file(self):
         self.output.mkdir()
