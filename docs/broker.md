@@ -534,6 +534,7 @@ project's own identity, and a self-managed state repository that passes no
   administrator access to the state repository and the recovery identity,
   `sops decrypt` reads a config file, and the state codec reads a snapshot:
   ```sh
+  git -C STATE_REPOSITORY_CLONE fetch origin state
   git -C STATE_REPOSITORY_CLONE show origin/state:state/SNAPSHOT.enc.tfstate > snapshot.enc.tfstate
   umask 077
   PYTHONPATH=INFRA_WORKFLOWS_CHECKOUT/components/workflow RECOVERY_IDENTITY_FILE=recovery.agekey \
@@ -552,7 +553,47 @@ project's own identity, and a self-managed state repository that passes no
   scheduled-destruction period, during which it can be restored. After a real
   loss: for an App, generate and import a new private key; for the config
   identity, follow [rotate keys](#rotate-keys) with the recovery identity; for a
-  state identity, the snapshot must be decrypted with the recovery identity as
-  above and encrypted again for a new identity. There is no command for that
-  re-encryption yet, so it is an administrator procedure with
-  [`state_codec.py`](../components/workflow/infra_workflow/state_codec.py).
+  state identity, wrap a new one as in the
+  [key registry](#tenant-key-registry), without `previous_age_key`, and
+  [re-encrypt the snapshot](#re-encrypt-a-state-snapshot) for it.
+
+### Re-encrypt a state snapshot
+
+Jobs move a snapshot to a new state identity themselves while the old one is
+still available ([rotate keys](#rotate-keys)). When it is not, an administrator
+holding another identity that decrypts the snapshot, normally the recovery
+identity, does it offline. Let running workflow runs finish, fetch the current
+snapshot as above and hold the new state identity in `NEW_IDENTITY`. Then, in
+Bash with `age`, `sops` and `uv` on `PATH` (the command itself uses no network;
+`uv` downloads the three Python packages unless they are cached):
+
+```sh
+PYTHONPATH=INFRA_WORKFLOWS_CHECKOUT/components/workflow \
+  uv run --with PyYAML==6.0.3 --with simplejson==3.20.2 --with cryptography==46.0.5 \
+  python -m infra_workflow.reencrypt snapshot.enc.tfstate \
+  --identity recovery.agekey \
+  --recipient "$(age-keygen -y <(printf '%s\n' "$NEW_IDENTITY"))" \
+  --recipient RECOVERY_RECIPIENT \
+  --recipient PROJECT_AGE_RECIPIENT \
+  --verify-identity <(printf '%s\n' "$NEW_IDENTITY") \
+  --output reencrypted.enc.tfstate
+```
+
+- **Recipients:** give one to three, the same ones the workflow uses: the new
+  state recipient, `recovery_recipient` when the tenant sets it, and the
+  project's `project-age-recipient` when it passes one. The result is encrypted
+  to exactly these; nothing carries over from the old snapshot.
+- **Result:** the same `.enc.tfstate` format with the same values encrypted.
+  `--verify-identity` is optional and makes the command decrypt the result with
+  that identity and compare it before writing. The output file has mode `0600`
+  and is replaced only on success. Decrypted state is neither printed nor
+  written to disk.
+- **Publish it:** on top of the `state` commit the snapshot was read from,
+  commit the file at the snapshot's existing path and push without force, with
+  administrator access. If the push is rejected, the branch has moved: fetch
+  the snapshot and re-encrypt again, so that newer state is not overwritten.
+  Commit the new registry entry on `main`, then start a new run: plans made
+  from the old snapshot are refused. The next `apply` re-encrypts exports that
+  use the default recipients.
+- **Old commits** on the `state` branch stay readable by the old identity. If it
+  may be exposed, also rotate the credentials the state contains.

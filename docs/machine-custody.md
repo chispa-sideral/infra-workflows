@@ -170,6 +170,13 @@ tenant's separate config identity and the optional `recovery_recipient`, not to
 any state identity. The recovery identity stays off every host and is the way
 to read tenant data [without the broker](broker.md#break-glass-recovery).
 
+When a repository's state identity is lost, or replaced without
+`previous_age_key`, an administrator moves its snapshot to new recipients with
+`python -m infra_workflow.reencrypt`. It runs offline with any identity that
+still decrypts the snapshot and keeps the format and the set of encrypted
+values; see [re-encrypt a state snapshot](broker.md#re-encrypt-a-state-snapshot)
+for the exact command.
+
 This SOPS layer is strictly internal to `infra-workflows` (`<state-repo>`
 `config/*.sops.json`, `state/*.enc.tfstate`, and
 `outputs/<repository-id>/*.sops.json`). When a consumer's signed scope declares

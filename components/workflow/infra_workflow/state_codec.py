@@ -120,7 +120,11 @@ def encrypt_state(executable, raw, view, age_recipients):
         "native OpenTofu state v4 is required",
     )
     recipients(age_recipients)
-    paths = list(sensitive_paths(state, view))
+    return seal(executable, state, list(sensitive_paths(state, view)), age_recipients)
+
+
+def seal(executable, state, paths, age_recipients):
+    """Encrypt the values at `paths` of a native state, which this modifies, and record them in the envelope."""
     values = {}
     for path in paths:
         container, key = slot(state, path)
@@ -214,3 +218,18 @@ def decrypt_state(executable, ciphertext, identity):
         container, key = slot(state, path)
         container[key] = load(plain["values"][json.dumps(path)])
     return encode(state) + b"\n"
+
+
+def reencrypt_state(executable, ciphertext, identity, age_recipients, new_identity=None):
+    """Encrypt a snapshot's own encrypted paths for other recipients, without an OpenTofu view.
+
+    `new_identity` proves the result: it must decrypt it to the same native state.
+    """
+    recipients(age_recipients)
+    raw = decrypt_state(executable, ciphertext, identity)
+    encrypted = seal(executable, load(raw), load(ciphertext)["encrypted_paths"], age_recipients)
+    if new_identity is not None:
+        require(
+            decrypt_state(executable, encrypted, new_identity) == raw, "re-encrypted state differs from the snapshot"
+        )
+    return encrypted
