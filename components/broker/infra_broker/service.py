@@ -1,4 +1,4 @@
-"""Broker policy and its two endpoints.
+"""Broker policy, its two credential endpoints and a shallow health check.
 
 Authority comes only from the verified token's claims, the operator's configuration and the
 tenant's protected registry. Nothing in the request body can widen what a job receives.
@@ -214,6 +214,9 @@ ROUTES = {"/v1/bootstrap": Broker.bootstrap, "/v1/state-reader": Broker.state_re
 
 def application(broker, environ, start_response):
     """WSGI entry. The log line carries the outcome and verified IDs; never a token, key or body."""
+    # Health answers before anything that reads the request or reaches the broker, and logs nothing.
+    if environ.get("PATH_INFO") == "/health" and environ.get("REQUEST_METHOD") == "GET":
+        return respond(start_response, 200, {"status": "ok"}, separators=(",", ":"))
     handler = ROUTES.get(environ.get("PATH_INFO"))
     # A path this service does not serve is caller-chosen text and stays out of the log.
     context = {"path": environ["PATH_INFO"] if handler else "unknown"}
@@ -231,7 +234,11 @@ def application(broker, environ, start_response):
         context["exception"] = type(error).__name__
         status, result = 500, {"error": "internal"}
     print(json.dumps(context | {"status": status, "error": result.get("error", "")}), file=sys.stderr, flush=True)
-    payload = json.dumps(result).encode()
+    return respond(start_response, status, result)
+
+
+def respond(start_response, status, result, **encoding):
+    payload = json.dumps(result, **encoding).encode()
     start_response(
         f"{status} {HTTPStatus(status).phrase}",
         [("Content-Type", "application/json"), ("Cache-Control", "no-store"), ("Content-Length", str(len(payload)))],

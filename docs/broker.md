@@ -19,7 +19,7 @@ The broker itself holds no secret:
 
 ## Endpoints
 
-Callers send `Authorization: Bearer <Google ID token>`, which Cloud Run checks
+Callers of the two `POST` endpoints send `Authorization: Bearer <Google ID token>`, which Cloud Run checks
 before the container starts, and the raw GitHub OIDC token in
 `X-GitHub-OIDC-Token`, which the broker verifies itself: `RS256` signature
 against GitHub's published keys, issuer, the broker's own audience, and the
@@ -55,6 +55,26 @@ broker creates the zero-byte object `leases/<owner_id>/<check_run_id>` with
 `ifGenerationMatch=0`; a second request for the same job execution, from
 anywhere, gets `409`. A lease is never released, so a bootstrap that fails
 after taking it needs the workflow run re-run.
+
+### Health check
+
+`GET /health` answers `200` with `Content-Type: application/json`,
+`Cache-Control: no-store` and the body `{"status":"ok"}`, for post-deploy
+checks and monitoring. Any other method on it answers `404`. A `200` writes no
+log line.
+
+The broker asks for no `X-GitHub-OIDC-Token` here, but Cloud Run still requires
+a Google ID token from a `roles/run.invoker` member (`--no-allow-unauthenticated`);
+never grant `allUsers` to expose it. The check is shallow: it calls neither KMS,
+Cloud Storage, GitHub nor its key endpoint, so `200` says only that the process
+is serving, which it does after `BROKER_CONFIG` passes validation. It does not
+say that a bootstrap would succeed.
+
+Do not configure a Cloud Run liveness probe on it. The broker has 8 worker
+threads, and each request blocks its thread on upstream calls. When all are
+busy a probe waits behind them, and a failed probe makes Cloud Run kill the
+instance (`SIGKILL`). A bootstrap killed after taking its lease cannot be
+retried: the workflow run has to be re-run.
 
 Refusals answer `{"error": "<category>"}` from a fixed list. The service logs
 the path, status, category and the verified owner, repository and check-run
@@ -236,7 +256,7 @@ the service, its image build and this contract.
 
    | Setting | Value |
    | --- | --- |
-   | Authentication | Required (`--no-allow-unauthenticated`); the IAM policy lists the invoker account as the only `roles/run.invoker` member and never `allUsers` |
+   | Authentication | Required (`--no-allow-unauthenticated`); the IAM policy lists exactly two `roles/run.invoker` members, the invoker account and the [Cloud Monitoring service agent](#monitor-the-service), and never `allUsers` |
    | Service account | The runtime account |
    | Image | The published image by digest |
    | Environment | `BROKER_CONFIG` set to the [configuration](#configuration) JSON |
@@ -245,8 +265,23 @@ the service, its image build and this contract.
    | Concurrency | `8` per instance, matching the service's worker threads |
    | Request timeout | `60` seconds |
    | Ingress | All; callers are GitHub-hosted runners |
+   | Liveness probe | None; see [health check](#health-check) |
 
    Check the result with `gcloud run services get-iam-policy`.
+
+### Monitor the service
+
+- **Uptime check.** Create a Cloud Monitoring HTTPS uptime check for
+  `GET /health` with Service Agent Authentication. Its requests carry an ID
+  token of
+  `service-PROJECT_NUMBER@gcp-sa-monitoring-notification.iam.gserviceaccount.com`,
+  where `PROJECT_NUMBER` is the monitoring project's. Grant that agent
+  `roles/run.invoker` on the broker service only. IAM does not limit it to
+  `/health`; the `POST` endpoints still require a valid GitHub OIDC token.
+  Each check can start an instance, but the minimum stays `0`.
+- **5xx alerting.** Create a log-based alert on the service's request logs for
+  `httpRequest.status>=500`. It covers upstream failures (`502`) and internal
+  errors (`500`), and errors Cloud Run answers itself.
 
 ### Publish the broker location
 
