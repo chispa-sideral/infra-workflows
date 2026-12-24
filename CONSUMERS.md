@@ -193,6 +193,7 @@ Notes on the example:
 
 - `read-state` takes no state repository: the broker selects the one your tenant registered for this repository. `INFRA_BROKER` is a variable, not a secret; a workflow release uses it only when it is the value the operator published.
 - `read-state` needs a Linux x64 runner. Its `path` output exists only in the job that ran it; its `commit` and `blob` outputs can cross jobs.
+- To check out or push to another repository from one of your own jobs, use the `github-token` action instead of a personal access token or deploy key; see [access to another repository](docs/usage.md#access-to-another-repository). The other repository must grant your job first in its own signed scope.
 - Set `with.tailscale: true` when the root needs the tenant’s tailnet. Preview and apply then join it as ephemeral nodes, using the `tailscale` block in the state repository’s `config/settings.json`. The default is `false`. The tenant binds GitHub OIDC to the caller identity and `job_workflow_ref`, with no static Tailscale secrets.
 - Set `with.tailscale-exit-node: true` to join and require the tenant’s configured exit node for both jobs; `tailscale: true` is not needed as well. The default is `false`. See [Tailscale connectivity](docs/bootstrap.md#tailscale-connectivity).
 - Grant `id-token: write` on the calling job, as in the example. Joining also needs a runner that can start `tailscaled`.

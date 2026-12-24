@@ -20,7 +20,8 @@ from .providers import fetch_token, valid_value
 # refused before any token is requested, and a production job never accepts the staging broker.
 # The digests keep the operator's cloud identifiers out of this public repository. A ref's set
 # is empty until the operator deploys that broker and commits its digest; see
-# docs/broker.md#publish-the-broker-location.
+# docs/broker.md#publish-the-broker-location. The `github-token` action holds a copy of every
+# digest listed here (.github/actions/github-token/lib.mjs); the contract suite keeps them equal.
 TRUSTED_BROKERS = {
     # The staging broker, which serves test tenants only.
     "refs/tags/v2-rc": frozenset({"57f28ee62d44067a152599121f01c0f98460eb4827f91781e75faaa12f679a89"}),

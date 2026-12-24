@@ -1,0 +1,19 @@
+name: GitHub token for another repository
+description: Exchange this job's GitHub OIDC identity at the broker for a short-lived token of a repository whose signed scope grants it
+inputs:
+  broker:
+    description: Broker location (vars.INFRA_BROKER); the calling job needs id-token write permission
+    required: true
+  repository:
+    description: The repository to access, as OWNER/NAME
+    required: true
+  permissions:
+    description: 'Permissions to request, one "name: level" per line; the repository must grant each'
+    default: 'contents: read'
+outputs:
+  token:
+    description: Installation token for that one repository, masked in logs; the post step revokes it as a best effort
+runs:
+  using: node24
+  main: main.mjs
+  post: post.mjs

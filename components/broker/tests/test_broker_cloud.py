@@ -18,6 +18,10 @@ def b64(data):
     return base64.b64encode(data).decode()
 
 
+def blob_id(raw):
+    return hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+
+
 def segment(value):
     return json.loads(base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)))
 
@@ -186,6 +190,161 @@ class CloudTests(unittest.TestCase):
                 self.tree([entry | changed])
         with self.assertRaises(Denied):
             self.tree([entry], truncated=True)
+
+    def test_a_named_config_file_is_read_from_the_same_resolved_commit(self):
+        entry = {"mode": "100644", "type": "blob", "size": 10}
+        entries = [entry | {"path": "allowed_signers", "sha": "4" * 40}, entry | {"path": "keys.json", "sha": "1" * 40}]
+        self.tree(entries)
+        commit, files = self.cloud.config_files("state-token", "tenant/infra-state", ("allowed_signers",))
+        self.assertEqual((commit, files), (COMMIT, {"allowed_signers": b"allowed_signers"}))
+        # A caller that reports repository facts as refusals names the refusal; an API failure stays upstream.
+        signers = entry | {"path": "allowed_signers", "sha": "4" * 40}
+        for changed in ({"mode": "120000"}, {"type": "tree", "mode": "040000"}, {"size": cloud.CONFIG_FILE_LIMIT + 1}):
+            self.tree([signers | changed])
+            for refusal, expected in (("signers", (403, "signers")), (None, (502, "upstream"))):
+                with self.subTest(changed=changed, refusal=refusal), self.assertRaises(Denied) as denied:
+                    self.cloud.config_files("state-token", "tenant/infra-state", ("allowed_signers",), refusal)
+                self.assertEqual((denied.exception.status, denied.exception.category), expected)
+        self.tree([signers])
+        blob = ("GET", cloud.GITHUB + "repos/tenant/infra-state/git/blobs/" + "4" * 40)
+        self.answers[blob] = (500, b"")
+        with self.assertRaises(Denied) as denied:
+            self.cloud.config_files("state-token", "tenant/infra-state", ("allowed_signers",), "signers")
+        self.assertEqual((denied.exception.status, denied.exception.category), (502, "upstream"))
+
+    def test_a_reader_is_a_read_token_for_one_repository_by_name_with_its_id(self):
+        grant = {
+            "token": "ghs_reader",
+            "permissions": {"contents": "read", "metadata": "read"},
+            "repositories": [{"id": 123, "full_name": "Tenant/Project"}],
+        }
+        sign = f"{cloud.KMS}{APP['kms_key_version']}:asymmetricSign"
+        self.answers[("POST", sign)] = (200, {"signature": b64(b"signature")})
+        installation = ("GET", cloud.GITHUB + "repos/tenant/project/installation")
+        self.answers[installation] = (200, {"id": 7, "account": {"id": 456}})
+        mint = ("POST", cloud.GITHUB + "app/installations/7/access_tokens")
+        self.answers[mint] = (201, grant)
+        self.assertEqual(self.cloud.reader(APP, "tenant/project", "456"), ("ghs_reader", "123"))
+        self.assertEqual(self.sent(*mint)[3], {"permissions": {"contents": "read"}, "repositories": ["project"]})
+        for name, installed, answer in [
+            ("another owner's installation", {"id": 7, "account": {"id": 999}}, grant),
+            ("no repository id", None, grant | {"repositories": [{"full_name": "tenant/project"}]}),
+            ("text repository id", None, grant | {"repositories": [{"id": "123", "full_name": "tenant/project"}]}),
+            ("another repository", None, grant | {"repositories": [{"id": 123, "full_name": "tenant/other"}]}),
+        ]:
+            self.answers[installation] = (200, installed or {"id": 7, "account": {"id": 456}})
+            self.answers[mint] = (201, answer)
+            with self.subTest(name), self.assertRaises(Denied):
+                self.cloud.reader(APP, "tenant/project", "456")
+
+    def test_repository_facts_are_the_ids_name_and_default_branch_github_reports(self):
+        url = cloud.GITHUB + "repos/tenant/project"
+        facts = {"id": 123, "full_name": "Tenant/Project", "default_branch": "main", "owner": {"id": 456}}
+        self.answers[("GET", url)] = (200, facts)
+        self.assertEqual(
+            self.cloud.repository("reader", "tenant/project"),
+            {"id": "123", "owner_id": "456", "full_name": "Tenant/Project", "default_branch": "main"},
+        )
+        self.assertEqual(self.sent("GET", url)[2]["Authorization"], "Bearer reader")
+        for name, answer in {
+            "not found": (404, {}),
+            "text id": (200, facts | {"id": "123"}),
+            "no owner": (200, {key: value for key, value in facts.items() if key != "owner"}),
+            "no default branch": (200, facts | {"default_branch": None}),
+        }.items():
+            self.answers[("GET", url)] = answer
+            with self.subTest(name), self.assertRaises(Denied) as denied:
+                self.cloud.repository("reader", "tenant/project")
+            self.assertEqual(denied.exception.status, 502)
+
+    def scope(self, branch="main", *, ref=None, root=None, infra=None, blobs=None, truncated=False):
+        """Answer a scope read of `tenant/project` and return what the broker reads."""
+        base = cloud.GITHUB + "repos/tenant/project/git/"
+        files = {"scope.md": b"scope bytes", "scope.md.sig": b"signature bytes"}
+        entries = [
+            {"path": name, "mode": "100644", "type": "blob", "size": len(raw), "sha": blob_id(raw)}
+            for name, raw in files.items()
+        ]
+        self.answers[("GET", base + "ref/heads/" + branch)] = ref or (
+            200,
+            {"ref": "refs/heads/" + branch, "object": {"type": "commit", "sha": COMMIT}},
+        )
+        root = [{"path": "infra", "mode": "040000", "type": "tree", "sha": CONFIG_TREE}] if root is None else root
+        self.answers[("GET", base + "trees/" + COMMIT)] = (200, {"tree": root, "truncated": truncated})
+        self.answers[("GET", base + "trees/" + CONFIG_TREE)] = (
+            200,
+            {"tree": entries if infra is None else infra, "truncated": False},
+        )
+        for name, raw in files.items():
+            answer = {"encoding": "base64", "content": base64.encodebytes(raw).decode()}
+            self.answers[("GET", base + "blobs/" + blob_id(raw))] = (200, answer | (blobs or {}).get(name, {}))
+        self.requests.clear()
+        return self.cloud.scope_files("reader", "tenant/project", branch)
+
+    def test_a_scope_and_its_signature_are_read_from_one_resolved_branch_head(self):
+        self.assertEqual(self.scope(), (b"scope bytes", b"signature bytes"))
+        base = cloud.GITHUB + "repos/tenant/project/git/"
+        self.assertEqual(
+            [request[1].removeprefix(base) for request in self.requests],
+            [
+                "ref/heads/main",
+                "trees/" + COMMIT,
+                "trees/" + CONFIG_TREE,
+                "blobs/" + blob_id(b"scope bytes"),
+                "blobs/" + blob_id(b"signature bytes"),
+            ],
+        )
+        self.assertEqual(self.scope("release/2.x"), (b"scope bytes", b"signature bytes"))
+
+    def test_a_branch_or_tree_that_holds_no_ordinary_scope_pair_is_refused_as_the_repositorys_fact(self):
+        entry = {"path": "scope.md", "mode": "100644", "type": "blob", "size": 11, "sha": blob_id(b"scope bytes")}
+        signature = entry | {"path": "scope.md.sig", "size": 15, "sha": blob_id(b"signature bytes")}
+        for name, arguments in {
+            "no such branch": {"ref": (404, {})},
+            "no infra directory": {"root": []},
+            "infra is a file": {"root": [{"path": "infra", "mode": "100644", "type": "blob", "sha": CONFIG_TREE}]},
+            "infra is a submodule": {
+                "root": [{"path": "infra", "mode": "160000", "type": "commit", "sha": CONFIG_TREE}]
+            },
+            "truncated root": {"truncated": True},
+            "no scope": {"infra": [signature]},
+            "no signature": {"infra": [entry]},
+            "symlinked scope": {"infra": [entry | {"mode": "120000"}, signature]},
+            "oversized scope": {"infra": [entry | {"size": cloud.SCOPE_FILE_LIMIT + 1}, signature]},
+            "empty signature": {"infra": [entry, signature | {"size": 0}]},
+        }.items():
+            with self.subTest(name), self.assertRaises(Denied) as denied:
+                self.scope(**arguments)
+            self.assertEqual((denied.exception.status, denied.exception.category), (403, "scope"))
+        for branch in ("", "../main", "main/../other", "main?ref=x", "-x", "a" * 256):
+            with self.subTest(branch=branch), self.assertRaises(Denied) as denied:
+                self.cloud.scope_files("reader", "tenant/project", branch)
+            self.assertEqual((denied.exception.status, denied.exception.category), (403, "scope"))
+
+    def test_an_answer_that_is_not_the_object_the_tree_names_is_an_upstream_failure(self):
+        entry = {"path": "scope.md", "mode": "100644", "type": "blob", "size": 11, "sha": blob_id(b"scope bytes")}
+        signature = entry | {"path": "scope.md.sig", "size": 15, "sha": blob_id(b"signature bytes")}
+        other = {"ref": "refs/heads/main2", "object": {"type": "commit", "sha": COMMIT}}
+        for name, arguments in {
+            "another ref answered": {"ref": (200, other)},
+            "a tag object answered": {
+                "ref": (200, {"ref": "refs/heads/main", "object": {"type": "tag", "sha": COMMIT}})
+            },
+            "malformed commit id": {
+                "ref": (200, {"ref": "refs/heads/main", "object": {"type": "commit", "sha": "main"}})
+            },
+            "ref lookup failed": {"ref": (500, {})},
+            "duplicate entries": {"infra": [entry, entry, signature]},
+            "nested path": {"infra": [entry | {"path": "x/scope.md"}, signature]},
+            "malformed blob id": {"infra": [entry | {"sha": "scope"}, signature]},
+            "size differs": {"infra": [entry | {"size": 12}, signature]},
+            "content differs": {"blobs": {"scope.md": {"content": b64(b"other bytes")}}},
+            "not base64": {"blobs": {"scope.md": {"content": "scope bytes!"}}},
+            "another encoding": {"blobs": {"scope.md.sig": {"encoding": "utf-8"}}},
+        }.items():
+            with self.subTest(name), self.assertRaises(Denied) as denied:
+                self.scope(**arguments)
+            self.assertEqual((denied.exception.status, denied.exception.category), (502, "upstream"))
 
 
 class TransportTests(unittest.TestCase):

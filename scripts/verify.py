@@ -73,6 +73,8 @@ def main():
             *importers,
         )
     run(sys.executable, "scripts/lint_workflows.py")
+    # The `github-token` action is JavaScript without dependencies; Node runs its own tests.
+    run("node", "--test", ".github/actions/github-token/test/*.test.mjs")
     isolated = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
     for suite, roots in [*((suite, roots) for suite, (roots, _) in suites.items()), ("scripts", ["scripts"])]:
         subprocess.run(["uv", "run", "--script", "scripts/test.py", suite, *roots], cwd=ROOT, check=True, env=isolated)
