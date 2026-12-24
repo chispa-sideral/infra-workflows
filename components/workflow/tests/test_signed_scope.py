@@ -281,6 +281,54 @@ class SignedScopeTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(Rejected):
                 document(raw, self.expected)
 
+    def test_optional_grants_frontmatter_is_validated_and_changes_nothing_the_workflow_uses(self):
+        base_header = {"schema_version": 3, **self.expected, **self.fixed}
+        grant = {
+            "caller_owner_id": "456",
+            "caller_repository_id": "124",
+            "refs": ["refs/heads/main", "refs/tags/v1"],
+            "events": ["push", "workflow_dispatch"],
+            "workflows": ["example/caller/.github/workflows/release.yml@refs/heads/main"],
+            "runner_environment": "github-hosted",
+            "permissions": {"contents": "read"},
+        }
+
+        def scope(header):
+            return ("---\n" + yaml.safe_dump(header) + "---\nScope.\n").encode()
+
+        without, granted = scope(base_header), scope(base_header | {"grants": [grant]})
+        plain = verify(without, self.sign(without), self.signers, self.expected)
+        verified = verify(granted, self.sign(granted), self.signers, self.expected)
+        # The broker enforces grants; a job's own authorization result has the same shape with or without them.
+        self.assertEqual(set(verified), set(plain))
+        self.assertEqual(verified["context"], plain["context"])
+        self.assertEqual(document(granted, self.expected)[0]["grants"], [grant])
+        write = grant | {"runner_environment": "self-hosted", "permissions": {"contents": "write", "packages": "read"}}
+        self.assertEqual(
+            document(scope(base_header | {"grants": [grant, write]}), self.expected)[0]["grants"][1], write
+        )
+        for message, bad in [
+            ("nonempty grants list", []),
+            ("nonempty grants list", grant),
+            ("nonempty grants list", [grant] * 33),
+            ("grant fields", [grant | {"environment": "production"}]),
+            ("grant fields", [{name: value for name, value in grant.items() if name != "refs"}]),
+            ("caller owner and repository IDs", [grant | {"caller_owner_id": 456}]),
+            ("grant refs", [grant | {"refs": ["refs/heads/*"]}]),
+            ("grant refs", [grant | {"refs": "refs/heads/main"}]),
+            ("grant events", [grant | {"events": []}]),
+            ("grant workflows", [grant | {"workflows": ["example/caller/.github/workflows/release.yml"]}]),
+            ("runner_environment", [grant | {"runner_environment": "any"}]),
+            ("grant permissions", [grant | {"permissions": {}}]),
+            ("grant permissions", [grant | {"permissions": {"administration": "read"}}]),
+            ("grant permissions", [grant | {"permissions": {"secrets": "read"}}]),
+            ("grant permissions", [grant | {"permissions": {"workflows": "write"}}]),
+            ("grant permissions", [grant | {"permissions": {"organization_secrets": "read"}}]),
+            ("grant permissions", [grant | {"permissions": {"contents": "admin"}}]),
+        ]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(Rejected, message):
+                document(scope(base_header | {"grants": bad}), self.expected)
+
     def test_signed_preferences_and_conflicting_selection(self):
         entries = ["claude/sonnet:medium", "codex/astra:medium"]
         raw = self.raw.replace(b"---\n", b"---\n" + yaml.safe_dump({"reviewers": entries}).encode(), 1)

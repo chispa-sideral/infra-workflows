@@ -33,7 +33,8 @@ exports:
 ```
 
 Put the YAML between `---` delimiters and append the scope prose. The
-frontmatter also accepts `exports` and one of `reviewer` or `reviewers`.
+frontmatter also accepts `exports`, one of `reviewer` or `reviewers`, and
+[`grants`](#grants-to-other-repositories).
 `infrastructure_path` is always `infra`. `environment` is required for schema
 compatibility and otherwise unused; model environments in the root. Imports,
 access grants and sensitive outputs are described in the prose, which the gates
@@ -76,6 +77,106 @@ configured). When explicit recipients are listed, `recovery_recipient` (if
 configured) is included automatically so no exported output can land
 unencrypted or unrecoverable. Declared outputs must be marked `sensitive = true`
 in OpenTofu; preview and apply reject nonsensitive exports.
+
+### Grants to other repositories
+
+`grants` lets named jobs of other repositories, in this organization or
+another one the same broker serves, obtain a short-lived token for this
+repository. The repository that is accessed declares it; nothing is configured
+anywhere else.
+
+```yaml
+grants:
+  - caller_owner_id: '456'
+    caller_repository_id: '124'
+    refs: [refs/heads/main]
+    events: [push, workflow_dispatch]
+    workflows: [example/caller/.github/workflows/release.yml@refs/heads/main]
+    runner_environment: github-hosted
+    permissions:
+      contents: read
+```
+
+Every field is required and matched exactly against the calling job's GitHub
+OIDC token; there are no patterns.
+
+| Field | Matches |
+| --- | --- |
+| `caller_owner_id`, `caller_repository_id` | The caller's numeric owner and repository IDs, as quoted strings. A rename changes neither; a transfer to another owner changes the owner ID. |
+| `refs` | The token's `ref`, such as `refs/heads/main` or `refs/tags/v1`. |
+| `events` | The token's `event_name`. |
+| `workflows` | The token's `workflow_ref`: `OWNER/REPO/.github/workflows/FILE@REF`, the workflow the run started from. It contains the caller's current owner and repository names. |
+| `runner_environment` | `github-hosted` or `self-hosted`. |
+| `permissions` | What the job may request: `contents` and `packages`, each `read` or `write`. A job may ask for less. |
+
+After the caller is renamed, update `workflows`; after it is transferred,
+update `workflows` and `caller_owner_id`. Either way sign the scope again:
+until then the grant matches nothing.
+
+A list holds 1 to 32 distinct entries and a scope 1 to 32 grants. One grant
+must cover the whole request; grants are not added together. A `write` is
+never released to a `pull_request` or `pull_request_target` run or to a
+`refs/pull/*` ref, whatever a grant says.
+
+The broker reads grants from the scope on the admitted branch, and finds that
+branch through the signed scope on the default branch, so both must carry a
+valid signed scope when they differ; see
+[the admitted branch of a target](broker.md#the-admitted-branch-of-a-target).
+A grant takes effect when the signed scope is on that branch and stops when a
+scope without it replaces it. The tenant's Org Provider App must be installed
+on the repository with `Contents: Read` and each granted permission.
+
+Signing the scope is what authorizes a grant: any signer in the tenant's
+`config/allowed_signers` can grant access to any repository of that state
+repository's trust domain. `infra.yml` validates `grants` and otherwise ignores
+it; a workflow release from before `grants` existed refuses a scope that
+contains it.
+
+## Access to another repository
+
+A job obtains the token with the
+[`github-token`](../.github/actions/github-token/action.yml) action, after the
+other repository has [granted](#grants-to-other-repositories) it:
+
+```yaml
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions: {contents: read, id-token: write}
+    steps:
+      - id: shared
+        uses: chispa-sideral/infra-workflows/.github/actions/github-token@v2
+        with:
+          broker: ${{ vars.INFRA_BROKER }}
+          repository: OTHER_OWNER/shared-config
+      - uses: actions/checkout@v7
+        with:
+          repository: OTHER_OWNER/shared-config
+          token: ${{ steps.shared.outputs.token }}
+          path: shared-config
+          persist-credentials: false
+```
+
+| Input | Use |
+| --- | --- |
+| `broker` | Required. `${{ vars.INFRA_BROKER }}`; the release accepts only the operator's published value. |
+| `repository` | Required. The repository to access, `OWNER/NAME`. |
+| `permissions` | One `name: level` per line, default `contents: read`. Each must be covered by the grant. |
+
+The job needs `id-token: write` and no secret. The action is JavaScript on the
+runner's own Node 24, with no dependencies to install. Its `token` output is
+an installation token for that one repository with exactly the requested
+permissions, masked in the log. The action's post step revokes it when the job
+ends, as a best effort; a token that is not revoked expires within an hour of
+its issue. Call the action once per repository.
+
+A request the other repository did not grant fails with
+`GitHub token request failed (HTTP 403: denied)`. The broker does not tell the
+caller why; its operator's log does. Check, in order: the grant's IDs, `refs`,
+`events`, `workflows` and `runner_environment` against the job; that the
+signed scope with the grant is on the other repository's admitted branch; and
+that its tenant's Org Provider App is installed on it with the permission.
+A job of `infra.yml` cannot use this action.
 
 ## Workflow interface
 

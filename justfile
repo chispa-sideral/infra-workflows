@@ -1,6 +1,6 @@
 # Tasks run on the editing host; CI runs the same check script.
 
-# Format, lint, dead-code, type, workflow and test checks. Needs OpenTofu, actionlint and age on PATH.
+# Format, lint, dead-code, type, workflow and test checks. Needs OpenTofu, actionlint, age, ssh-keygen and Node.js 24 on PATH.
 check:
     uv run --script scripts/verify.py
 

@@ -27,6 +27,10 @@ jobs:
         with:
           tofu_version: 1.12.5
           tofu_wrapper: false
+      # The runtime the `github-token` action declares (`using: node24`), for its own tests.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
       - name: Install pinned workflow linter
         run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Install age for state tests
@@ -62,6 +66,8 @@ jobs:
           grep --quiet '"invalid_token"' answer.json
           [ "$health" = 200 ]
           [ "$(cat health.json)" = '{"status":"ok"}' ]
+      - name: The image carries the signature verifier the broker calls
+        run: docker run --rm infra-broker:check sh -c 'command -v ssh-keygen'
       - name: Refuse to start on an invalid configuration
         run: |
           set -euo pipefail

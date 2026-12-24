@@ -430,10 +430,10 @@ class ApplicationTests(unittest.TestCase):
                 self.assertEqual((status[:3], answer), ("404", {"error": "not_found"}))
                 self.assertEqual((cloud.calls, verify.call_count), ([], 0))
 
-    def test_requests_outside_the_two_post_endpoints_or_with_a_bad_body_are_refused(self):
+    def test_requests_outside_the_post_endpoints_or_with_a_bad_body_are_refused(self):
         for arguments, status, error in [
             ({"method": "GET"}, "404 Not Found", "not_found"),
-            ({"path": "/v1/github-token"}, "404 Not Found", "not_found"),
+            ({"path": "/v1/tokens"}, "404 Not Found", "not_found"),
             ({"path": "/v1/bootstrap/ghs_pasted_credential"}, "404 Not Found", "not_found"),
             ({"body": b"[]"}, "400 Bad Request", "body"),
             ({"body": b'{"a": 1, "a": 2}'}, "400 Bad Request", "body"),

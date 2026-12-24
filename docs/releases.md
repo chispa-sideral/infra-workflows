@@ -41,7 +41,31 @@ broker operator prepare the tenant first.
 - A run in progress while the state repository's `main` changes stops and
   needs **Re-run all jobs**.
 
-**What does not change:** signed scopes, the `.enc.tfstate` format, the
+**New in `v2`: tokens for another repository.** A repository can let named
+jobs of other repositories, in any organization the broker serves, obtain a
+short-lived least-privilege token for it, with no personal access token,
+deploy key or additional GitHub App.
+
+- The repository that is accessed adds
+  [`grants`](usage.md#grants-to-other-repositories) to its signed
+  `infra/scope.md`. A workflow release from before `grants` existed (every
+  `v1` release) refuses a scope that contains the field, so add it only to
+  repositories whose callers are on `v2`.
+- The calling job uses the new
+  [`github-token`](usage.md#access-to-another-repository) action with
+  `id-token: write`.
+- The tenant administrator installs the Org Provider App on each repository
+  that declares grants and gives it `Contents: Read` plus every permission a
+  grant releases. A tenant that had no Org Provider App creates one and gives
+  the operator its key, as for the State App.
+- The operator deploys a broker image that serves `/v1/github-token`, and
+  lists each broker location's digest in the action as well as in the
+  workflow; see [publish the broker location](broker.md#publish-the-broker-location).
+- Grants release `contents` and `packages` at `read` or `write`. Whether an
+  installation token works against the container registry across
+  organizations is untested; do not rely on `packages` for that yet.
+
+**What does not change:** signed scopes without `grants`, the `.enc.tfstate` format, the
 saved-plan key derivation, exports, `project-age-recipient` and each project's
 own `INFRA_STATE_AGE_KEY`, Tailscale settings, and the tenant's off-host
 `recovery_recipient`.
