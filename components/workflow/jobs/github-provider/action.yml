@@ -1,11 +1,8 @@
-name: GitHub App login
-description: Authenticate the state repository and optional native GitHub provider for this job
+name: Broker bootstrap
+description: Exchange this job's GitHub OIDC identity at the broker for its state, key and provider credentials
 inputs:
-  access:
-    description: Read for gates/planning/diagnostics, write for apply
-    required: true
   allow-provider:
-    description: Whether this job may mint a consumer-repo integrations/github token
+    description: Whether this job asks for a consumer-repo integrations/github token when its lockfile uses one
     default: 'false'
   prepare-tailscale:
     description: Load pinned Tailscale settings for preview or apply
@@ -13,64 +10,53 @@ inputs:
   tailscale-exit-node:
     description: Require and select the configured exit node
     default: 'false'
+  revoke:
+    description: Instead of bootstrapping, revoke the tokens in INFRA_STATE_TOKEN and INFRA_GITHUB_PROVIDER_TOKEN
+    default: 'false'
 outputs:
   state-token:
-    description: Contents credential for the configured state repository
-    value: ${{ steps.state.outputs.token }}
+    description: Contents credential for the tenant's state repository
+    value: ${{ steps.bootstrap.outputs.state-token }}
   token:
-    description: GitHub provider login for this job
-    value: ${{ steps.login.outputs.token }}
+    description: GitHub provider login for this job, empty when none was released
+    value: ${{ steps.bootstrap.outputs.token }}
+  bootstrap:
+    description: State repository, pinned config commit and age identities released to this job
+    value: ${{ steps.bootstrap.outputs.bootstrap }}
 runs:
   using: composite
   steps:
+    # The job's bootstrap step already installed uv; revocation must not depend on installing it again.
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      if: inputs.revoke != 'true'
       with:
         python-version: '3.12'
         enable-cache: false
-    - id: app
-      shell: bash
-      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" state
-    - id: state
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-      with:
-        client-id: ${{ steps.app.outputs.client-id }}
-        private-key: ${{ steps.app.outputs.private-key }}
-        owner: ${{ steps.app.outputs.owner }}
-        repositories: ${{ steps.app.outputs.repo }}
-        permission-contents: ${{ inputs.access }}
-    - id: provider
-      if: inputs.allow-provider == 'true' && steps.app.outputs.needs-provider == 'true'
+    # One call per job execution: the broker's lease refuses a second one, whoever makes it.
+    - id: bootstrap
+      if: inputs.revoke != 'true'
       shell: bash
       env:
-        INFRA_STATE_TOKEN: ${{ steps.state.outputs.token }}
-        INFRA_PROVIDER_ACCESS: ${{ inputs.access }}
-      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" provider
-    - id: login
-      if: inputs.allow-provider == 'true' && steps.app.outputs.needs-provider == 'true'
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-      with:
-        client-id: ${{ steps.provider.outputs.client-id }}
-        private-key: ${{ steps.provider.outputs.private-key }}
-        owner: ${{ github.repository_owner }}
-        repositories: ${{ github.event.repository.name }}
-        permission-secrets: ${{ inputs.access }}
-        permission-environments: ${{ inputs.access }}
-        permission-administration: ${{ inputs.access }}
-        permission-pages: ${{ steps.provider.outputs.permission-pages }}
+        INFRA_ALLOW_PROVIDER: ${{ inputs.allow-provider }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" bootstrap
     - id: tailscale
       if: inputs.prepare-tailscale == 'true'
       shell: bash
       env:
-        INFRA_STATE_TOKEN: ${{ steps.state.outputs.token }}
+        INFRA_BOOTSTRAP: ${{ steps.bootstrap.outputs.bootstrap }}
+        INFRA_STATE_TOKEN: ${{ steps.bootstrap.outputs.state-token }}
         INFRA_TAILSCALE_EXIT_NODE: ${{ inputs.tailscale-exit-node }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" tailscale
     - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
       if: steps.tailscale.outputs.oauth-client-id != ''
       env:
-        INFRA_BOOTSTRAP: ''
         GH_TOKEN: ''
       with:
         oauth-client-id: ${{ steps.tailscale.outputs.oauth-client-id }}
         audience: ${{ steps.tailscale.outputs.audience }}
         tags: ${{ steps.tailscale.outputs.tags }}
         args: ${{ steps.tailscale.outputs.args }}
+    # The broker's tokens would otherwise stay valid for an hour after the job.
+    - if: inputs.revoke == 'true'
+      shell: bash
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" revoke

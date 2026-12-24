@@ -1,0 +1,10 @@
+[project]
+name = "infra-broker"
+version = "0"
+description = "OIDC token broker for infra-workflows"
+requires-python = ">=3.12"
+dependencies = ["cryptography==46.0.5", "waitress==3.0.2"]
+
+# The service is run from its source directory; it is not built or installed as a distribution.
+[tool.uv]
+package = false

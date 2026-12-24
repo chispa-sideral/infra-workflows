@@ -1,10 +1,12 @@
 # Operator setup
 
 Each tenant (organization or trust domain) owns one private state repository,
-its GitHub Apps, and its optional custom runners. One organization may host
-multiple independent state repositories (for example, company and personal
-trust domains) by giving each consumer group its own `INFRA_BOOTSTRAP` secret
-and `state-repository`.
+its GitHub Apps, and its optional custom runners. The operator of the
+[token broker](broker.md) registers the tenant there; no tenant stores a static
+bootstrap credential. One organization may host multiple independent state
+repositories (for example, company and personal trust domains): the broker
+configuration assigns each repository of the second domain to its state
+repository by repository ID.
 
 A tenant's administrator performs this setup and every later change to the
 state repository. For the tenants that the maintainers of infra-workflows
@@ -33,83 +35,62 @@ git commit --allow-empty -m "Initialize state branch"
 git push -u origin state
 ```
 
-## 2. Create GitHub Apps and bootstrap secret
+## 2. Create GitHub Apps and register with the broker
 
 1. **State App** (required): register a private GitHub App owned by the tenant
    with `Contents: Read & Write`, installed **only** on `OWNER/infra-state`.
-   Store its Client ID and private key in `INFRA_BOOTSTRAP` below.
-2. **State-reader App** (recommended for consumer `read-state` jobs): register
-   a private GitHub App with `Contents: Read` only, installed **only** on
-   `OWNER/infra-state`. Store its Client ID in `INFRA_STATE_READER_CLIENT_ID`
-   (variable) and private key in `INFRA_STATE_READER_PRIVATE_KEY` (secret),
-   with the same organization visibility as `INFRA_BOOTSTRAP` (`private` for
-   zero-touch onboarding across all private repositories in the trust domain,
-   or `selected` / per-repository for narrower trust domains).
-3. **State age identity**: generate an age keypair for this state repository:
-   ```sh
-   age-keygen -o state.agekey
-   age-keygen -y state.agekey
-   ```
-   Infra-workflows derives both `state_age_recipient` and the saved-plan master
-   key from `state_age_key` at runtime.
-4. **Bootstrap secret**: store `INFRA_BOOTSTRAP` as an organization secret
-   with visibility `private` (so every private repository in the organization
-   onboards without editing org or state-repo settings) or `selected` /
-   per-repository for narrower trust domains:
-   ```json
-   {
-     "state_repository": "OWNER/infra-state",
-     "state_age_key": "AGE-SECRET-KEY-1...",
-     "app_id": "Iv23li...",
-     "app_private_key": "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
-   }
-   ```
-   Every consumer repository that receives `INFRA_BOOTSTRAP` shares this state
-   repository's trust domain; create a separate state repository and
-   `INFRA_BOOTSTRAP` secret for any separate trust domain.
+   The broker mints every state-repository token from it, read-only except for
+   `apply`, so no separate state-reader App is needed.
+2. **Org Provider App** (only when consumers use the `integrations/github`
+   OpenTofu provider): register a private GitHub App with `Secrets`,
+   `Environments` and `Administration` read/write (plus any
+   [opt-in permission](#github-provider-optional-permissions)), installed on
+   the consumer repositories and **never** on `OWNER/infra-state`.
+3. **Give the broker operator a private key of each App**: generate one in
+   the App's settings for this purpose. The operator
+   [imports it into Cloud KMS](broker.md#deploy) and records the App's Client
+   ID in the broker configuration, and the downloaded file is deleted, so that
+   key exists only in KMS.
+4. **Config identity**: generate one age identity for the tenant's
+   `config/*.sops.json`, wrap it for the broker and keep only its public
+   recipient; see [tenant key registry](broker.md#tenant-key-registry).
+5. **State identities**: generate and wrap one age identity per repository
+   that will call `infra.yml`, the state repository included when it
+   [manages itself](#self-managed-infra-in-state-repo). Infra-workflows derives
+   each repository's `state_age_recipient` and saved-plan master key from its
+   identity at runtime.
+6. **Broker location**: set the operator's `INFRA_BROKER` value as an
+   organization variable visible to the tenant's repositories. It is not a
+   secret, and the workflow release accepts only the value the operator
+   [published](broker.md#publish-the-broker-location).
 
-### Personal GitHub accounts: per-repository `state_age_key`
+A repository joins the tenant when its ID is added to `config/keys.json` and
+leaves when the entry is removed. Create a separate state repository and
+tenant entry for any separate trust domain.
 
-Personal GitHub accounts have no organization secrets, so each consumer
-repository holds its own repository-level `INFRA_BOOTSTRAP`. Because
-repository secrets are write-only, give each repository its own
-`state_age_key` instead of copying one shared identity into every repository:
+### Personal GitHub accounts
 
-1. Generate one age identity per consumer repository (`age-keygen`) and store
-   it as `state_age_key` in that repository's `INFRA_BOOTSTRAP`, alongside the
-   shared `state_repository`, `app_id`, and `app_private_key`.
-2. List every repository's public recipient (`age-keygen -y`), plus any
-   `recovery_recipient`, in the `<state-repo>` `.sops.yaml` creation rule for
-   `config/*.sops.json`.
-3. Re-encrypt the existing config files to the updated recipient list:
-   ```sh
-   for f in config/*.sops.json; do sops updatekeys --yes "$f"; done
-   ```
-   Repeat steps 2–3 each time a repository joins or leaves.
-
-Each repository then encrypts its own
-`state/<repository-id>-<owner>-<repo>.enc.tfstate` to its own derived
-`state_age_recipient` and derives its own saved-plan master key; ordinary
-consumers still need a distinct `project-age-recipient`. Every identity can
-still decrypt `config/*.sops.json`, so all repositories share one trust domain
-for provider and reviewer credentials. Replacing a repository's
-`state_age_key` later leaves its existing state readable only by the old
-identity, the project identity, or `recovery_recipient`.
+A personal account is a tenant like any other, keyed by the account's owner
+ID. It has no organization variables, so set `INFRA_BROKER` as a repository
+variable on each consumer repository. Every repository has its own state
+identity, as in an organization.
 
 ## 3. Populate `config/` on `main`
 
-Create `.sops.yaml` on `main` targeting the tenant's `state_age_recipient`
-(and optional off-host `recovery_recipient` so operators can edit files with
-`sops`):
+Create `.sops.yaml` on `main` targeting the public recipient of the tenant's
+config identity and the off-host `recovery_recipient`. The config identity
+exists in the clear only inside a job, so the recovery identity is how an
+administrator edits these files with `sops` and reads tenant data
+[without the broker](broker.md#break-glass-recovery):
 
 | File | Required | Purpose |
 | --- | --- | --- |
 | `config/allowed_signers` | Yes | Plain SSH public keys limited to `namespaces="infra-workflows-scope"`. |
+| `config/keys.json` | Yes | Plain JSON [key registry](broker.md#tenant-key-registry): the wrapped config identity and, per admitted repository ID, its wrapped state identity. |
 | `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional [`github_provider`](#github-provider-optional-permissions), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (default `adapter`/`model`, optional `allowed` consumer `(adapter, model)` allowlist, and optional `base_url`/`auth` or per-adapter `adapters` keyless endpoints). |
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
 | `config/reviewer.sops.json` | When any authorized reviewer adapter uses vendor auth | SOPS-encrypted JSON holding `claude_oauth_token` or `anthropic_api_key` (not both) for `claude`, and/or `openai_api_key` for `codex`. Never decrypted when the selected adapter uses `base_url` with `"auth": "none"`. |
-| `config/github-provider.sops.json` | For consumers using `integrations/github` | SOPS-encrypted JSON `{"client_id": "...", "private_key": "..."}` for a separate GitHub App granted `Secrets`, `Environments`, and `Administration` read/write on consumer repos (plus any opt-in permissions enabled via [`github_provider`](#github-provider-optional-permissions) in `config/settings.json`). Never falls back to the bootstrap App. |
 | `config/sentry.sops.json` | No | SOPS-encrypted JSON `{"dsn": "https://..."}` for optional failure diagnostics. |
 
 ## 4. Provider logins and OIDC
@@ -134,7 +115,15 @@ addresses from the OpenTofu lockfile to either `env` or `oidc` variables:
 
 Keep `integrations/github` out of these files
 (`components/workflow/infra_workflow/providers.py` rejects it there). Ordinary
-consumers use `config/github-provider.sops.json`.
+consumers receive a token of the tenant's Org Provider App
+from the broker.
+
+Prefer a [token file](#github-oidc-token-files) over a native `oidc` profile.
+A native `oidc` profile hands the whole OpenTofu process the job's ability to
+request GitHub OIDC tokens for any audience; a token file hands it one token
+for one audience. No profile may use the broker's audience or the workload
+identity audience the workflow uses to reach the broker, as an `audience` or
+as an `oidc` value; the job fails on a selected profile that does.
 
 Each profile holds exactly one nonempty map, `env` or `oidc`, validated when
 that provider is selected by a consumer's lockfile. Each value is a nonblank
@@ -147,9 +136,9 @@ reads the file fails on a selected profile that breaks these rules.
 
 ### GitHub provider optional permissions
 
-By default, `components/workflow/jobs/github-provider` requests only `Secrets`,
-`Environments`, and `Administration` (`read` in `plans-preview`, `write` in
-`apply`) when minting an `integrations/github` token. Tenants whose consumers manage GitHub Pages
+By default, the broker grants only `Secrets`, `Environments`, and
+`Administration` (`read` in `plans-preview`, `write` in `apply`) when minting
+an `integrations/github` token. Tenants whose consumers manage GitHub Pages
 (`github_repository_pages`) can opt in to additional repository permissions in
 `config/settings.json`:
 
@@ -169,8 +158,9 @@ By default, `components/workflow/jobs/github-provider` requests only `Secrets`,
 - **Tenant-wide scope and prerequisites:** opt-in permissions apply to every
   ordinary consumer using `integrations/github` in the tenant, including
   consumers that do not manage Pages. Grant and approve `Pages` (Read & Write)
-  on the tenant's `github-provider` App installation before adding `"pages"` to
-  `config/settings.json`; otherwise GitHub rejects token minting with HTTP 422.
+  on the tenant's Org Provider App installation before adding `"pages"` to
+  `config/settings.json`; otherwise GitHub rejects token minting and the job
+  fails at bootstrap.
 - **Rollout compatibility:** older workflow releases reject unknown fields in
   `config/settings.json` even when provider login is skipped. Upgrade every
   workflow sharing that `config/settings.json` (including self-managed state
@@ -263,25 +253,31 @@ Always bind cloud OIDC trust policies to **both** the tenant's caller identity
 `machines-executor`) **and** `job_workflow_ref`. Never trust `job_workflow_ref`
 alone on a public reusable workflow.
 
-- **Wildcard-capable clouds (AWS IAM, GCP WIF, Tailscale WIF):** match
-  `job_workflow_ref` against
-  `chispa-sideral/infra-workflows/.github/workflows/infra.yml@refs/tags/v*`
-  (with `refs/tags/v*` protected by a tag ruleset). Consumers can upgrade
-  `@v1` -> `@v2` without editing cloud OIDC policies.
-- **Exact-match systems (standard Azure Entra FIC, GitHub Runner Group
-  `selected_workflows`):** bind to `@refs/tags/stable` and have consumers call
-  `chispa-sideral/infra-workflows/.github/workflows/infra.yml@stable` so major
-  promotions do not require updating every federation rule.
+Bind `job_workflow_ref` to exactly
+`chispa-sideral/infra-workflows/.github/workflows/infra.yml@refs/tags/v2`
+(with the tag protected by a tag ruleset), in wildcard-capable systems (AWS
+IAM, GCP WIF, Tailscale WIF) as much as in exact-match ones (standard Azure
+Entra FIC, GitHub runner-group `selected_workflows`). From `v2` on, the broker
+accepts only `infra.yml@v2`, so `@stable`, exact version tags, branches and
+commit SHAs cannot run the managed jobs.
+
+Do not keep a `refs/tags/v*` wildcard or a `v1` or `stable` rule once a tenant
+has migrated: those rules still trust the `v1` workflow, which takes its
+bootstrap credential from the caller. A tenant that is mid-migration lists
+both exact refs until its last caller has moved.
 
 ## Change config on a running tenant
 
-Adding a shared provider login, admitting a signer, onboarding a consumer's
-recipient or changing `settings.json` is a commit to `config/` or `.sops.yaml`
+Adding a shared provider login, admitting a signer, admitting a consumer
+repository (its ID and wrapped state identity in `config/keys.json`) or
+changing `settings.json` is a commit to `config/` or `.sops.yaml`
 on the state repository's `main`, pushed with administrator access. The state
 App cannot write there.
 
 - **When it takes effect:** each run pins the `main` commit when its trust gate
-  starts. Rerun a run that started before the change landed.
+  starts. A run that is still in progress when `main` changes stops at its next
+  job, because the broker then serves a newer commit than the one pinned; use
+  **Re-run all jobs**. Land config changes while no run is in progress.
 - **Which job reads what:** the gates load `config/allowed_signers` and
   `config/settings.json` (and decrypt `config/reviewer.sops.json` only when
   the selected adapter uses vendor credentials rather than a custom `base_url`
@@ -292,10 +288,9 @@ App cannot write there.
 - **A new encrypted file** needs only the public recipients in `.sops.yaml`:
   write the JSON, then `sops --encrypt --in-place config/<name>.sops.json`.
 - **Editing an existing file or changing the recipient list** needs a private
-  identity that is already a recipient. GitHub does not return
-  `INFRA_BOOTSTRAP`, so when the only decrypting identity is an off-host
-  recovery key, the tenant administrator runs the `sops` step where that key
-  is held:
+  identity that is already a recipient. The config identity is released only
+  to jobs, so the tenant administrator runs the `sops` step where the off-host
+  recovery key is held:
   ```sh
   for f in config/*.sops.json; do sops updatekeys --yes "$f"; done
   ```
@@ -311,8 +306,9 @@ App cannot write there.
 
 Complete the manual bootstrap first. Restrict write access, branch creation and
 PR creation in this private repository to tenant administrators. Keep the state
-App's push access limited to the orphan `state` branch. Never install the
-consumer-shared App from `config/github-provider.sops.json` on this repository.
+App's push access limited to the orphan `state` branch. List this repository's
+own ID in `config/keys.json` with its own state identity. Never install the Org
+Provider App on this repository; the broker never mints its token for it.
 If its root needs the GitHub provider, pass a repository-exclusive credential
 through `secrets.project-inputs` and reference the corresponding sensitive
 OpenTofu variable in the provider configuration.
@@ -352,9 +348,10 @@ jobs:
       actions: read
       pull-requests: write
       id-token: write
-    uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1
+    uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v2
+    with:
+      broker: ${{ vars.INFRA_BROKER }}
     secrets:
-      bootstrap: ${{ secrets.INFRA_BOOTSTRAP }}
       project-inputs: ${{ secrets.INFRA_PROJECT_INPUTS }}
 ```
 
@@ -373,6 +370,15 @@ with:
 No host credential mount is required. Note that GitHub Actions restricts
 organization self-hosted runner groups to reusable workflows owned by the same
 organization.
+
+The broker refuses a managed job on a self-hosted runner unless the operator
+sets `self_hosted_runners` for the tenant in the
+[broker configuration](broker.md#configuration). Ask for that only when the
+organization disables repository-level self-hosted runners, restricts the
+runner group to the repositories of this trust domain, and uses runners that
+keep nothing between jobs: a job on a self-hosted runner receives the same
+credentials, and whoever controls that runner can read them. `read-state` in a
+consumer's own job is not affected.
 
 ## 6. Reviewer adapters
 
@@ -404,20 +410,21 @@ fails closed when the gate needs that default. An inherited entry without a
 configured credential or keyless endpoint is skipped. Supply credentials for
 every explicit choice. Existing single selections stay single until migrated.
 
-Ordered reviews use pinned Claude Code and Codex CLIs. Each gate advances
+Reviews use the pinned Claude Code and Codex CLIs. Each gate advances
 on a terminal HTTP 429, 502, 503, 504 or 529 without a decision. A timeout,
 an ambiguous failure or an invalid response stops the gate.
 
 ### Single reviewer
 
-Configure `reviewer` in `config/settings.json`.
+Configure `reviewer` in `config/settings.json`. A single reviewer runs once,
+through the same pinned CLI and filtered child process as an ordered list, with
+the adapter's default model when `model` is omitted. It never advances to
+another reviewer: a rate limit or outage fails the gate.
 
-- `claude` (default): uses `anthropics/claude-code-action/base-action` with
-  exactly one of `claude_oauth_token` or `anthropic_api_key` in
-  `config/reviewer.sops.json`.
-- `codex`: uses `openai/codex-action@v1` in `read-only` sandbox and
-  `safety-strategy: read-only` (preserving reused custom runners) with
-  `openai_api_key` in `config/reviewer.sops.json`.
+- `claude` (default): exactly one of `claude_oauth_token` or
+  `anthropic_api_key` in `config/reviewer.sops.json`.
+- `codex`: `openai_api_key` in `config/reviewer.sops.json`, with the `read-only`
+  sandbox and shell tool disabled.
 
 ### Custom HTTPS endpoint with explicit keyless access
 

@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The broker image is published only after these checks pass on the tagged commit.
+  workflow_call:
 permissions:
   contents: read
 concurrency:
@@ -30,3 +32,38 @@ jobs:
       - name: Install age for state tests
         run: sudo apt-get install -y age
       - run: uv run --script scripts/verify.py
+  # Builds the broker image from its own directory and starts it. Nothing is pushed, no registry is
+  # logged in to and the job has no secret: a pull request can only build and run its own code here.
+  broker-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build the broker image
+        run: docker build --tag infra-broker:check components/broker
+      - name: Start the broker with a synthetic configuration
+        run: |
+          set -euo pipefail
+          config='{"audience":"smoke","workflow_ref":"example/infra-workflows/.github/workflows/infra.yml@refs/tags/v2","lease_bucket":"smoke-bucket","tenants":{}}'
+          docker run --detach --name broker --env BROKER_CONFIG="$config" --publish 127.0.0.1:8080:8080 infra-broker:check
+          status=000
+          for _ in $(seq 1 30); do
+            status=$(curl --silent --output answer.json --write-out '%{http_code}' --request POST \
+              --header 'X-GitHub-OIDC-Token: not.a.token' --data '{}' http://127.0.0.1:8080/v1/bootstrap || true)
+            [ "$status" = 401 ] && break
+            sleep 1
+          done
+          docker logs broker
+          docker rm --force broker
+          # A started broker refuses a token it cannot verify, in its own words.
+          [ "$status" = 401 ]
+          grep --quiet '"invalid_token"' answer.json
+      - name: Refuse to start on an invalid configuration
+        run: |
+          set -euo pipefail
+          if timeout 60 docker run --rm --env BROKER_CONFIG='{}' infra-broker:check 2> refusal.log; then
+            echo "the broker started with an invalid configuration" >&2
+            exit 1
+          fi
+          grep --quiet 'invalid BROKER_CONFIG' refusal.log

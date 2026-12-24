@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from infra_workflow import config as tenant_config, redaction, runtime, sops
+from infra_workflow import config as tenant_config, job, redaction, runtime, sops
 from infra_workflow.contracts import Rejected
 from infra_workflow.git_state import GitState
 from infra_workflow.opentofu import run_plan_key
@@ -63,37 +63,77 @@ class RuntimeAndConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "checksum"):
             runtime.decode_age_secret(secret[:-1] + bad_char)
 
-        payload = json.dumps(
-            {
-                "state_repository": "chispa-sideral/infra-state",
-                "state_age_key": secret,
-                "app_id": "Iv23liExampleAppId",
-                "app_private_key": PEM,
-            }
-        )
-        boot = runtime.bootstrap({"INFRA_BOOTSTRAP": payload})
-        self.assertEqual(boot.state_repository, "chispa-sideral/infra-state")
+        config_secret, _ = self.make_age_key()
+        previous, _ = self.make_age_key()
+        grant = {
+            "state_repository": "tenant/infra-state",
+            "config_commit": "c" * 40,
+            "config_age_key": config_secret,
+            "reserved_audiences": ["broker", "https://iam.googleapis.com/projects/1/example"],
+        }
+        boot = runtime.bootstrap({"INFRA_BOOTSTRAP": json.dumps(grant | {"state_age_key": secret})})
+        self.assertEqual(boot.state_repository, "tenant/infra-state")
+        self.assertEqual((boot.config_commit, boot.config_age_key), ("c" * 40, config_secret))
+        self.assertEqual(boot.reserved_audiences, tuple(grant["reserved_audiences"]))
         self.assertEqual(boot.state_age_recipient, expected_recipient)
+        self.assertEqual(boot.state_identities, secret)
         self.assertEqual(len(boot.saved_plans_master), 44)
         plan_key = run_plan_key(boot.saved_plans_master, "123", "7", "a" * 40)
         self.assertEqual(len(plan_key), 44)
         self.assertNotEqual(plan_key, boot.saved_plans_master)
+        # A rotation adds the previous identity for decryption; recipient and plan key follow the current one.
+        rotating = runtime.bootstrap(
+            {"INFRA_BOOTSTRAP": json.dumps(grant | {"state_age_key": secret, "previous_state_age_key": previous})}
+        )
+        self.assertEqual(rotating.state_identities, secret + "\n" + previous)
+        self.assertEqual(
+            (rotating.state_age_recipient, rotating.saved_plans_master),
+            (boot.state_age_recipient, boot.saved_plans_master),
+        )
+        # Gates and diagnostics receive no state identity.
+        gate = runtime.bootstrap({"INFRA_BOOTSTRAP": json.dumps(grant)})
+        self.assertEqual(
+            (gate.state_age_key, gate.state_identities, gate.state_age_recipient, gate.saved_plans_master),
+            (None, None, None, None),
+        )
+        for name, changed in {
+            "retired static secret": grant | {"state_age_key": secret, "app_id": "1", "app_private_key": PEM},
+            "previous identity alone": grant | {"previous_state_age_key": previous},
+            "branch instead of commit": grant | {"config_commit": "main"},
+            "no reserved audience": grant | {"reserved_audiences": []},
+            "malformed config identity": grant | {"config_age_key": "AGE-SECRET-KEY-1"},
+        }.items():
+            with self.subTest(name), self.assertRaises(Rejected):
+                runtime.bootstrap({"INFRA_BOOTSTRAP": json.dumps(changed)})
 
-    def test_redaction_masks_bootstrap_pem_derived_key_and_sentry_dsn(self):
+    def test_trust_gate_pin_must_be_the_commit_the_broker_served(self):
+        boot = runtime.Bootstrap("tenant/infra-state", "c" * 40, "config-key", ("broker",))
+        self.assertEqual(job.pinned_config_commit("c" * 40, boot), "c" * 40)
+        with self.assertRaisesRegex(Rejected, "tenant configuration changed since the trust gate"):
+            job.pinned_config_commit("d" * 40, boot)
+        with self.assertRaisesRegex(Rejected, "pinned config commit required"):
+            job.pinned_config_commit("", boot)
+        self.assertEqual(job.failure_diagnostic(Rejected(job.CONFIG_CHANGED)), {"stage": "authorization"})
+
+    def test_redaction_masks_brokered_identities_derived_key_and_sentry_dsn(self):
         secret, _ = self.make_age_key()
+        config_secret, _ = self.make_age_key()
+        previous, _ = self.make_age_key()
         payload = json.dumps(
             {
-                "state_repository": "chispa-sideral/infra-state",
+                "state_repository": "tenant/infra-state",
+                "config_commit": "c" * 40,
+                "config_age_key": config_secret,
                 "state_age_key": secret,
-                "app_id": "12345",
-                "app_private_key": PEM,
+                "previous_state_age_key": previous,
+                "reserved_audiences": ["broker"],
             }
         )
         master = runtime.derive_saved_plans_master(secret)
         dsn = "https://sentinel-dsn-secret@o123.ingest.sentry.io/456"
         redaction.protect_process_secrets({"INFRA_BOOTSTRAP": payload})
         redaction.protect(dsn, mask=True)
-        for sentinel in (secret, "MIIEFAKEKEYLINE1111111111", "MIIEFAKEKEYLINE2222222222", master, dsn):
+        for sentinel in (secret, config_secret, previous, master, dsn):
             self.assertNotIn(sentinel, redaction.redacted(f"leak={sentinel}"))
 
     def test_config_loads_from_pinned_main_commit_and_decrypts_sops_files(self):
@@ -197,45 +237,3 @@ class RuntimeAndConfigTests(unittest.TestCase):
                 exe = sops.binary(target_dir)
             self.assertTrue(target_dir.is_dir())
             self.assertEqual(exe.read_bytes(), fake_bin)
-
-    def test_github_provider_refuses_missing_config_without_bootstrap_fallback(self):
-        from importlib import import_module
-
-        prep = import_module("jobs.github-provider.scripts.prepare")
-        secret, _ = self.make_age_key()
-        with tempfile.TemporaryDirectory() as area:
-            root = Path(area)
-            remote = root / "remote"
-            remote.mkdir()
-            git(remote, "init", "--bare", "--quiet")
-            c1 = commit_files(remote, "refs/heads/main", {"config/allowed_signers": SIGNERS})
-            boot_json = json.dumps(
-                {
-                    "state_repository": "org/infra-state",
-                    "state_age_key": secret,
-                    "app_id": "12345",
-                    "app_private_key": PEM,
-                }
-            )
-            env = {
-                "PATH": os.environ["PATH"],
-                "INFRA_BOOTSTRAP": boot_json,
-                "INFRA_CONFIG_COMMIT": c1,
-                "INFRA_STATE_TOKEN": "fake-token",
-                "INFRA_PROVIDER_ACCESS": "read",
-                "RUNNER_TEMP": str(root),
-                "GITHUB_REPOSITORY_ID": "123",
-                "GITHUB_REPOSITORY": "org/consumer",
-            }
-            with (
-                patch.dict(os.environ, env, clear=True),
-                patch.object(
-                    prep,
-                    "GitState",
-                    side_effect=lambda p, i, r, **_: GitState(
-                        p, i, r, state_repository="org/infra-state", remote=str(remote)
-                    ),
-                ),
-                self.assertRaisesRegex(Rejected, "github-provider.sops.json is required"),
-            ):
-                prep.prepare_provider()

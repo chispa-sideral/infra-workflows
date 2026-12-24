@@ -175,3 +175,38 @@ class FailureDiagnosticsTests(unittest.TestCase):
             with patch.object(reporter, "load_sentry_dsn", side_effect=error), redirect_stdout(StringIO()) as log:
                 reporter.report({"INFRA_APPLY_RESULT": "failure"})
             self.assertEqual(log.getvalue(), "::notice::Sentry failure reporting was unavailable.\n")
+
+    def test_sentry_dsn_is_read_at_the_brokered_commit_with_the_config_identity(self):
+        self.assertIsNone(reporter.load_sentry_dsn({"INFRA_STATE_TOKEN": "token"}))
+        self.assertIsNone(reporter.load_sentry_dsn({"INFRA_BOOTSTRAP": "{}"}))
+        with (
+            TemporaryDirectory() as area,
+            patch.object(reporter.runtime, "bootstrap") as bootstrap,
+            patch.object(reporter, "GitState") as store,
+            patch.object(reporter, "load_config") as load,
+            patch.object(reporter.sops, "binary", return_value="sops"),
+        ):
+            boot, config = bootstrap.return_value, load.return_value
+            boot.config_commit, boot.config_age_key = "c" * 40, "config-identity"
+            config.files = {"sentry.sops.json": b"encrypted"}
+            config.decrypt_json.return_value = {"dsn": " https://public@example.invalid/1 "}
+            env = {"INFRA_BOOTSTRAP": "{}", "INFRA_STATE_TOKEN": "token", "RUNNER_TEMP": area}
+            with redirect_stdout(StringIO()):
+                self.assertEqual(reporter.load_sentry_dsn(env), "https://public@example.invalid/1")
+            load.assert_called_once_with(store.return_value, commit="c" * 40)
+            config.decrypt_json.assert_called_once_with("sentry.sops.json", "sops", "config-identity")
+            # A run whose trust gate pinned another commit never reports to a later commit's destination.
+            self.assertIsNone(reporter.load_sentry_dsn(env | {"INFRA_CONFIG_COMMIT": "d" * 40}))
+            # The workflow passes an empty pin when the trust gate failed before pinning one.
+            for pin in ("c" * 40, ""):
+                with self.subTest(pin=pin), redirect_stdout(StringIO()):
+                    self.assertIsNotNone(reporter.load_sentry_dsn(env | {"INFRA_CONFIG_COMMIT": pin}))
+            load.assert_called_with(store.return_value, commit="c" * 40)
+
+    def test_a_failed_bootstrap_step_is_reported_as_the_broker_bootstrap(self):
+        self.assertEqual(reporter.failure_tags('{"stage":"broker_bootstrap"}'), {"stage": "broker_bootstrap"})
+        self.assertEqual(reporter.failure_tags('{"stage":"github_app"}'), {})
+        workflow = (Path(__file__).resolve().parents[5] / ".github/workflows/infra.yml").read_text()
+        self.assertEqual(
+            workflow.count("steps.github-provider.outcome == 'failure' && '{\"stage\":\"broker_bootstrap\"}'"), 2
+        )

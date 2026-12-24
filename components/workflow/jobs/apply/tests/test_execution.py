@@ -2,6 +2,7 @@
 
 from importlib import import_module
 from io import BytesIO
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -71,9 +72,11 @@ class ExecutionTests(unittest.TestCase):
         )
         self.boot = runtime.Bootstrap(
             state_repository="org/infra-state",
+            config_commit="e" * 40,
+            config_age_key="config-identity",
+            reserved_audiences=("broker-audience",),
             state_age_key=self.secrets[0],
-            app_id="12345",
-            app_private_key="-----BEGIN RSA PRIVATE KEY-----\nFAKE\n-----END RSA PRIVATE KEY-----",
+            state_identities=self.secrets[0],
             state_age_recipient=self.recipients[0],
             saved_plans_master=runtime.derive_saved_plans_master(self.secrets[0]),
         )
@@ -165,7 +168,10 @@ class ExecutionTests(unittest.TestCase):
                     TenantConfig, "provider_payload", side_effect=lambda p, *_: self.provider_payloads[p]
                 ) as read:
                     instance = executor.stack(self.stack)
-                self.assertEqual([call.args[0] for call in read.call_args_list], [phase])
+                # Shared provider logins decrypt with the tenant config identity, never the state identity.
+                self.assertEqual(
+                    [(call.args[0], call.args[2]) for call in read.call_args_list], [(phase, "config-identity")]
+                )
                 self.assertEqual(executor.provider_credentials, credentials)
                 self.assertEqual({name: instance.env[name] for name in credentials}, credentials)
                 self.assertEqual(oidc.keys() & instance.env.keys(), oidc.keys() if phase == "apply" else set())
@@ -701,6 +707,41 @@ import {
             state_codec.decrypt_state(self.exe, exec_proj.store.read(pub_proj), new_proj_secret)
         )
         self.assertEqual(decrypted_state["outputs"]["existing_secret"]["value"], "rotated")
+
+        # Rotating the repository's state identity: the previous identity only decrypts, and the next
+        # apply re-encrypts the snapshot to the new one although the infrastructure did not change.
+        new_state_secret, new_state_rec = age_keypair()
+        self.boot = replace(
+            self.boot,
+            state_age_key=new_state_secret,
+            state_identities=new_state_secret + "\n" + self.secrets[0],
+            state_age_recipient=new_state_rec,
+            saved_plans_master=runtime.derive_saved_plans_master(new_state_secret),
+        )
+        plan_key, review_key = self.plan(prepared_rot_ok, scratch_name="planner-key-rot")
+        exec_key = apply.Apply(
+            prepared_rot_ok, rotated_env, self.root / "exec-key-rot", "apply", bootstrap=self.boot, config=self.config
+        )
+        _, pub_key = exec_key.apply(plan_key, review_key, {"stacks": []}, self.root / "rec-key-rot.sops.json")
+        self.assertNotEqual(pub_key.blob, pub_proj.blob)
+        moved = exec_key.store.read(pub_key)
+        self.assertEqual(state_codec.sops_recipients(moved), {new_state_rec, self.recipients[1], new_proj_rec})
+        self.assertEqual(
+            state_codec.load(state_codec.decrypt_state(self.exe, moved, new_state_secret))["outputs"][
+                "existing_secret"
+            ]["value"],
+            "rotated",
+        )
+        with self.assertRaises(Rejected):
+            state_codec.decrypt_state(self.exe, moved, self.secrets[0])
+
+    def test_a_job_without_a_state_identity_cannot_execute(self):
+        prepared = self.packet('resource "terraform_data" "keep" {}')
+        gate = replace(
+            self.boot, state_age_key=None, state_identities=None, state_age_recipient=None, saved_plans_master=None
+        )
+        with self.assertRaisesRegex(Rejected, "holds no state identity"):
+            execution.Executor(prepared, self.env, self.root / "gate", "preview", bootstrap=gate, config=self.config)
 
     def test_nonsensitive_export_rejected_in_preview_and_apply_preserves_recovery_and_hides_readback(self):
         bad_hcl = """

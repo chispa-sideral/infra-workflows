@@ -9,8 +9,10 @@ from urllib.parse import unquote, urlsplit
 
 
 INSTRUCTION_FILES = {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md"}
-SUFFIXES = {".md", ".py", ".yml", ".yaml", ".json", ".tf", ".hcl", ".mjs", ".allowed_signers", ".sig"}
-NAMES = {".gitignore", "justfile", "ruff.toml"}
+SUFFIXES = {".md", ".py", ".yml", ".yaml", ".json", ".toml", ".tf", ".hcl", ".mjs", ".allowed_signers", ".sig"}
+NAMES = {".gitignore", "justfile"}
+# Admitted in any directory: a component's dependency lock and container build files.
+FILE_NAMES = {"uv.lock", "Dockerfile", ".dockerignore"}
 
 
 def admission(name, path):
@@ -18,7 +20,7 @@ def admission(name, path):
         return f"{name}: use project procedures and native skills instead of standing instruction files"
     if path.is_symlink():
         return f"{name}: symlink requires explicit validation coverage"
-    if path.suffix not in SUFFIXES and name not in NAMES:
+    if path.suffix not in SUFFIXES and name not in NAMES and path.name not in FILE_NAMES:
         return f"{name}: add validation for this source type"
     return None
 

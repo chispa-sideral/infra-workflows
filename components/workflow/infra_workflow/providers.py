@@ -40,7 +40,11 @@ def valid_value(value):
     )
 
 
-def login(payload, providers, repository, state_repository, env):
+def login(payload, providers, repository, state_repository, env, reserved_audiences=()):
+    """Select the login of each reviewed provider.
+
+    `reserved_audiences` are the broker's own; no provider profile may ask for a token naming one.
+    """
     profiles = json.loads(payload)
     require(isinstance(profiles, dict) and GITHUB_PROVIDER not in profiles, "invalid managed provider profiles")
     selected, files = {}, {}
@@ -57,6 +61,8 @@ def login(payload, providers, repository, state_repository, env):
         # Provider addresses come from the reviewed lockfile and are not secret.
         where = f" for {provider}; see docs/bootstrap.md#provider-logins"
         values, variable = validate_profile(profile, names, where)
+        audiences = {profile.get("audience"), *(profile.get("oidc", {}).values())}
+        require(audiences.isdisjoint(reserved_audiences), "provider profile uses a reserved OIDC audience" + where)
         if variable:
             files[variable] = (profile["audience"], values)
         else:

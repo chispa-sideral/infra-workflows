@@ -89,7 +89,7 @@ in OpenTofu; preview and apply reject nonsensitive exports.
 | `tailscale` | Boolean, default `false`. Set to `true` to join the tenant’s tailnet in preview and apply. The job fails before OpenTofu runs if the tenant does not configure Tailscale. |
 | `tailscale-exit-node` | Boolean, default `false`. Set to `true` to join the tailnet, with or without `tailscale: true`, and route preview and apply through the tenant’s configured exit node. The job fails before OpenTofu runs if the exit node or Tailscale configuration is missing. |
 | `runs-on` | Optional JSON runner selector (default `'["ubuntu-24.04"]'`). |
-| `bootstrap` secret | Required JSON bootstrap credential (`INFRA_BOOTSTRAP`) for the tenant's state repository and age identity. |
+| `broker` | Required. The operator's `INFRA_BROKER` variable, passed as `${{ vars.INFRA_BROKER }}`. The release pins its digest, so only the operator's broker is ever contacted; see [token broker](broker.md#publish-the-broker-location). |
 | `project-inputs` secret | Optional JSON map of project-exclusive secret input variables; see [OpenTofu execution](adapters.md). |
 
 Tenants enable private connectivity with the optional `tailscale` block in
@@ -98,9 +98,14 @@ when it passes `tailscale: true`, which keeps the usual internet route, or
 `tailscale-exit-node: true`. Only `plans-preview` and `apply` join. Joining
 needs a runner that can start `tailscaled`, which an unprivileged container
 runner without `/dev/net/tun` or `CAP_NET_ADMIN` cannot.
-The caller grants `id-token: write` for short-lived OIDC authentication. See
-[Tailscale connectivity](bootstrap.md#tailscale-connectivity)
+See [Tailscale connectivity](bootstrap.md#tailscale-connectivity)
 for the required caller and reusable workflow claim bindings.
+
+The calling job must grant `id-token: write`: every managed job except
+`report` uses its GitHub OIDC token to obtain its credentials from the broker.
+There is no bootstrap secret to pass. The broker accepts the workflow only
+when it is called as `infra.yml@v2`; a branch, a commit SHA, an exact version
+tag or `@stable` is refused.
 
 It returns `state-commit` and `state-blob` for the state that apply published,
 and `outputs`, the root's nonsensitive outputs as JSON. All three are empty
@@ -135,9 +140,11 @@ merged PR for a push run.
 
 ## State and outputs
 
-Call `read-state` in each job that needs the file, passing `state-repository`
-if your tenant does not use `<owner>/infra-state`. Its `path` output is a
-private native state file in that job. Its `commit` and `blob` outputs can
+Call `read-state` in each job that needs the file, passing
+`broker: ${{ vars.INFRA_BROKER }}` and the project's age identity, and grant
+that job `id-token: write`. The broker selects the tenant's state repository
+and returns a read-only token for it, which the action revokes once the
+snapshot is read. Its `path` output is a private native state file in that job. Its `commit` and `blob` outputs can
 cross job boundaries; pass `commit` back as an input to read the same snapshot
 again. Read outputs from the file with `tofu output -state=PATH`:
 

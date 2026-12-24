@@ -38,6 +38,11 @@ class CheckTests(unittest.TestCase):
         self.write("docs/b c.md", "text\n")
         self.write("ruff.toml", "[lint]\n")
         self.write("justfile", "check:\n")
+        # A component's project file, dependency lock and container build files, in any directory.
+        self.write("components/broker/pyproject.toml", "[project]\n")
+        self.write("components/broker/uv.lock", "version = 1\n")
+        self.write("components/broker/Dockerfile", "FROM scratch\n")
+        self.write("components/broker/.dockerignore", "*\n")
         self.write(".gitignore", "ignored.bin\n")
         self.write("ignored.bin", b"\xff")
         self.write("gone.md", "tracked then deleted\n")
@@ -48,7 +53,7 @@ class CheckTests(unittest.TestCase):
     def test_each_defect_is_reported_by_path_and_fails(self):
         self.write("AGENTS.md", "instructions\n")
         self.write("CLAUDE.md", "instructions\n")
-        self.write("other.toml", "x = 1\n")
+        self.write("other.cfg", "x = 1\n")
         self.write("latin.md", b"caf\xe9\n")
         self.write("conflict.yml", "a: 1\n<<<<<<< ours\n")
         self.write("broken.py", "def f(:\n")
@@ -67,7 +72,7 @@ class CheckTests(unittest.TestCase):
                 "latin.md: expected UTF-8 text",
                 "links.md: unresolved local link missing.md",
                 "links.md: unresolved local link ../outside.md",
-                "other.toml: add validation for this source type",
+                "other.cfg: add validation for this source type",
             ],
         )
 

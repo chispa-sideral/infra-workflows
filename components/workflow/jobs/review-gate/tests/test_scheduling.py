@@ -23,10 +23,13 @@ class SchedulingTests(unittest.TestCase):
         self.assertFalse((root / ".github/workflows/common-review.yml").exists())
         self.assertEqual(
             set(workflow["on"]["workflow_call"]["inputs"]),
-            {"paths", "state-commit", "project-age-recipient", "runs-on", "tailscale", "tailscale-exit-node"},
+            {"paths", "state-commit", "project-age-recipient", "runs-on", "tailscale", "tailscale-exit-node", "broker"},
         )
+        self.assertTrue(workflow["on"]["workflow_call"]["inputs"]["broker"]["required"])
         self.assertEqual(workflow["on"]["workflow_call"]["inputs"]["runs-on"]["default"], '["ubuntu-24.04"]')
-        self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), {"bootstrap", "project-inputs"})
+        # No caller-supplied bootstrap credential: the broker derives the tenant from the job's identity.
+        self.assertEqual(set(workflow["on"]["workflow_call"]["secrets"]), {"project-inputs"})
+        self.assertNotIn("secrets.bootstrap", (root / ".github/workflows/infra.yml").read_text())
         recipient = workflow["on"]["workflow_call"]["inputs"]["project-age-recipient"]
         self.assertEqual(recipient["default"], "")
         self.assertFalse(recipient.get("required", False))
@@ -82,7 +85,6 @@ class SchedulingTests(unittest.TestCase):
                 self.assertFalse(self.scheduled("plans-preview", changed))
 
     def test_maintained_jobs_use_configurable_runner_bounded_time_and_provenance(self):
-        root = Path(__file__).resolve().parents[5]
         expected_runs_on = "${{ fromJSON(inputs.runs-on) }}"
         for job, minutes in [("trust-gate", 20), ("plans-preview", 30), ("scope-gate", 20), ("apply", 45)]:
             self.assertEqual(self.jobs[job]["runs-on"], expected_runs_on)
@@ -94,32 +96,16 @@ class SchedulingTests(unittest.TestCase):
             step = next(s for s in self.jobs[gate]["steps"] if s.get("id") == "gate")
             self.assertEqual(step["env"]["INFRA_WORKFLOW_REF"], "${{ job.workflow_ref }}")
             self.assertEqual(step["env"]["INFRA_IMPLEMENTATION_SHA"], "${{ job.workflow_sha }}")
-        for job, step_id, access in [("plans-preview", "preview", "read"), ("apply", "apply", "write")]:
+        for job, step_id in [("plans-preview", "preview"), ("apply", "apply")]:
             login = next(s for s in self.jobs[job]["steps"] if s.get("id") == "github-provider")
-            self.assertEqual(login["with"]["access"], access)
             self.assertEqual(login["with"]["allow-provider"], "true")
             op = next(s for s in self.jobs[job]["steps"] if s.get("id") == step_id)
             self.assertEqual(op["env"]["INFRA_WORKFLOW_REF"], "${{ job.workflow_ref }}")
             self.assertEqual(op["env"]["INFRA_IMPLEMENTATION_SHA"], "${{ job.workflow_sha }}")
+            self.assertEqual(op["env"]["INFRA_GITHUB_PROVIDER_TOKEN"], "${{ steps.github-provider.outputs.token }}")
             self.assertEqual(
                 self.jobs[job]["env"]["INFRA_CONFIG_COMMIT"], "${{ needs.trust-gate.outputs.config_commit }}"
             )
-        app = yaml.load((root / "components/workflow/jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader)
-        state_login = next(step for step in app["runs"]["steps"] if step.get("id") == "state")
-        self.assertEqual(state_login["with"]["repositories"], "${{ steps.app.outputs.repo }}")
-        self.assertEqual(state_login["with"]["permission-contents"], "${{ inputs.access }}")
-        provider_prep = next(step for step in app["runs"]["steps"] if step.get("id") == "provider")
-        self.assertEqual(provider_prep["env"]["INFRA_PROVIDER_ACCESS"], "${{ inputs.access }}")
-        provider_login = next(step for step in app["runs"]["steps"] if step.get("id") == "login")
-        self.assertEqual(
-            {k: v for k, v in provider_login["with"].items() if k.startswith("permission-")},
-            {
-                "permission-secrets": "${{ inputs.access }}",
-                "permission-environments": "${{ inputs.access }}",
-                "permission-administration": "${{ inputs.access }}",
-                "permission-pages": "${{ steps.provider.outputs.permission-pages }}",
-            },
-        )
         self.assertNotIn("issue", self.jobs)
         # Report holds no custody and stays on a hosted runner.
         self.assertEqual(self.jobs["report"]["runs-on"], "ubuntu-24.04")
@@ -142,8 +128,8 @@ class SchedulingTests(unittest.TestCase):
         for job, spec in self.jobs.items():
             operation = job in {"plans-preview", "apply"}
             for step in spec["steps"]:
-                if step.get("uses") == "$/components/workflow/jobs/github-provider":
-                    inputs = step["with"]
+                if step.get("id") == "github-provider":
+                    inputs = step.get("with", {})
                     if operation:
                         self.assertEqual(spec["permissions"]["id-token"], "write")
                         self.assertEqual(inputs["tailscale-exit-node"], "${{ inputs.tailscale-exit-node }}")
@@ -172,32 +158,91 @@ class SchedulingTests(unittest.TestCase):
             },
         )
 
-    def test_consumer_state_login_requests_contents_read_on_configured_state_repository(self):
+    def test_every_custody_job_bootstraps_once_at_the_broker_and_revokes_its_tokens(self):
+        root = Path(__file__).resolve().parents[5]
+        brokered = self.jobs.keys() - {"report"}
+        self.assertNotIn("id-token", self.jobs["report"]["permissions"])
+        self.assertFalse(any("github-provider" in str(step) for step in self.jobs["report"]["steps"]))
+        for name in brokered:
+            job = self.jobs[name]
+            with self.subTest(job=name):
+                self.assertEqual(job["permissions"]["id-token"], "write")
+                logins = [s for s in job["steps"] if s.get("id") == "github-provider"]
+                self.assertEqual(len(logins), 1)
+                self.assertEqual(
+                    logins[0]["env"],
+                    {"INFRA_BROKER": "${{ inputs.broker }}", "INFRA_WORKFLOW_REF": "${{ job.workflow_ref }}"},
+                )
+                self.assertNotIn("access", logins[0].get("with", {}))
+                # Brokered values reach a step only through that step's own `env`.
+                for step in job["steps"]:
+                    for variable, value in step.get("env", {}).items():
+                        if variable == "INFRA_BOOTSTRAP":
+                            self.assertEqual(value, "${{ steps.github-provider.outputs.bootstrap }}")
+                        if variable == "INFRA_STATE_TOKEN":
+                            self.assertEqual(value, "${{ steps.github-provider.outputs.state-token }}")
+                revoke = job["steps"][-1]
+                self.assertEqual(
+                    (revoke["uses"], revoke["if"]), ("$/components/workflow/jobs/github-provider", "always()")
+                )
+                self.assertEqual(revoke["with"], {"revoke": "true"})
+                self.assertTrue(revoke["continue-on-error"])
+                self.assertEqual(revoke["env"]["INFRA_STATE_TOKEN"], "${{ steps.github-provider.outputs.state-token }}")
+                self.assertNotIn("INFRA_BROKER", revoke["env"])
+        action = yaml.load(
+            (root / "components/workflow/jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader
+        )
+        steps = action["runs"]["steps"]
+        self.assertFalse(any("create-github-app-token" in step.get("uses", "") for step in steps))
+        bootstrap = next(step for step in steps if step.get("id") == "bootstrap")
+        self.assertEqual(bootstrap["if"], "inputs.revoke != 'true'")
+        self.assertTrue(bootstrap["run"].endswith('prepare.py" bootstrap'))
+        self.assertTrue(steps[-1]["run"].endswith('prepare.py" revoke'))
+        self.assertEqual(steps[-1]["if"], "inputs.revoke == 'true'")
+        # Revocation runs with what the bootstrap step installed and never repeats the setup.
+        self.assertEqual(steps[0]["if"], "inputs.revoke != 'true'")
+        for path in [
+            "components/workflow/jobs/github-provider/action.yml",
+            ".github/actions/read-state/action.yml",
+            ".github/workflows/infra.yml",
+        ]:
+            self.assertNotIn("GITHUB_ENV", (root / path).read_text())
+
+    def test_reviewers_never_run_as_javascript_actions(self):
+        root = Path(__file__).resolve().parents[5]
+        gate = yaml.load((root / "components/workflow/jobs/review-gate/action.yml").read_text(), Loader=UniqueLoader)
+        used = [step["uses"].split("@")[0] for step in gate["runs"]["steps"] if "uses" in step]
+        self.assertEqual(
+            used,
+            ["astral-sh/setup-uv", "actions/download-artifact", "actions/setup-node", "actions/upload-artifact"],
+        )
+        self.assertEqual([step["id"] for step in gate["runs"]["steps"] if "run" in step], ["prepare", "decision"])
+
+    def test_consumer_state_read_asks_the_broker_for_a_read_token(self):
         root = Path(__file__).resolve().parents[5]
         action = yaml.load((root / ".github/actions/read-state/action.yml").read_text(), Loader=UniqueLoader)
-        steps = {step.get("id"): step for step in action["runs"]["steps"]}
+        self.assertEqual(set(action["inputs"]), {"broker", "age-key", "commit"})
+        self.assertTrue(action["inputs"]["broker"]["required"])
+        setup, state = action["runs"]["steps"]
+        self.assertTrue(setup["uses"].startswith("astral-sh/setup-uv@"))
         self.assertEqual(
-            steps["login"]["with"],
+            state["env"],
             {
-                "client-id": "${{ inputs.app-client-id }}",
-                "private-key": "${{ inputs.app-private-key }}",
-                "owner": "${{ steps.target.outputs.owner }}",
-                "repositories": "${{ steps.target.outputs.repo }}",
-                "permission-contents": "read",
+                "INFRA_BROKER": "${{ inputs.broker }}",
+                "INFRA_PROJECT_AGE_KEY": "${{ inputs.age-key }}",
+                "INFRA_STATE_COMMIT": "${{ inputs.commit }}",
             },
         )
-        self.assertEqual(steps["state"]["env"]["INFRA_STATE_REPOSITORY"], "${{ steps.target.outputs.repository }}")
-        self.assertEqual(steps["state"]["env"]["INFRA_STATE_READ_TOKEN"], "${{ steps.login.outputs.token }}")
 
     def test_failure_diagnostics_observe_all_job_results_with_read_only_permissions(self):
         job = self.jobs["failure-diagnostics"]
         self.assertEqual(set(job["needs"]), self.jobs.keys() - {"failure-diagnostics"})
         self.assertEqual(job["if"], "always() && contains(needs.*.result, 'failure')")
-        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
         self.assertEqual(job["runs-on"], self.jobs["plans-preview"]["runs-on"])
-        login, step = job["steps"]
+        login, step, _ = job["steps"]
         self.assertEqual(login["uses"], "$/components/workflow/jobs/github-provider")
-        self.assertEqual(login["with"]["access"], "read")
+        self.assertTrue(login["continue-on-error"])
         self.assertEqual(step["uses"], "$/components/workflow/jobs/failure-diagnostics")
         self.assertTrue(step["continue-on-error"])
         self.assertEqual(
@@ -206,6 +251,7 @@ class SchedulingTests(unittest.TestCase):
                 "GH_TOKEN",
                 "INFRA_BOOTSTRAP",
                 "INFRA_STATE_TOKEN",
+                "INFRA_CONFIG_COMMIT",
                 "INFRA_TRUST_RESULT",
                 "INFRA_PREVIEW_RESULT",
                 "INFRA_SCOPE_RESULT",

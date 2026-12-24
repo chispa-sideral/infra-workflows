@@ -132,5 +132,5 @@ module "production" {
 
 `infra/env/` declares the per-environment resources, such as the DNS record for
 `var.hostname`. A `for_each` over a map of environments works the same way. The
-caller workflow still calls `infra.yml@v1` once: one plan covers both
+caller workflow still calls `infra.yml@v2` once: one plan covers both
 environments, and the scope gate reviews them together.

@@ -1,5 +1,153 @@
 # Releases and migration
 
+## v2.0.0 — brokered credentials
+
+`v2` removes the static bootstrap credential and the GitHub App private keys a
+tenant used to store for the workflow. A tenant's shared provider logins and
+reviewer credentials stay in its encrypted `config/`, and its age identities
+stay long-lived, now wrapped by Cloud KMS. Jobs obtain short-lived credentials from the operator's
+[token broker](broker.md) with their GitHub OIDC identity. This is a breaking
+release: callers change their workflow, and the tenant administrator and the
+broker operator prepare the tenant first.
+
+**What changes for callers**
+
+- `infra.yml` no longer takes `secrets.bootstrap`. Pass
+  `with: broker: ${{ vars.INFRA_BROKER }}` and call it as
+  `infra.yml@v2`. The broker accepts no other ref: `@stable`, exact version
+  tags, branches and commit SHAs are refused for managed jobs. `@stable` stays
+  on the `v1` line.
+- `read-state@v2` takes `broker` and no longer takes `app-client-id`,
+  `app-private-key` or `state-repository`; the broker selects the state
+  repository. Every job that calls it needs `id-token: write`.
+- The calling `infra` job keeps `id-token: write`; all managed jobs except
+  `report` now use it.
+- Managed jobs are refused on self-hosted runners unless the operator enables
+  them for the tenant; see [custom runners](bootstrap.md#5-optional-custom-runners).
+- A single `reviewer` now runs through the pinned CLI in a filtered child
+  process instead of a reviewer action. Its decision record has the same shape
+  as an ordered review's. The custom-endpoint Codex path no longer retries
+  transient connection errors by itself; use
+  [ordered reviewers](bootstrap.md#ordered-reviewers) for fallback.
+- A run in progress while the state repository's `main` changes stops and
+  needs **Re-run all jobs**.
+
+**What does not change:** signed scopes, the `.enc.tfstate` format, the
+saved-plan key derivation, exports, `project-age-recipient` and each project's
+own `INFRA_STATE_AGE_KEY`, Tailscale settings, and the tenant's off-host
+`recovery_recipient`.
+
+**What the administrator needs first.** GitHub never returns a secret's value,
+so `INFRA_BOOTSTRAP` itself is not a source of the old keys.
+
+- *An identity that decrypts the existing `config/*.sops.json`*: the off-host
+  recovery identity, or a copy of `state_age_key` kept when the tenant was set
+  up. With neither, recreate each config file from the original secret values.
+- *The existing `state_age_key`, once*, so jobs can still read existing state
+  while it moves to new identities. With a kept copy, wrap it as described
+  below. Without one, wrap it straight from the secret: run a one-off job that
+  reads `secrets.INFRA_BOOTSTRAP`, authenticates to Google Cloud with a role
+  that can only encrypt with the tenant's KMS key, builds each registry
+  plaintext with `jq` and pipes it into `gcloud kms encrypt`, and prints only
+  the ciphertexts. The job must run in a repository that can read the secret:
+  any repository the organization secret is visible to, or, where each
+  repository holds its own `INFRA_BOOTSTRAP` (a personal account), each of
+  those repositories for its own entry. Delete that workflow afterwards.
+- With no copy and the secret already deleted, existing state is readable only
+  by the recovery identity and each project's own identity; see
+  [break-glass recovery](broker.md#break-glass-recovery). With none of those
+  either, that state cannot be recovered.
+
+**Migrate a tenant** in this order. `v1` callers keep working until they are
+moved in step 5.
+
+1. Replace any cloud or Tailscale trust rule that matches the managed
+   workflow by wildcard (`refs/tags/v*`) with the exact refs in use today
+   (`@refs/tags/v1` or `@refs/tags/stable`) plus `@refs/tags/v2`. A wildcard
+   also matches `v2-rc`, which only a staging broker with test tenants may
+   serve. Then set `recovery_recipient` in `config/settings.json` if the tenant has none,
+   add it to `.sops.yaml` and run `sops updatekeys` on every
+   `config/*.sops.json`; each consumer's next apply adds it to its state. It is
+   the tenant's way to read its data without the broker.
+2. The operator [deploys the broker](broker.md#deploy). For the existing
+   State App, and for the App from `config/github-provider.sops.json` (the Org
+   Provider App), generate an **additional** private key in the App's settings
+   and have the operator import that one into Cloud KMS. The keys `v1` uses
+   stay valid, so `v1` callers are not affected. The operator registers the
+   tenant and publishes the `INFRA_BROKER` value. Set it as an organization
+   variable, or on a personal account as a repository variable of each
+   consumer repository.
+3. Generate a **new** config identity. Add its recipient to `.sops.yaml` next
+   to the existing recipients and run `sops updatekeys` on every
+   `config/*.sops.json`. Do not reuse a state identity as the config identity:
+   every job, gates and diagnostics included, receives the config identity.
+4. Commit `config/keys.json` on the state repository's `main`
+   ([key registry](broker.md#tenant-key-registry)):
+   - `config`: the new config identity.
+   - `repositories.<id>` for every consumer, and for the state repository if it
+     manages itself: a **new** identity per repository, with the identity its
+     state is encrypted to today as `previous_age_key`. That is the tenant's
+     shared `state_age_key`, or on a personal account that already used a
+     per-repository `state_age_key`, that repository's own.
+
+   While an entry carries the tenant's shared key as `previous_age_key`, that
+   repository's planner and executor still hold an identity that decrypts its
+   siblings' not-yet-migrated state. Complete steps 5 and 6 for every
+   repository without delay.
+5. Move each caller to `@v2`: change the `uses:` refs, replace
+   `secrets.bootstrap` with the `broker` input, update the `read-state` inputs
+   and add `id-token: write` to the jobs that call it. Update exact-match OIDC
+   trust rules and runner-group `selected_workflows` that name
+   `@refs/tags/stable` or `@refs/tags/v1`. Finish or cancel `v1` runs of a
+   repository before its first `v2` run: a saved plan from one cannot be applied
+   by the other.
+6. Let each repository apply once on `v2`. That apply republishes its state,
+   and exports with default recipients, for its new state identity. Confirm
+   the old recipient is gone from the snapshot, then remove `previous_age_key`
+   from the entry:
+   ```sh
+   git show origin/state:state/SNAPSHOT.enc.tfstate | jq -r '.sops.age[].recipient'
+   ```
+7. When no caller uses `v1` any more, retire the static credentials:
+   - delete the `INFRA_BOOTSTRAP`, `INFRA_STATE_READER_PRIVATE_KEY` secrets and
+     the `INFRA_STATE_READER_CLIENT_ID` variable everywhere they were set;
+   - delete the State-Reader App, and in the settings of the State App and
+     the Org Provider App delete every private key except the one imported
+     into Cloud KMS, which revokes the keys `v1` stored in a secret and a
+     config file;
+   - remove the old recipients from `.sops.yaml`, then run `sops updatekeys`
+     and `sops rotate --in-place` on every `config/*.sops.json`, so only the
+     new config identity and the recovery identity can read them;
+   - delete `config/github-provider.sops.json`;
+   - rotate the credentials inside `config/*.sops.json` (provider logins,
+     reviewer tokens, Sentry DSN), since the old identity could read them in
+     earlier commits;
+   - remove the `v1` and `stable` refs from every infrastructure-provider and
+     Tailscale OIDC trust rule that names the managed workflow, leaving
+     exactly `infra.yml@refs/tags/v2`. A rule that still matches `v1` or
+     `stable` keeps trusting the `v1` workflow, which accepts whatever
+     bootstrap credential its caller supplies. This does not apply to the federation that admits callers to
+     the broker: that one is bound to owner IDs, because `read-state` reaches
+     the broker from consumers' own workflows.
+
+   Keep `recovery_recipient` unchanged throughout. Before deleting an old key,
+   check with the command above for each snapshot, and with
+   `jq -r '.sops.age[].recipient' config/NAME.sops.json` for each config file,
+   that the recovery recipient is listed and nothing depends on the old key.
+
+**Before promoting `v2`** the release is proven on `v2-rc` against a
+[staging broker](broker.md#staging) that serves test tenants only, and the
+operator commits each broker location's digest under its own ref. Until a
+digest is listed for a ref, the release trusts no broker there and its managed
+jobs fail at bootstrap. See
+[publish the broker location](broker.md#publish-the-broker-location).
+
+**Broker image.** The broker is released separately from the workflow: a
+`broker-vMAJOR.MINOR.PATCH` tag publishes
+`ghcr.io/chispa-sideral/infra-workflows-broker` with build provenance, and
+operators deploy the digest that run reports. Protect the `broker-v*` tag
+namespace with a tag ruleset, like `v2` and `v2-rc`.
+
 ## v1.7.1 — explicit Tailscale opt-in
 
 The `infra.yml` `tailscale` input now defaults to `false`. Tenant settings alone
@@ -55,14 +203,19 @@ On pull requests the signed base scope stays in force until merge.
 
 ## Versioning and tags
 
-Releases are tagged with semantic versions (`v1.0.0`, `v1.1.0`, ...) plus two
+Releases are tagged with semantic versions (`v1.0.0`, `v1.1.0`, ...) plus
 moving channel tags maintained by project maintainers under tag rulesets:
 
-- `@v1`: fast-forwarded on non-breaking `v1.x.y` releases. Recommended for most
-  consumers; pair with cloud OIDC policies matching `@refs/tags/v*`.
-- `@stable`: promoted deliberately by maintainers across major versions. Use
-  with exact-match OIDC policies or runner-group `selected_workflows` rules
-  that cannot match tag wildcards.
+- `@v2`: fast-forwarded on non-breaking `v2.x.y` releases. The only ref the
+  broker accepts for managed jobs, so `v2` consumers must use it; pair with
+  cloud OIDC policies that name exactly `@refs/tags/v2`.
+- `@v2-rc`: the release candidate. Only a staging broker with test tenants
+  admits it, and no production trust rule names it; consumers do not call it.
+- `@v1`: fast-forwarded on non-breaking `v1.x.y` releases, for consumers that
+  have not migrated.
+- `@stable`: stays on the `v1` line for exact-match OIDC policies and
+  runner-group `selected_workflows` rules that name it. It is not promoted to
+  `v2`.
 
 Consumers do not need commit-SHA pins; `run_identity` validates the resolved
 40-character `job.workflow_sha` across every stage of a run automatically.

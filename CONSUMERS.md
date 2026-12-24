@@ -19,15 +19,16 @@ Get the repository and owner IDs:
 gh api repos/OWNER/REPO --jq '{repository_id: .id, owner_id: .owner.id}'
 ```
 
-Ensure the repository has access to your tenant's `INFRA_BOOTSTRAP` secret and
-state-reader credentials (`INFRA_STATE_READER_CLIENT_ID` variable and
-`INFRA_STATE_READER_PRIVATE_KEY` secret), and note your tenant's
-`state-repository` (for example, `OWNER/infra-state`). See
-[operator setup](docs/bootstrap.md).
+Ensure the repository can read your tenant's `INFRA_BROKER` variable, and ask
+the tenant administrator to admit the repository by its ID. There is no
+bootstrap secret and no state-reader credential: jobs obtain short-lived
+credentials from the operator's [token broker](docs/broker.md) with their
+GitHub OIDC identity, and the broker selects your tenant's state repository.
+See [operator setup](docs/bootstrap.md).
 
 Anything this needs on the tenant's side is the tenant administrator's to
 change, not the project's: a shared provider login, an admitted scope signer,
-your repository's `state_age_recipient` in the state repository's `.sops.yaml`,
+your repository's entry in the state repository's `config/keys.json`,
 or a state repository for a new organization. Where infra-workflows operates
 the tenant's state repository, send that as a
 [tenant state request](docs/capture.md#what-a-tenant-state-request-contains)
@@ -93,17 +94,19 @@ gh variable set INFRA_STATE_AGE_RECIPIENT --repo OWNER/REPO --body "$(age-keygen
 rm state.agekey
 ```
 
-The apply job encrypts the project's state for this recipient, the tenant's
-state recipient, and the tenant's optional recovery recipient. `read-state`
+The apply job encrypts the project's state for this recipient, the
+repository's own state recipient held by the broker, and the tenant's recovery
+recipient. `read-state`
 uses the project's identity to decrypt it in the project's own jobs.
 
 ## 5. Add the workflow
 
 This example workflow reads state, decides whether `infra/` changed, calls
-`infra.yml@v1` (or `@stable`) when it did, and then runs the project's release.
-Grant `id-token: write` on the calling `infra` job (GitHub
-validates permissions at startup and cannot elevate them inside a reusable
-workflow).
+`infra.yml@v2` when it did, and then runs the project's release.
+Grant `id-token: write` on the calling `infra` job and on every job that uses
+`read-state` (GitHub validates permissions at startup and cannot elevate them
+inside a reusable workflow). The jobs use it to obtain their credentials from
+the broker.
 
 ```yaml
 name: Release
@@ -114,17 +117,15 @@ permissions: {}
 jobs:
   prepare:
     runs-on: ubuntu-24.04
-    permissions: {contents: read}
+    permissions: {contents: read, id-token: write}
     outputs:
       state_commit: ${{ steps.state.outputs.commit }}
       infra_changed: ${{ steps.diff.outputs.infra_changed }}
     steps:
       - id: state
-        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v1
+        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v2
         with:
-          state-repository: OWNER/infra-state
-          app-client-id: ${{ vars.INFRA_STATE_READER_CLIENT_ID }}
-          app-private-key: ${{ secrets.INFRA_STATE_READER_PRIVATE_KEY }}
+          broker: ${{ vars.INFRA_BROKER }}
           age-key: ${{ secrets.INFRA_STATE_AGE_KEY }}
       - uses: actions/checkout@v7
         with: {fetch-depth: 0, persist-credentials: false}
@@ -151,14 +152,14 @@ jobs:
       actions: read
       pull-requests: write
       id-token: write
-    uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1
+    uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v2
     with:
+      broker: ${{ vars.INFRA_BROKER }}
       state-commit: ${{ needs.prepare.outputs.state_commit }}
       project-age-recipient: ${{ vars.INFRA_STATE_AGE_RECIPIENT }}
       # Optional: select a custom runner pool when needed for private networks or IP allowlists.
       # runs-on: '{"group":"infra-workflows-machines","labels":["infra-workflows-machines"]}'
     secrets:
-      bootstrap: ${{ secrets.INFRA_BOOTSTRAP }}
       project-inputs: ${{ secrets.INFRA_PROJECT_INPUTS }}
 
   release:
@@ -169,14 +170,12 @@ jobs:
       && (needs.infra.result == 'success' || needs.infra.result == 'skipped')
     runs-on: ubuntu-24.04
     environment: production
-    permissions: {contents: read}
+    permissions: {contents: read, id-token: write}
     steps:
       - id: state
-        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v1
+        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v2
         with:
-          state-repository: OWNER/infra-state
-          app-client-id: ${{ vars.INFRA_STATE_READER_CLIENT_ID }}
-          app-private-key: ${{ secrets.INFRA_STATE_READER_PRIVATE_KEY }}
+          broker: ${{ vars.INFRA_BROKER }}
           age-key: ${{ secrets.INFRA_STATE_AGE_KEY }}
           commit: ${{ needs.infra.outputs.state-commit || needs.prepare.outputs.state_commit }}
       - uses: actions/checkout@v7
@@ -192,14 +191,15 @@ jobs:
 
 Notes on the example:
 
-- `state-repository` in `read-state` defaults to `${{ github.repository_owner }}/infra-state`; set it explicitly whenever an organization holds multiple state repositories (for example, company vs. personal).
+- `read-state` takes no state repository: the broker selects the one your tenant registered for this repository. `INFRA_BROKER` is a variable, not a secret; a workflow release uses it only when it is the value the operator published.
 - `read-state` needs a Linux x64 runner. Its `path` output exists only in the job that ran it; its `commit` and `blob` outputs can cross jobs.
 - Set `with.tailscale: true` when the root needs the tenant’s tailnet. Preview and apply then join it as ephemeral nodes, using the `tailscale` block in the state repository’s `config/settings.json`. The default is `false`. The tenant binds GitHub OIDC to the caller identity and `job_workflow_ref`, with no static Tailscale secrets.
 - Set `with.tailscale-exit-node: true` to join and require the tenant’s configured exit node for both jobs; `tailscale: true` is not needed as well. The default is `false`. See [Tailscale connectivity](docs/bootstrap.md#tailscale-connectivity).
 - Grant `id-token: write` on the calling job, as in the example. Joining also needs a runner that can start `tailscaled`.
 - `runs-on` defaults to `["ubuntu-24.04"]`. Pass a JSON runner label array or `{group, labels}` object when a tenant uses custom self-hosted runners.
 - `INFRA_PROJECT_INPUTS` is optional and only for project-exclusive secret input variables. Omit `secrets.project-inputs` when the root needs none; see [OpenTofu execution](docs/adapters.md).
-- Pin consumer workflows to the major tag `@v1` (or `@stable` if you want zero-touch major promotions).
+- Call the workflow as `@v2`. The broker refuses managed jobs called by any other ref, including `@stable`, an exact version tag, a branch or a commit SHA.
+- Moving from `v1`: see [migrating to v2](docs/releases.md#v200--brokered-credentials).
 
 ## 6. Verify the first runs
 

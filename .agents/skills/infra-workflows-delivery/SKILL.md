@@ -54,12 +54,15 @@ What they leave to this project:
   the `sops` step themselves.
 - **Decrypted content:** to confirm a file survived re-encryption, list its
   top-level keys and its recipients. Never print or keep its values.
-- **Secret values for new logins:** prefer an `oidc` profile, which stores
-  none. When a static secret is needed, request it through the host's private
+- **Secret values for new logins:** prefer an OIDC
+  [token file](../../../docs/bootstrap.md#github-oidc-token-files) profile,
+  which stores none and gives OpenTofu one token for one audience. When a
+  static secret is needed, request it through the host's private
   secret request (delivered as a file), delete the delivered file as soon as
   the operation ends, and say so in the report.
-- **Order:** land `config/` on `main` before the consumer reruns. A run that
-  started earlier pinned the previous config and does not see the change.
+- **Order:** land `config/` on `main` while the tenant has no run in progress,
+  then have the consumer rerun. A run that started earlier pinned the previous
+  config: it stops at its next job and needs all jobs re-run.
 
 ## Check it and report
 
@@ -70,8 +73,8 @@ requester reruns the job and returns the result. A PR run stops after the scope
 gate, so say plainly that an apply login is untested until the consumer's first
 run on its admitted branch.
 
-A failure caused by something the consumer holds (its `INFRA_BOOTSTRAP`
-contents, its scope signature, its project age identity) goes back to the
+A failure caused by something the consumer holds (its `INFRA_BROKER`
+variable, its scope signature, its project age identity) goes back to the
 requester with the job's error. Do not fix it in the consumer's repository.
 
 Report to the requester and the owner: the state repository's config commit,

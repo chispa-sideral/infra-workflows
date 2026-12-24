@@ -5,9 +5,11 @@
 """Product checks; consumer fixture validation belongs to the example repository."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "components/workflow"))
@@ -18,7 +20,9 @@ import yaml  # noqa: E402
 FRAMEWORK_CALLBACKS = "redirect_request,capture_envelope"
 
 # Each component is checked on its own import path, with the code outside it that imports it.
-COMPONENTS = {"components/workflow": [".github", "scripts"]}
+COMPONENTS = {"components/workflow": [".github", "scripts"], "components/broker": []}
+# The one suite that imports both components: the workflow's client against the broker itself.
+CONTRACT = "tests/contract"
 
 
 def run(*args):
@@ -45,16 +49,33 @@ def main():
             yaml.load(path.read_text(), Loader=UniqueLoader)
         if path.suffix == ".json":
             json.loads(path.read_text())
+        if path.suffix == ".toml" or path.name == "uv.lock":
+            tomllib.loads(path.read_text())
     run(sys.executable, "-m", "vulture", "--ignore-names", FRAMEWORK_CALLBACKS, *python)
     # The test script declares every dependency the jobs import; types resolve against its environment.
     run("uv", "sync", "--script", "scripts/test.py")
     interpreter = subprocess.check_output(["uv", "python", "find", "--script", "scripts/test.py"], cwd=ROOT, text=True)
     environment = ["--python", interpreter.strip(), "--python-version", "3.12"]
-    for component, importers in COMPONENTS.items():
-        run(sys.executable, "-m", "ty", "check", *environment, "--extra-search-path", component, component, *importers)
+    # A suite resolves imports from its own roots only, so neither `import other_component` nor
+    # `import components.other...` type-checks or runs anywhere but in the contract suite.
+    suites = {component: ([component], importers) for component, importers in COMPONENTS.items()}
+    suites[CONTRACT] = (list(COMPONENTS), [])
+    for suite, (roots, importers) in suites.items():
+        run(
+            sys.executable,
+            "-m",
+            "ty",
+            "check",
+            *environment,
+            "--config",
+            f"environment.root={roots}",
+            suite,
+            *importers,
+        )
     run(sys.executable, "scripts/lint_workflows.py")
-    for suite in [*COMPONENTS, "scripts"]:
-        run("uv", "run", "--script", "scripts/test.py", suite)
+    isolated = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    for suite, roots in [*((suite, roots) for suite, (roots, _) in suites.items()), ("scripts", ["scripts"])]:
+        subprocess.run(["uv", "run", "--script", "scripts/test.py", suite, *roots], cwd=ROOT, check=True, env=isolated)
     run("git", "diff", "HEAD", "--check")
 
 

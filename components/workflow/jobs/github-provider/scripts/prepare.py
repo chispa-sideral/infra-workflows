@@ -1,53 +1,56 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["PyYAML==6.0.3", "cryptography==46.0.5"]
+# dependencies = ["PyYAML==6.0.3", "python-hcl2==8.1.4", "cryptography==46.0.5"]
 # ///
-"""Prepare GitHub App credentials from `INFRA_BOOTSTRAP` and optional `config/github-provider.sops.json`."""
+"""The job's one broker bootstrap, and the pinned Tailscale settings for jobs that join the tailnet."""
 
+import json
 import os
 from pathlib import Path
-import re
 import sys
 import tempfile
-import uuid
 
-from infra_workflow import redaction, runtime, sops
+from infra_workflow import broker_client, runtime
 from infra_workflow.config import load_config
 from infra_workflow.contracts import require
 from infra_workflow.git_state import GitState
-from infra_workflow.job import guarded, output
-
-LOCKFILE_PATTERN = re.compile(r'^provider "registry\.(?:opentofu\.org|terraform\.io)/integrations/github"', re.I | re.M)
-
-
-def _multiline_output(name, value):
-    redaction.protect(value, mask=True)
-    delimiter = str(uuid.uuid4())
-    with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
-        stream.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
+from infra_workflow.job import guarded, output, pinned_config_commit
+from infra_workflow.providers import GITHUB_PROVIDER
+from infra_workflow.source import PROVIDER, ROOT
 
 
-def prepare_state():
+def uses_github_provider(consumer):
+    """Whether the reviewed lockfile names the GitHub provider, as source discovery reads it."""
+    lockfile = Path(consumer) / ROOT / ".terraform.lock.hcl"
+    if not lockfile.is_file():
+        return False
+    locked = lockfile.read_text(encoding="utf-8", errors="replace")
+    return GITHUB_PROVIDER in {address.lower() for address in PROVIDER.findall(locked)}
+
+
+def prepare_bootstrap():
+    """Call `POST /v1/bootstrap` once and hand its answer to this job's later steps.
+
+    The values go to this step's outputs only, never to `GITHUB_ENV`, so only the steps the
+    workflow names receive them. The broker decides access from the job's verified identity;
+    the provider hint only says that this reviewed root would use a provider token.
+    """
     env = os.environ
-    boot = runtime.bootstrap(env)
-    owner, repo = boot.state_repository.split("/", 1)
-    output("owner", owner)
-    output("repo", repo)
-    output("client-id", boot.app_id)
-    _multiline_output("private-key", boot.app_private_key)
-    lockfile = Path(env.get("INFRA_CONSUMER", "_consumer")) / "infra" / ".terraform.lock.hcl"
-    needs_provider = (
-        env["GITHUB_REPOSITORY"].lower() != boot.state_repository.lower()
-        and lockfile.is_file()
-        and bool(LOCKFILE_PATTERN.search(lockfile.read_text(encoding="utf-8", errors="replace")))
-    )
-    output("needs-provider", "true" if needs_provider else "false")
+    location = broker_client.managed(env.get("INFRA_BROKER", ""), env.get("INFRA_WORKFLOW_REF", ""))
+    wanted = env.get("INFRA_ALLOW_PROVIDER") == "true" and uses_github_provider(env.get("INFRA_CONSUMER", "_consumer"))
+    grant = broker_client.call("/v1/bootstrap", location, env, {"github_provider": wanted})
+    handed = {name: grant[name] for name in ("state_repository", "config_commit", "config_age_key")}
+    handed |= {name: grant[name] for name in ("state_age_key", "previous_state_age_key") if name in grant}
+    handed["reserved_audiences"] = list(location.reserved_audiences)
+    # Refuse a malformed answer here rather than in a later step.
+    runtime.bootstrap({"INFRA_BOOTSTRAP": json.dumps(handed)})
+    output("state-token", grant["state_token"])
+    output("token", grant.get("github_provider_token", ""))
+    output("bootstrap", json.dumps(handed))
 
 
 def pinned_config(root, boot):
     env = os.environ
-    config_commit = env.get("INFRA_CONFIG_COMMIT", "")
-    require(bool(re.fullmatch(r"[0-9a-f]{40}", config_commit)), "pinned config commit required")
     store = GitState(
         root / "git",
         env["GITHUB_REPOSITORY_ID"],
@@ -55,7 +58,7 @@ def pinned_config(root, boot):
         state_repository=boot.state_repository,
         token=env["INFRA_STATE_TOKEN"],
     )
-    return load_config(store, commit=config_commit)
+    return load_config(store, commit=pinned_config_commit(env.get("INFRA_CONFIG_COMMIT", ""), boot))
 
 
 def prepare_tailscale():
@@ -71,50 +74,20 @@ def prepare_tailscale():
     output("args", f"--exit-node={settings.exit_node}" if use_exit_node else "")
 
 
-def prepare_provider():
-    env = os.environ
-    access = env.get("INFRA_PROVIDER_ACCESS", "")
-    require(access in {"read", "write"}, "invalid provider access")
-    boot = runtime.bootstrap(env)
-    with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="infra-gh-provider-") as workspace:
-        root = Path(workspace)
-        config = pinned_config(root, boot)
-        require(
-            "github-provider.sops.json" in config.files,
-            "config/github-provider.sops.json is required when using integrations/github",
-        )
-        executable = sops.binary(root / "tools")
-        data = config.decrypt_json("github-provider.sops.json", executable, boot.state_age_key)
-    require(
-        isinstance(data, dict) and set(data) == {"client_id", "private_key"},
-        "config/github-provider.sops.json must contain client_id and private_key",
-    )
-    client_id = (
-        str(data["client_id"]).strip()
-        if isinstance(data["client_id"], (str, int)) and type(data["client_id"]) is not bool
-        else ""
-    )
-    require(runtime.APP_ID_PATTERN.fullmatch(client_id), "invalid client_id in config/github-provider.sops.json")
-    private_key = data["private_key"]
-    require(
-        isinstance(private_key, str)
-        and "BEGIN" in private_key
-        and "PRIVATE KEY" in private_key
-        and 64 <= len(private_key) <= 16384,
-        "invalid private_key in config/github-provider.sops.json",
-    )
-    output("client-id", client_id)
-    _multiline_output("private-key", private_key)
-    output("permission-pages", access if "pages" in config.github_provider_permissions else "")
+def revoke_tokens():
+    """Last step of a job: end the installation tokens it was handed."""
+    for name in ("INFRA_STATE_TOKEN", "INFRA_GITHUB_PROVIDER_TOKEN"):
+        if os.environ.get(name):
+            broker_client.revoke(os.environ[name])
 
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) == 2 else ""
-    if mode == "state":
-        guarded(prepare_state)
+    if mode == "bootstrap":
+        guarded(prepare_bootstrap)
     elif mode == "tailscale":
         guarded(prepare_tailscale)
-    elif mode == "provider":
-        guarded(prepare_provider)
+    elif mode == "revoke":
+        guarded(revoke_tokens)
     else:
-        raise SystemExit("expected one argument: state, tailscale, or provider")
+        raise SystemExit("expected one argument: bootstrap, tailscale, or revoke")

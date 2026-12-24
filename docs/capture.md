@@ -37,8 +37,9 @@ repository, the config commit, and what remains on the consumer's side.
 - The state repository (`<org>/infra-state`) and the consumer repository the
   change serves.
 - The operation, in the terms of [operator setup](bootstrap.md): for example
-  add a shared provider login for one phase or both, admit a scope signer, add
-  or replace a repository's `state_age_recipient`, change `settings.json`, or
+  add a shared provider login for one phase or both, admit a scope signer,
+  admit a repository to the tenant or rotate its state identity in the
+  [key registry](broker.md#tenant-key-registry), change `settings.json`, or
   bootstrap a state repository for a new organization.
 - The public values the operation needs: lowercase `namespace/name` provider
   addresses from the lockfile, variable names, OIDC client IDs and audiences,

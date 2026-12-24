@@ -1,4 +1,4 @@
-"""Bootstrap credentials and derived keys from the workflow `INFRA_BOOTSTRAP` secret."""
+"""The job's brokered bootstrap credentials and the keys derived from them."""
 
 import base64
 from dataclasses import dataclass
@@ -14,10 +14,10 @@ from .contracts import require
 BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32_MAP = {char: index for index, char in enumerate(BECH32_CHARSET)}
 REPO_PATTERN = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
-APP_ID_PATTERN = re.compile(r"(?:[1-9][0-9]{0,19}|Iv[0-9A-Za-z]{6,64})")
 AGE_SECRET_PATTERN = re.compile(r"AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}")
 AGE_RECIPIENT_PATTERN = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
-BOOTSTRAP_FIELDS = {"state_repository", "state_age_key", "app_id", "app_private_key"}
+BOOTSTRAP_FIELDS = {"state_repository", "config_commit", "config_age_key", "reserved_audiences"}
+STATE_KEY_FIELDS = {"state_age_key", "previous_state_age_key"}
 
 
 def _bech32_polymod(values):
@@ -99,47 +99,56 @@ def valid_repository(value):
 
 @dataclass(frozen=True)
 class Bootstrap:
+    """What `POST /v1/bootstrap` released to this job, as the `github-provider` step handed it on.
+
+    Every job decrypts `config/*.sops.json` with `config_age_key`. Only the planner and the
+    executor hold the repository's state identity; `state_identities` adds the identity a
+    rotation is moving away from, for decryption only.
+    """
+
     state_repository: str
-    state_age_key: str
-    app_id: str
-    app_private_key: str
-    state_age_recipient: str
-    saved_plans_master: str
+    config_commit: str
+    config_age_key: str
+    reserved_audiences: tuple[str, ...]
+    state_age_key: str | None = None
+    state_identities: str | None = None
+    state_age_recipient: str | None = None
+    saved_plans_master: str | None = None
 
 
 def bootstrap(env):
-    """Parse and validate `INFRA_BOOTSTRAP` JSON secret."""
+    """Parse and validate the `INFRA_BOOTSTRAP` step value."""
     raw = env.get("INFRA_BOOTSTRAP", "")
-    require(isinstance(raw, str) and 0 < len(raw.encode()) <= 32768, "bootstrap secret missing or oversized")
+    require(isinstance(raw, str) and 0 < len(raw.encode()) <= 32768, "bootstrap credentials missing or oversized")
     try:
         data = json.loads(raw)
     except ValueError:
-        require(False, "bootstrap secret must be valid JSON")
-    require(isinstance(data, dict) and set(data) == BOOTSTRAP_FIELDS, "bootstrap secret fields invalid")
-    state_repository = data["state_repository"]
-    require(valid_repository(state_repository), "invalid bootstrap state_repository")
-    state_age_key = data["state_age_key"].strip() if isinstance(data["state_age_key"], str) else ""
-    recipient = derive_age_recipient(state_age_key)
-    saved_plans_master = derive_saved_plans_master(state_age_key)
-    app_id = (
-        str(data["app_id"]).strip()
-        if isinstance(data["app_id"], (str, int)) and type(data["app_id"]) is not bool
-        else ""
-    )
-    require(APP_ID_PATTERN.fullmatch(app_id), "invalid bootstrap app_id")
-    app_private_key = data["app_private_key"]
+        require(False, "bootstrap credentials must be valid JSON")
     require(
-        isinstance(app_private_key, str)
-        and "BEGIN" in app_private_key
-        and "PRIVATE KEY" in app_private_key
-        and 64 <= len(app_private_key) <= 16384,
-        "invalid bootstrap app_private_key",
+        isinstance(data, dict) and BOOTSTRAP_FIELDS <= set(data) <= BOOTSTRAP_FIELDS | STATE_KEY_FIELDS,
+        "bootstrap credential fields invalid",
     )
+    require(valid_repository(data["state_repository"]), "invalid bootstrap state_repository")
+    require(
+        isinstance(data["config_commit"], str) and bool(re.fullmatch(r"[0-9a-f]{40}", data["config_commit"])),
+        "invalid bootstrap config_commit",
+    )
+    audiences = data["reserved_audiences"]
+    require(
+        isinstance(audiences, list) and audiences and all(isinstance(value, str) and value for value in audiences),
+        "invalid bootstrap reserved_audiences",
+    )
+    keys = {name: data[name].strip() if isinstance(data[name], str) else "" for name in data if name.endswith("_key")}
+    require(all(AGE_SECRET_PATTERN.fullmatch(key) for key in keys.values()), "invalid bootstrap age identity")
+    require("previous_state_age_key" not in keys or "state_age_key" in keys, "bootstrap credential fields invalid")
+    state_age_key = keys.get("state_age_key")
     return Bootstrap(
-        state_repository=state_repository,
+        state_repository=data["state_repository"],
+        config_commit=data["config_commit"],
+        config_age_key=keys["config_age_key"],
+        reserved_audiences=tuple(audiences),
         state_age_key=state_age_key,
-        app_id=app_id,
-        app_private_key=app_private_key,
-        state_age_recipient=recipient,
-        saved_plans_master=saved_plans_master,
+        state_identities="\n".join(filter(None, [state_age_key, keys.get("previous_state_age_key")])) or None,
+        state_age_recipient=derive_age_recipient(state_age_key) if state_age_key else None,
+        saved_plans_master=derive_saved_plans_master(state_age_key) if state_age_key else None,
     )

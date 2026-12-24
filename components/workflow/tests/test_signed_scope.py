@@ -98,6 +98,7 @@ class SignedScopeTests(unittest.TestCase):
             )
             git("add", ".")
             git("commit", "-qm", "Main signers")
+            main_commit = git("rev-parse", "HEAD")
             git("checkout", "-qb", "feature")
             signers.write_bytes(self.signers)
             scope = checkout / "infra/scope.md"
@@ -133,6 +134,8 @@ class SignedScopeTests(unittest.TestCase):
                 patch("infra_workflow.job.GitHub") as github,
             ):
                 boot.return_value.state_repository = repo
+                # The trust gate reads signers at the `main` commit the broker served.
+                boot.return_value.config_commit = main_commit
                 github.return_value.run_identity.return_value = {
                     "repository_id": "123",
                     "operation": "preview",

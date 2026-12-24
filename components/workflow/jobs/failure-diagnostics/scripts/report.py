@@ -25,9 +25,9 @@ STAGES = {
     "artifact_download": "artifact download",
     "artifact_upload": "artifact upload",
     "authorization": "run and review authorization",
+    "broker_bootstrap": "the broker bootstrap",
     "checkout": "checkout",
     "github_api": "a GitHub API request",
-    "github_app": "GitHub App login",
     "oidc_request": "the GitHub OIDC token request",
     "opentofu": "OpenTofu execution",
     "operation": "workflow execution",
@@ -79,6 +79,11 @@ def load_sentry_dsn(env):
     if not env.get("INFRA_BOOTSTRAP") or not env.get("INFRA_STATE_TOKEN"):
         return None
     boot = runtime.bootstrap(env)
+    # Once the trust gate pinned the tenant's config, a failure is reported only to the Sentry
+    # project that commit names; a run whose trust gate never pinned one uses the broker's commit.
+    pinned = env.get("INFRA_CONFIG_COMMIT")
+    if pinned and pinned != boot.config_commit:
+        return None
     with tempfile.TemporaryDirectory(dir=env.get("RUNNER_TEMP"), prefix="infra-sentry-") as workspace:
         root = Path(workspace)
         store = GitState(
@@ -88,11 +93,11 @@ def load_sentry_dsn(env):
             state_repository=boot.state_repository,
             token=env["INFRA_STATE_TOKEN"],
         )
-        config = load_config(store)
+        config = load_config(store, commit=boot.config_commit)
         if "sentry.sops.json" not in config.files:
             return None
         executable = sops.binary(root / "tools")
-        data = config.decrypt_json("sentry.sops.json", executable, boot.state_age_key)
+        data = config.decrypt_json("sentry.sops.json", executable, boot.config_age_key)
     dsn = data.get("dsn", "").strip() if isinstance(data, dict) and isinstance(data.get("dsn"), str) else ""
     if not dsn:
         return None

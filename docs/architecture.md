@@ -4,17 +4,31 @@ Each project owns `infra/`, its signed scope, and its calling workflow. It
 reads its state before deciding whether to call the infrastructure workflow,
 and runs its own build, test and deploy jobs.
 
-Infra-workflows owns [`read-state`](../.github/actions/read-state/action.yml)
-and the [Infrastructure workflow](../.github/workflows/infra.yml). Each tenant
+Infra-workflows owns [`read-state`](../.github/actions/read-state/action.yml),
+the [Infrastructure workflow](../.github/workflows/infra.yml) and the
+[token broker](broker.md), which an operator deploys once for its tenants.
+The repository has two components that share no code: `components/workflow`
+(the jobs and the `infra_workflow` package they run) and `components/broker`
+(the `infra_broker` service and its image). They meet only over HTTP, and one
+contract test under `tests/contract` runs the workflow's client against the
+broker.
+
+Every job except `report` starts by exchanging its GitHub OIDC token at the
+broker for a state-repository token and the age identities it may hold; there
+is no static bootstrap secret. A job reaches only a broker whose location the
+workflow release lists for the exact ref it was called at: `v2` lists the
+production broker and `v2-rc` the staging one, and each broker in turn admits
+only its own ref. Each tenant
 keeps one private state repository with two branches:
 - `main` (protected, admin-only): holds `config/` (admitted signers, settings,
-  and SOPS-encrypted provider/reviewer/Sentry config).
+  the key registry that admits each repository, and SOPS-encrypted
+  provider/reviewer/Sentry config).
 - `state` (orphan branch): holds one encrypted snapshot per consumer under
   `state/<repository-id>-<owner>-<repo>.enc.tfstate`.
 
 | Job | Responsibility |
 | --- | --- |
-| `trust-gate` | Pin the state repository's `main` config commit, verify the signed scope against `config/allowed_signers`, and review the source packet before it runs with provider credentials. |
+| `trust-gate` | Pin the state repository's `main` config commit the broker served, verify the signed scope against `config/allowed_signers`, and review the source packet before it runs with provider credentials. |
 | `plans-preview` | Read tenant config at the pinned `main` commit and the consumer's state snapshot from the `state` branch, save the encrypted plan and publish redacted changes for review. |
 | `scope-gate` | Review the whole plan against the signed scope at the pinned config commit, with its state commit and blob identified. |
 | `apply` | On the admitted branch, check the pinned config commit and state blob, reconstruct local state and apply the saved plan. Encrypt and publish changed state, including partial results. |

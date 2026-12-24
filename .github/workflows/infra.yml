@@ -27,10 +27,11 @@ on:
         description: JSON runner selector for managed jobs (default GitHub-hosted ubuntu-24.04)
         default: '["ubuntu-24.04"]'
         type: string
-    secrets:
-      bootstrap:
-        description: JSON bootstrap credential for the state repository and state age identity
+      broker:
+        description: Broker location, the operator's INFRA_BROKER variable; only a value this release trusts is used
         required: true
+        type: string
+    secrets:
       project-inputs:
         description: Optional JSON map of project-exclusive secret input variables, including the project's own provider logins
         required: false
@@ -64,6 +65,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
+      id-token: write
     outputs:
       authorization: ${{ steps.gate.outputs.authorization }}
       config_commit: ${{ steps.gate.outputs.config_commit }}
@@ -78,19 +80,25 @@ jobs:
           fetch-depth: 0
       - id: github-provider
         uses: $/components/workflow/jobs/github-provider
-        with:
-          access: read
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BROKER: ${{ inputs.broker }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
       - id: gate
         uses: $/components/workflow/jobs/review-gate
         with:
           phase: source
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BOOTSTRAP: ${{ steps.github-provider.outputs.bootstrap }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
           INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
+      - if: always()
+        uses: $/components/workflow/jobs/github-provider
+        continue-on-error: true
+        with:
+          revoke: 'true'
+        env:
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
   plans-preview:
     needs: trust-gate
     if: needs.trust-gate.outputs.decision == 'approve'
@@ -111,7 +119,7 @@ jobs:
       failure: >-
         ${{ steps.preview.outputs.failure
             || (steps.checkout.outcome == 'failure' && '{"stage":"checkout"}')
-            || (steps.github-provider.outcome == 'failure' && '{"stage":"github_app"}')
+            || (steps.github-provider.outcome == 'failure' && '{"stage":"broker_bootstrap"}')
             || '' }}
     env:
       INFRA_PROJECT_AGE_RECIPIENT: ${{ inputs.project-age-recipient }}
@@ -129,21 +137,29 @@ jobs:
       - id: github-provider
         uses: $/components/workflow/jobs/github-provider
         with:
-          access: read
           allow-provider: 'true'
           prepare-tailscale: ${{ inputs.tailscale || inputs.tailscale-exit-node }}
           tailscale-exit-node: ${{ inputs.tailscale-exit-node }}
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BROKER: ${{ inputs.broker }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
       - id: preview
         uses: $/components/workflow/jobs/plans-preview
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BOOTSTRAP: ${{ steps.github-provider.outputs.bootstrap }}
           INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
           INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
           INFRA_PROJECT_INPUTS: ${{ secrets.project-inputs }}
+      - if: always()
+        uses: $/components/workflow/jobs/github-provider
+        continue-on-error: true
+        with:
+          revoke: 'true'
+        env:
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
+          INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
   scope-gate:
     needs: [trust-gate, plans-preview]
     if: needs.plans-preview.result == 'success' && needs.plans-preview.outputs.artifact_id != ''
@@ -153,6 +169,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
+      id-token: write
     outputs:
       decision: ${{ steps.gate.outputs.decision }}
       plan_sha256: ${{ steps.gate.outputs.plan_sha256 }}
@@ -172,19 +189,25 @@ jobs:
           fetch-depth: 0
       - id: github-provider
         uses: $/components/workflow/jobs/github-provider
-        with:
-          access: read
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BROKER: ${{ inputs.broker }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
       - id: gate
         uses: $/components/workflow/jobs/review-gate
         with:
           phase: effects
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BOOTSTRAP: ${{ steps.github-provider.outputs.bootstrap }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
           INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
+      - if: always()
+        uses: $/components/workflow/jobs/github-provider
+        continue-on-error: true
+        with:
+          revoke: 'true'
+        env:
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
   apply:
     needs: [trust-gate, plans-preview, scope-gate]
     if: github.event_name != 'pull_request' && needs.trust-gate.outputs.decision == 'approve' && needs.scope-gate.outputs.decision == 'approve'
@@ -203,7 +226,7 @@ jobs:
       failure: >-
         ${{ steps.apply.outputs.failure
             || (steps.checkout.outcome == 'failure' && '{"stage":"checkout"}')
-            || (steps.github-provider.outcome == 'failure' && '{"stage":"github_app"}')
+            || (steps.github-provider.outcome == 'failure' && '{"stage":"broker_bootstrap"}')
             || '' }}
     env:
       INFRA_PROJECT_AGE_RECIPIENT: ${{ inputs.project-age-recipient }}
@@ -226,21 +249,29 @@ jobs:
       - id: github-provider
         uses: $/components/workflow/jobs/github-provider
         with:
-          access: write
           allow-provider: 'true'
           prepare-tailscale: ${{ inputs.tailscale || inputs.tailscale-exit-node }}
           tailscale-exit-node: ${{ inputs.tailscale-exit-node }}
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BROKER: ${{ inputs.broker }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
       - id: apply
         uses: $/components/workflow/jobs/apply
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BOOTSTRAP: ${{ steps.github-provider.outputs.bootstrap }}
           INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
           INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
           INFRA_PROJECT_INPUTS: ${{ secrets.project-inputs }}
+      - if: always()
+        uses: $/components/workflow/jobs/github-provider
+        continue-on-error: true
+        with:
+          revoke: 'true'
+        env:
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
+          INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
   report:
     needs: [trust-gate, plans-preview, scope-gate, apply]
     if: always()
@@ -260,20 +291,21 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      id-token: write
     steps:
       - id: github-provider
         uses: $/components/workflow/jobs/github-provider
         continue-on-error: true
-        with:
-          access: read
         env:
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BROKER: ${{ inputs.broker }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
       - uses: $/components/workflow/jobs/failure-diagnostics
         continue-on-error: true
         env:
           GH_TOKEN: ''
-          INFRA_BOOTSTRAP: ${{ secrets.bootstrap }}
+          INFRA_BOOTSTRAP: ${{ steps.github-provider.outputs.bootstrap }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
+          INFRA_CONFIG_COMMIT: ${{ needs.trust-gate.outputs.config_commit }}
           INFRA_TRUST_RESULT: ${{ needs.trust-gate.result }}
           INFRA_PREVIEW_RESULT: ${{ needs.plans-preview.result }}
           INFRA_SCOPE_RESULT: ${{ needs.scope-gate.result }}
@@ -283,3 +315,10 @@ jobs:
           INFRA_APPLY_FAILURE: ${{ needs.apply.outputs.failure }}
           INFRA_PREVIEW_FAILURE_DETAIL: ${{ needs.plans-preview.outputs.failure-detail }}
           INFRA_APPLY_FAILURE_DETAIL: ${{ needs.apply.outputs.failure-detail }}
+      - if: always()
+        uses: $/components/workflow/jobs/github-provider
+        continue-on-error: true
+        with:
+          revoke: 'true'
+        env:
+          INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
