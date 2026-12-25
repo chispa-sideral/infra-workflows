@@ -15,7 +15,7 @@ from infra_workflow import execution, redaction, runtime, sops, state_codec
 from infra_workflow.config import TenantConfig
 from infra_workflow.contracts import Rejected, encoded, sha256
 from infra_workflow.git_state import GitState
-from infra_workflow.opentofu import ToolFailure, command
+from infra_workflow.opentofu import ToolFailure, command, plan_encryption
 
 apply = import_module("jobs.apply.scripts.apply")
 
@@ -69,6 +69,12 @@ class ExecutionTests(unittest.TestCase):
             side_effect=lambda p, i, r, **_: GitState(
                 p, i, r, state_repository="org/infra-state", remote=str(self.remote)
             ),
+        )
+        # OpenTofu's lowest PBKDF2 cost: these tests run dozens of plans and applies. The product's own
+        # settings are exercised by SavedPlanTests in test_opentofu.py.
+        self.mock(
+            "infra_workflow.opentofu.plan_encryption",
+            side_effect=lambda key: plan_encryption(key).replace("{\n", "{\n  iterations = 200000\n", 1),
         )
         self.boot = runtime.Bootstrap(
             state_repository="org/infra-state",
