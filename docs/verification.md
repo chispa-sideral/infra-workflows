@@ -40,6 +40,9 @@ client and contract tests simulate every Google Cloud and GitHub API call;
 [token broker](broker.md#staging) lists what to confirm on a staging run
 before promoting a release.
 
+When `just check` stops on formatting or a fixable lint error, `just fmt`
+applies the fixes with the same pinned `ruff`.
+
 CI also builds the broker image from `components/broker` and starts it with a
 synthetic configuration: it must answer a junk token with `401 invalid_token`,
 must refuse to start on an invalid configuration, and must contain
