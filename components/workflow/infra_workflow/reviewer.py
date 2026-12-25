@@ -17,6 +17,7 @@ from .review import adapter_result, decision_schema, effects_packet, prompt, rev
 
 CLAUDE_KEYLESS_PLACEHOLDER = "keyless"
 CODEX_CUSTOM_PROVIDER = "infra_custom"
+CLI_PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}
 
 
 def _codex_config_toml(base_url):
@@ -259,23 +260,32 @@ def attempt(binary, adapter, model, effort, endpoint, secrets, area, packet):
         return terminal_result(adapter, result)
 
 
+def install(adapter, area, manifest):
+    """Install one adapter's CLI, at the version the manifest pins, in its own directory."""
+    tools = area / f"{adapter}-cli"
+    tools.mkdir(mode=0o700)
+    package = CLI_PACKAGES[adapter]
+    only = manifest | {"dependencies": {package: manifest["dependencies"][package]}}
+    (tools / "package.json").write_text(json.dumps(only), encoding="utf-8")
+    subprocess.run(
+        ["npm", "install", "--no-audit", "--no-fund"],
+        cwd=tools,
+        env=process_environment(os.environ) | {"HOME": str(tools)},
+        check=True,
+        timeout=120,
+        capture_output=True,
+    )
+    return tools / "node_modules/.bin" / adapter
+
+
 def run_preferences(area, config, boot, entries, inherited, review_packet):
     attempts = []
     secrets = None
     packet = prompt(review_packet["phase"]) + "\nReview packet:\n" + encoded(review_packet).decode()
-    tools = area / "review-cli"
+    binaries = {}
     try:
-        tools.mkdir(mode=0o700)
-        manifest = Path(__file__).resolve().parents[1] / "jobs/review-gate/package.json"
-        (tools / "package.json").write_bytes(manifest.read_bytes())
-        subprocess.run(
-            ["npm", "install", "--no-audit", "--no-fund"],
-            cwd=tools,
-            env=process_environment(os.environ) | {"HOME": str(tools)},
-            check=True,
-            timeout=120,
-            capture_output=True,
-        )
+        # Read before any reviewer runs, so that none can change what a later one installs.
+        manifest = json.loads((Path(__file__).resolve().parents[1] / "jobs/review-gate/package.json").read_bytes())
         for entry, adapter, model, effort in entries:
             endpoint = config.reviewer_endpoint(adapter)
             if not endpoint.base_url:
@@ -285,8 +295,10 @@ def run_preferences(area, config, boot, entries, inherited, review_packet):
                 if inherited and keys.isdisjoint(secrets):
                     attempts.append(f"{entry} (unconfigured)")
                     continue
-            binary = tools / "node_modules/.bin" / adapter
-            raw, reason = attempt(binary, adapter, model, effort, endpoint, secrets or {}, area, packet)
+            # Each CLI unpacks to hundreds of megabytes: a fallback's is installed only when its turn comes.
+            if adapter not in binaries:
+                binaries[adapter] = install(adapter, area, manifest)
+            raw, reason = attempt(binaries[adapter], adapter, model, effort, endpoint, secrets or {}, area, packet)
             if reason:
                 attempts.append(f"{entry} ({reason})")
                 continue
