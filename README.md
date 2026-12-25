@@ -2,6 +2,8 @@
 
 Run ordinary OpenTofu for a repository's `infra/` root behind two signed-scope review gates (`trust-gate` and `scope-gate`), with SOPS/age-encrypted state stored in a private Git repository. No bootstrap credential is stored in GitHub secrets: each job that needs custody exchanges its GitHub OIDC identity at the operator's [token broker](docs/broker.md) for short-lived tokens and the age identities it may hold.
 
+**Moving from `v1`?** `v2` replaces the stored bootstrap credential with the broker, so callers and tenants change together. Follow [migrating to `v2`](docs/releases.md#v200--brokered-credentials): [tenant administrators](docs/releases.md#migrate-a-tenant) first, then [each consumer repository](docs/releases.md#migrate-a-consumer-repository).
+
 Works out of the box on GitHub-hosted runners (`ubuntu-24.04`) across organizations and personal accounts. For private network access or fixed egress IPs without custom runners, configure optional Tailscale OIDC in `<state-repo>` `config/settings.json` and pass `tailscale: true` to `infra.yml` (or `tailscale-exit-node: true` to join with exit-node routing). Optional custom runners (`runs-on`) remain supported (note that GitHub Actions restricts organization self-hosted runner groups to reusable workflows owned by the same organization).
 
 **Providers and SOPS are cleanly split by ownership:**
@@ -84,5 +86,5 @@ The token is for that one repository and lasts at most an hour; the action revok
 - [Architecture](docs/architecture.md) and [Usage](docs/usage.md) — gates, bindings, state, and recovery.
 - [Credentials and state encryption](docs/machine-custody.md) — trust boundaries for hosted and custom runners.
 - [OpenTofu execution](docs/adapters.md) — provider logins, `project-inputs`, verification, and Sentry.
-- [Releases and migration](docs/releases.md) — versioning (`@v2`), migrating a tenant from `v1` static credentials to the broker, and upgrading from pre-v1.
+- [Releases and migration](docs/releases.md) — versioning (`@v2`), [migrating a tenant](docs/releases.md#migrate-a-tenant) and [a consumer repository](docs/releases.md#migrate-a-consumer-repository) from `v1` static credentials to the broker, and upgrading from pre-v1.
 - [Documentation index](docs/README.md) — full index and contributor guide.

@@ -6,6 +6,11 @@ execution, the two signed-scope review gates and encrypted Git state storage.
 The project owns its OpenTofu root, signed scope, CI, release jobs,
 project-owned credentials and their delivery. See [intent and ownership](docs/intent.md).
 
+These steps set up a repository on `v2`. A repository that already calls
+`infra.yml@v1` or `@stable` follows
+[migrate a consumer repository](docs/releases.md#migrate-a-consumer-repository)
+instead.
+
 ## 1. Identify resources and owners
 
 List the resources the project needs, the existing resources it should adopt,
@@ -231,7 +236,7 @@ Notes on the example:
 - `runs-on` defaults to `["ubuntu-24.04"]`. Pass a JSON runner label array or `{group, labels}` object when a tenant uses custom self-hosted runners.
 - `INFRA_PROJECT_INPUTS` is optional and only for project-exclusive secret input variables. Omit `secrets.project-inputs` when the root needs none; see [OpenTofu execution](docs/adapters.md).
 - Call the workflow as `@v2`. The broker refuses managed jobs called by any other ref, including `@stable`, an exact version tag, a branch or a commit SHA.
-- Moving from `v1`: see [migrating to v2](docs/releases.md#v200--brokered-credentials).
+- Moving from `v1`: follow [migrate a consumer repository](docs/releases.md#migrate-a-consumer-repository), after the tenant administrator has [migrated the tenant](docs/releases.md#migrate-a-tenant).
 
 ## 6. Verify the first runs
 

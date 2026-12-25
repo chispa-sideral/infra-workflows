@@ -122,9 +122,10 @@ uses vendor credentials for one or more adapters, `config/reviewer.sops.json`
 is decrypted as one JSON object only after the selected `(adapter, model)`
 pair passes tenant allowlist validation, and only the selected adapter's
 credential is passed to its process. Ordered reviews validate the full
-selection first. The trusted preparation process installs the pinned CLIs with
-a filtered environment. It decrypts vendor credentials only on reaching a
-vendor attempt. Each CLI runs in a fresh private directory with just its own
+selection first. The trusted preparation process installs each pinned CLI with
+a filtered environment when its reviewer's turn comes, at the version read
+from the workflow release before any reviewer runs. It decrypts vendor
+credentials only on reaching a vendor attempt. Each CLI runs in a fresh private directory with just its own
 authentication, receives the packet on standard input and has shell or file
 tools disabled. The report receives reviewer labels and fixed failure
 categories. Raw CLI diagnostics stay out of artifacts and logs.
