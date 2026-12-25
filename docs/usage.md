@@ -64,9 +64,9 @@ stacks:
 | Field | Value |
 | --- | --- |
 | `id` | Distinct name of at most 32 lowercase letters, digits and inner hyphens. It also names the stack's state, [project inputs](adapters.md#project-exclusive-secret-inputs) and outputs, so do not rename it. |
-| `adapter` | The tool that runs the stack. This release has [`opentofu`](adapters.md#the-opentofu-adapter). |
+| `adapter` | The tool that runs the stack. This release has [`opentofu`](adapters.md#the-opentofu-adapter) and [`ansible.microsoft.ad`](adapters.md#the-ansiblemicrosoftad-adapter). |
 | `path` | Distinct directory of the stack: `infra` or one below it. |
-| `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. |
+| `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. An `ansible.microsoft.ad` stack gets only the logins it lists, such as `microsoft/ad`. |
 
 A scope lists 1 to 16 stacks. Only declared directories run: a subdirectory of
 an `opentofu` stack is a module, not a stack, until the scope lists it. See
@@ -79,7 +79,8 @@ stack the scope does not declare, because a renamed or dropped stack would
 otherwise leave its resources unmanaged or plan them again. To retire a stack,
 first apply it with its resources removed, then have the tenant administrator
 delete its state file from the `state` branch before the scope without it is
-merged.
+merged. An `ansible.microsoft.ad` stack keeps no state: dropping it stops no run
+and leaves what it created in the directory.
 
 The prose after the frontmatter may be at most 6144 bytes. The trust gate
 refuses a longer one on PR and push runs, and the report gives its size. Only
@@ -235,8 +236,8 @@ A job of `infra.yml` cannot use this action.
 | `project-age-recipient` | The project's public age recipient, normally `vars.INFRA_STATE_AGE_RECIPIENT`. Optional when the [state repository manages itself](bootstrap.md#self-managed-infra-in-state-repo). |
 | `state-commit` | The `commit` output of `read-state` in the caller. PR previews plan against it. |
 | `paths` | Optional include patterns for additional source files outside `infra/`. |
-| `tailscale` | Boolean, default `false`. Set to `true` to join the tenant’s tailnet in preview and apply. The job fails before OpenTofu runs if the tenant does not configure Tailscale. |
-| `tailscale-exit-node` | Boolean, default `false`. Set to `true` to join the tailnet, with or without `tailscale: true`, and route preview and apply through the tenant’s configured exit node. The job fails before OpenTofu runs if the exit node or Tailscale configuration is missing. |
+| `tailscale` | Boolean, default `false`. Set to `true` to join the tenant’s tailnet in preview and apply. The job fails before any stack runs if the tenant does not configure Tailscale. |
+| `tailscale-exit-node` | Boolean, default `false`. Set to `true` to join the tailnet, with or without `tailscale: true`, and route preview and apply through the tenant’s configured exit node. The job fails before any stack runs if the exit node or Tailscale configuration is missing. |
 | `runs-on` | Optional JSON runner selector (default `'["ubuntu-24.04"]'`). |
 | `broker` | Required. The operator's `INFRA_BROKER` variable, passed as `${{ vars.INFRA_BROKER }}`. The release pins its digest, so only the operator's broker is ever contacted; see [token broker](broker.md#publish-the-broker-location). |
 | `project-inputs` secret | Optional JSON object of project-exclusive secret inputs by stack ID; see [project inputs](adapters.md#project-exclusive-secret-inputs). |
@@ -281,7 +282,8 @@ the reviewer selection and effort via signed `infra/scope.md` frontmatter.
 On a PR the base branch must match the signed ref, and the run stops after the
 scope gate. A PR plan is never applied. A push to the admitted branch starts a
 fresh preview and review against the current state, then applies the approved
-saved plans. Runs on `push`, `workflow_dispatch` and `schedule` events can
+saved plans. An `ansible.microsoft.ad` stack has none: apply runs its approved
+playbook again, and its preview is [advisory](adapters.md#the-preview-is-advisory). Runs on `push`, `workflow_dispatch` and `schedule` events can
 apply.
 
 When a newer run for the same PR, such as after another push, starts its

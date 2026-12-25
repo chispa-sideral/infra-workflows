@@ -41,7 +41,7 @@ keeps one private state repository with two branches:
 | `trust-gate` | Pin the state repository's `main` config commit the broker served, verify the signed scope against `config/allowed_signers`, and review the source packet before it runs with provider credentials. |
 | `plans-preview` | Read tenant config at the pinned `main` commit and the consumer's state snapshot from the `state` branch, preview each stack in order, save the encrypted plans and publish redacted changes for review. |
 | `scope-gate` | Review the plans of all stacks against the signed scope at the pinned config commit, with their state commit and blobs identified. |
-| `apply` | On the admitted branch, check the pinned config commit, every saved plan and every state blob, then apply each stack's saved plan in order. Encrypt and publish each stack's changed state before the next starts, including partial results. |
+| `apply` | On the admitted branch, check the pinned config commit, every saved plan and every state blob, then apply each stack's saved plan, or run its reviewed playbook, in order. Encrypt and publish each stack's changed state before the next starts, including partial results. |
 | `report` | Publish the result to the Actions summary and PR. It holds the workflow token only and never calls the broker. |
 | `failure-diagnostics` | Optionally send sanitized stage failures to Sentry when `config/sentry.sops.json` is configured. |
 
@@ -56,7 +56,9 @@ tenant tailnet as ephemeral nodes when the consumer passes `tailscale: true` or
 `runs-on`. The approval binds the caller identity, `state_repository`,
 `config_commit`, `workflow_repository`, source, and the digest of the review
 document, which names every saved plan by its own digest. OpenTofu also
-validates its saved plan when applying it.
+validates its saved plan when applying it. An `ansible.microsoft.ad` stack has
+no plan to validate: its preview record takes the plan's place in the approval,
+and apply runs the reviewed playbook again.
 
 The merge concurrency group holds one execution per repository through
 publication; later runs wait and never cancel it. Each PR has its own group, in

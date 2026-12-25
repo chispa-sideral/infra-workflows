@@ -77,6 +77,17 @@
     },
     {
       "customType": "regex",
+      "description": "Ansible collections; Galaxy offers no digest here, so update the SHA-256 beside the version by hand",
+      "managerFilePatterns": [
+        "/^components/workflow/infra_workflow/ansible_ad\\.py$/"
+      ],
+      "matchStrings": [
+        "\\(\"(?<depName>[a-z_]+\\.[a-z_]+)\", \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\", \"[a-f0-9]{64}\"\\)"
+      ],
+      "datasourceTemplate": "galaxy-collection"
+    },
+    {
+      "customType": "regex",
       "description": "Python tools pinned in justfile recipes",
       "managerFilePatterns": [
         "/^justfile$/"

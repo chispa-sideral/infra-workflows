@@ -147,6 +147,64 @@ be a base process variable such as `PATH` or `HOME`, `ENV`, `SHELLOPTS`,
 `ANSIBLE_`. The job that
 reads the file fails on a selected profile that breaks these rules.
 
+### Active Directory logins
+
+An [`ansible.microsoft.ad`](adapters.md#the-ansiblemicrosoftad-adapter) stack
+logs in to a domain controller over PSRP with two domain accounts: one that can
+only read, for preview, and one that can write in the managed organizational
+unit, for apply. Give both phase files the same key and variable names, each
+with its own account:
+
+```json
+{
+  "microsoft/ad": {
+    "env": {"AD_USERNAME": "infra-preview@example.com", "AD_PASSWORD": "<password>"}
+  }
+}
+```
+
+The key and the names are your choice; the consumer's signed scope lists the
+key and its inventory reads the variables. A stack that lists it with an `oidc`
+or token-file profile is refused. Any consumer of the tenant whose
+signed scope lists a shared key receives it. When only one may manage the directory, leave the key out and have
+that consumer pass the login through
+[`project-inputs`](adapters.md#project-exclusive-secret-inputs); preview and
+apply then share one account, so the preview is no longer read-only.
+
+On the domain, as its administrator:
+
+1. **Transport:** give the domain controller an HTTPS listener for WinRM (port
+   5986) with a certificate the runner can validate. For a private authority,
+   commit its public certificate to the stack and set `ansible_psrp_ca_cert`
+   in the inventory; do not turn validation off. Restrict the port to the
+   runners' network, such as the [Tailscale](#tailscale-connectivity) tags.
+2. **Both accounts:** ordinary domain users, members of the built-in
+   `Remote Management Users` group, which admits them to PowerShell remoting on
+   the domain controllers without administrator rights. NTLM must be allowed
+   for them, so keep them out of `Protected Users`.
+3. **Preview:** no other group and no delegated right. A domain user can read
+   most of the directory, which is enough for a preview. Check that
+   `ms-DS-MachineAccountQuota` is `0`: its default lets every domain user add
+   computers.
+4. **Apply:** delegate the managed organizational unit only, for the object
+   classes the playbook manages. For users and groups:
+
+   ```powershell
+   $ou = "OU=Managed,DC=example,DC=com"
+   dsacls $ou /I:T /G "EXAMPLE\infra-apply:CCDC;user" "EXAMPLE\infra-apply:CCDC;group"
+   dsacls $ou /I:S /G "EXAMPLE\infra-apply:GA;;user" "EXAMPLE\infra-apply:GA;;group"
+   ```
+
+   Never use a member of `Domain Admins` or another protected group.
+
+Connect to a domain controller itself. From another Windows host an NTLM
+session cannot log in to the directory a second time, so each task would need
+its own `domain_username` and `domain_password`.
+
+Before relying on it, run the stack against a test organizational unit: the
+preview must show the change, the preview account must be refused when it tries
+to write, and the apply account must be refused outside the unit.
+
 ### GitHub provider optional permissions
 
 By default, the broker grants only `Secrets`, `Environments`, and

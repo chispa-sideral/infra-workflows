@@ -18,7 +18,7 @@ applied, so a stack that needs another's new outputs gets them on the next run.
 | Tool | One pinned tool and its fixed preview, apply and output commands, installed only when a declared stack uses it. |
 | Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. |
 | State | Optional encrypted state on the state repository's `state` branch. |
-| Outputs | Redacted effects for the scope gate and the report, an encrypted saved plan, nonsensitive outputs and, for `opentofu`, [exports](usage.md#exported-sensitive-outputs). |
+| Outputs | Redacted effects for the scope gate and the report, an encrypted saved plan or, for a tool without one, the encrypted preview record, nonsensitive outputs and, for `opentofu`, [exports](usage.md#exported-sensitive-outputs). |
 
 The contract in code is
 [adapter.py](../components/workflow/infra_workflow/adapter.py). An adapter this
@@ -45,10 +45,113 @@ workflow follows them from every `opentofu` stack and reviews them. Keep them
 and other inputs under `infra/` when a change to them should trigger
 infrastructure review.
 
+## The `ansible.microsoft.ad` adapter
+
+Runs one Ansible playbook against on-premises Active Directory over PowerShell
+remoting (PSRP).
+
+| Part | `ansible.microsoft.ad` |
+| --- | --- |
+| Required in the stack directory | Either `playbook.yml` or `site.yml`, and `inventory.yml` |
+| Usual beside them | `group_vars/`, `host_vars/`, `roles/` |
+| Refused at any depth | `ansible.cfg`; directories named `collections`, `library`, `module_utils` or ending in `plugins`; executable files; Ansible Vault data; YAML that does not parse; a `check_mode` other than `true`; `ansible_check_mode` and `ansible_diff_mode` |
+| Tool | ansible-core 2.21.7 and pypsrp 0.10.0, with the collections `microsoft.ad` 1.12.1, `ansible.windows` 3.9.2 and `ansible.posix` 2.2.2, each checked against a pinned hash. Preview runs `ansible-playbook --check --diff`, apply runs `ansible-playbook`. |
+| Providers | Those the stack lists under `providers`. Only `env` logins are accepted. |
+| State | None. The directory itself is the record. |
+
+A stack directory such as `infra/ad`:
+
+```text
+infra/ad/
+  playbook.yml
+  inventory.yml
+  group_vars/
+  host_vars/
+  roles/
+```
+
+Everything the playbook uses must lie in that directory: Ansible runs in a copy
+of it, so a relative path to a role or file beside it finds nothing. This
+selects source and is not a sandbox; the trust gate still reviews what the
+playbook does on the runner. The pinned settings replace `ansible.cfg`, and
+only a static YAML inventory is read. A `hosts:` pattern that names nothing in
+the inventory is an error, and so is a run in which no task ran.
+
+### Logins and inputs
+
+```yaml
+# infra/scope.md
+stacks:
+  - id: ad
+    adapter: ansible.microsoft.ad
+    path: infra/ad
+    providers: [microsoft/ad]
+```
+
+```yaml
+# infra/ad/inventory.yml
+all:
+  hosts:
+    dc:
+      ansible_host: dc.example.com
+      ansible_connection: psrp
+      ansible_port: 5986
+      ansible_psrp_auth: ntlm
+      ansible_user: "{{ lookup('ansible.builtin.env', 'AD_USERNAME', default=undef()) }}"
+      ansible_password: "{{ lookup('ansible.builtin.env', 'AD_PASSWORD', default=undef()) }}"
+```
+
+The tenant administrator chooses the provider key and the variable names in
+[Active Directory logins](bootstrap.md#active-directory-logins). Preview gets
+the read-only account and apply the one with write access. `default=undef()`
+stops the run when the login is missing; without it the password would be empty.
+
+[Project inputs](#project-exclusive-secret-inputs) arrive in the one variable
+`project_inputs`, for example `{{ project_inputs.service_password }}`. A
+separate variable for each could override reviewed ones, such as a host's
+address. Ansible does not evaluate `{{ }}` inside an input.
+
+Only NTLM works. The Python packages Kerberos needs are not part of this
+release, so an account or domain that refuses NTLM cannot be managed yet.
+
+### The preview is advisory
+
+Ansible has no saved plan. The scope gate approves what `--check --diff`
+reported, and apply runs the same reviewed playbook again, against the
+directory as it is by then. A change made in between, or a task whose condition
+depends on what an earlier task really did, can make apply do something the
+preview did not show. Every preview states this limitation.
+
+The preview fails, and nothing is approved, when it cannot show an effect:
+
+- a task failed or a host was unreachable, also when `ignore_errors` or
+  `rescue` handled it. Use `failed_when` for a result that is no failure;
+- a task does not support check mode, such as `win_command`, `win_shell`, `raw`
+  or a `win_powershell` script without `SupportsShouldProcess`;
+- a task with `no_log` was skipped, or is a `command`, `shell` or
+  `win_powershell` task: `no_log` hides why it was skipped.
+
+These rules catch ordinary mistakes; they do not prove that apply matches the
+preview. What keeps a preview from changing the directory is its read-only
+account.
+
+### What leaves the job
+
+The scope gate sees, for each host, task and loop item, its name, module,
+source line, whether it changes something and the module's diff. Module
+arguments, facts, registered values and command output stay in the job. Logins
+and project inputs of 8 characters or more are removed from names, diffs and
+errors, in the form in which the stack received them. A value the playbook
+derives from one, such as a hash, is not recognized: set `no_log` on that task.
+A changed task without a diff is reported as such.
+
+The report counts task results that are changes. The stack has no outputs and
+no `exports`.
+
 ## Shared vs. consumer-owned providers
 
 Infra-workflows is provider-agnostic: it does not hardcode or restrict which
-OpenTofu providers a consumer uses. Providers fall into two levels:
+OpenTofu providers a consumer uses. Providers of an `opentofu` stack fall into two levels:
 
 - **`infra-state` level (shared across consumers in a state repository):**
   listed in `<state-repo>` `config/providers-preview.sops.json` and
@@ -87,9 +190,10 @@ stack ID.
 ```
 
 A stack receives only its own object. For `opentofu` each entry becomes
-`TF_VAR_<name>`. A key that is not a declared stack ID, or a value that is not
+`TF_VAR_<name>`; an `ansible.microsoft.ad` stack reads them from
+`project_inputs`. A key that is not a declared stack ID, or a value that is not
 an object, fails the job before any tool runs. Use `project-inputs` only for
-secrets exclusive to that project, and declare login secrets as native
+secrets exclusive to that project. In OpenTofu, declare login secrets as native
 ephemeral variables:
 
 ```sh

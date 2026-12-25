@@ -2,7 +2,8 @@
 
 Follow these steps to manage a repository's infrastructure through
 `chispa-sideral/infra-workflows`. Infra-workflows supplies ordinary OpenTofu
-execution, the two signed-scope review gates and encrypted Git state storage.
+execution, [Ansible](docs/adapters.md#the-ansiblemicrosoftad-adapter) for
+on-premises Active Directory, the two signed-scope review gates and encrypted Git state storage.
 The project owns its OpenTofu root, signed scope, CI, release jobs,
 project-owned credentials and their delivery. See [intent and ownership](docs/intent.md).
 
@@ -44,7 +45,8 @@ project.
 
 Put infrastructure in a root at `infra/` and keep the default local backend. A
 repository can declare several roots as separate [stacks](docs/usage.md#stacks);
-one is enough for most.
+one is enough for most. A stack that manages Active Directory has
+[its own layout](docs/adapters.md#the-ansiblemicrosoftad-adapter) instead.
 The workflow supplies `terraform.tfstate`. Place local modules and other files
 whose changes should trigger infrastructure review under `infra/`. With
 OpenTofu 1.12.5 installed:
