@@ -40,9 +40,10 @@ client and contract tests simulate every Google Cloud and GitHub API call;
 [token broker](broker.md#staging) lists what to confirm on a staging run
 before promoting a release.
 
-CI also builds the broker image from `components/broker` on every PR and
-starts it with a synthetic configuration: it must answer a junk token with
-`401 invalid_token`, must refuse to start on an invalid configuration, and
-must contain `ssh-keygen`.
+CI also builds the broker image from `components/broker` and starts it with a
+synthetic configuration: it must answer a junk token with `401 invalid_token`,
+must refuse to start on an invalid configuration, and must contain
+`ssh-keygen`. This runs on every push to `main`, `broker-v*` tag and manual
+run, and on each PR that changes `components/broker` or `checks.yml`.
 Nothing is pushed from a PR. With Docker installed, the same build is
 `docker build components/broker`.
