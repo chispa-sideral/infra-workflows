@@ -75,13 +75,14 @@ def main():
     args = parser.parse_args()
     base = args.suite.rstrip("/")
     roots = args.roots or default_roots(base)
-    loader = unittest.TestLoader()
     patterns = [pattern if "*" in pattern else f"*{pattern}*" for pattern in args.patterns or []]
-    # Without `-k` the loader keeps its own default, which matches every test.
-    loader.testNamePatterns = patterns or loader.testNamePatterns
     directories = sorted({p.parent for p in (ROOT / base).rglob("test_*.py")})
     sys.path[:0] = [*(str(ROOT / root) for root in roots), *map(str, directories)]
     for directory in directories:
+        # A loader each: before Python 3.14 one keeps the first directory as the top level of the later ones.
+        loader = unittest.TestLoader()
+        # Without `-k` it keeps its own default, which matches every test.
+        loader.testNamePatterns = patterns or loader.testNamePatterns
         TESTS.extend(flatten(loader.discover(str(directory))))
     if not TESTS:
         print(f"No tests ran for {base}", file=sys.stderr)
