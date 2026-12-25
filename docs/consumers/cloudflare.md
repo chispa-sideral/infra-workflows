@@ -101,7 +101,7 @@ destroying it, so the record has one writer.
 
 ## Test and production
 
-Model environments in the one root, for example as one module per environment.
+Model environments in one stack, for example as one module per environment.
 Each module gets its own names and records; resources that both use stay in the
 root:
 

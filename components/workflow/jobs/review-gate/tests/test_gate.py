@@ -7,8 +7,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from infra_workflow.source import closure, git as source_git
+from infra_workflow.source import closure as select, git as source_git
 from infra_workflow.contracts import Rejected
+
+ROOTS = [{"id": "default", "adapter": "opentofu", "path": "infra"}]
+
+
+def closure(root, revision, extra="", stacks=ROOTS):
+    return select(root, revision, stacks, extra)
 
 
 class GateTests(unittest.TestCase):
@@ -55,6 +61,17 @@ class GateTests(unittest.TestCase):
         self.write("infra/main.tf", 'module "remote" { source = "unreviewed/remote/module" }')
         with self.assertRaisesRegex(Rejected, "remote module"):
             closure(self.root, self.commit())
+
+    def test_modules_of_every_opentofu_stack_and_of_no_other_stack_are_followed(self):
+        self.write("infra/app/main.tf", 'module "shared" { source = "../../modules/app" }')
+        self.write("modules/app/main.tf", "terraform {}")
+        self.write("infra/other/main.tf", 'module "x" { source = "unreviewed/remote/module" }')
+        revision = self.commit()
+        app = {"id": "app", "adapter": "opentofu", "path": "infra/app"}
+        other = {"id": "other", "adapter": "stub", "path": "infra/other"}
+        self.assertNotIn("modules/app/main.tf", closure(self.root, revision))
+        selected = closure(self.root, revision, stacks=[*ROOTS, app, other])
+        self.assertLessEqual({"modules/app/main.tf", "infra/other/main.tf"}, selected)
 
     def test_dependencies_are_exact_and_unrelated_binary_is_excluded(self):
         self.write("modules/m/main.tf", "terraform {}")

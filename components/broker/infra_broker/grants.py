@@ -16,7 +16,7 @@ from .transport import Denied
 
 NAMESPACE = "infra-workflows-scope"
 FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
-OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers", "grants"}
+OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers", "grants", "stacks"}
 IDENTITY = {"repository", "repository_id", "owner_id"}
 ID = re.compile(r"[1-9][0-9]{0,19}")
 # Bytes, not text: ssh-keygen treats fewer characters as whitespace than Python does.
@@ -29,6 +29,12 @@ AGE_RECIPIENT = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
 REVIEWER_ADAPTERS = {"claude", "codex"}
 MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 REVIEWER_PREFERENCE = re.compile(r"(claude|codex)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(low|medium|high)")
+# Which infrastructure stacks the repository declares. The broker only holds the document to the
+# workflow's rules; whether a stack's adapter exists is the workflow's to decide.
+STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
+STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
+STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
+PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
 
 GRANT_FIELDS = {
     "caller_owner_id",
@@ -164,6 +170,27 @@ def valid_grant(grant):
     )
 
 
+def valid_stack(stack):
+    return (
+        isinstance(stack, dict)
+        and {"id", "adapter", "path"} <= set(stack) <= {"id", "adapter", "path", "providers"}
+        and all(
+            isinstance(stack[name], str) and bool(pattern.fullmatch(stack[name]))
+            for name, pattern in (("id", STACK_ID), ("adapter", STACK_ADAPTER), ("path", STACK_PATH))
+        )
+        and ("providers" not in stack or strings(stack["providers"], PROVIDER_KEY.fullmatch))
+    )
+
+
+def valid_stacks(stacks):
+    return (
+        isinstance(stacks, list)
+        and 1 <= len(stacks) <= 16
+        and all(valid_stack(stack) for stack in stacks)
+        and all(len({stack[name] for stack in stacks}) == len(stacks) for name in ("id", "path"))
+    )
+
+
 def valid_exports(exports):
     return (
         isinstance(exports, dict)
@@ -227,6 +254,7 @@ def document(raw, expected):
         and isinstance(header["environment"], str)
         and header["infrastructure_path"] == "infra"
         and ("exports" not in header or valid_exports(header["exports"]))
+        and ("stacks" not in header or valid_stacks(header["stacks"]))
         and ("reviewer" not in header or valid_reviewer(header["reviewer"]))
         and ("reviewers" not in header or "reviewer" not in header)
         and ("reviewers" not in header or strings(header["reviewers"], REVIEWER_PREFERENCE.fullmatch, 1 << 14))

@@ -27,6 +27,8 @@ from infra_workflow.signed_scope import (
     verify,
 )
 
+STACKS = [{"id": "default", "adapter": "opentofu", "path": "infra"}]
+
 
 class SignedScopeTests(unittest.TestCase):
     @classmethod
@@ -46,7 +48,7 @@ class SignedScopeTests(unittest.TestCase):
         cls.fixed = {"environment": "production", "infrastructure_path": "infra"}
         cls.raw = (
             "---\n"
-            + yaml.safe_dump({"schema_version": 1, **cls.expected, **cls.fixed})
+            + yaml.safe_dump({"schema_version": 1, **cls.expected, **cls.fixed, "stacks": STACKS})
             + "---\nMaintain the disposable fixture and issue its scoped credentials.\n"
         ).encode()
         cls.signature = cls.sign(cls.raw)
@@ -430,7 +432,7 @@ class SignedScopeTests(unittest.TestCase):
         )
 
     def test_pr_replay_safeguard_and_cross_gate_binding_stability(self):
-        base_header = {"schema_version": 3, **self.expected, **self.fixed}
+        base_header = {"schema_version": 3, **self.expected, **self.fixed, "stacks": STACKS}
         scope_a = (
             "---\n"
             + yaml.safe_dump(base_header | {"reviewer": {"adapter": "claude", "model": "claude-opus-5-5"}})
@@ -545,7 +547,7 @@ class SignedScopeTests(unittest.TestCase):
                 self.assertIsNone(grant_onboard["effective_reviewer"])
 
     def test_prose_limit_applies_to_the_submitted_scope_in_bytes_on_pr_and_push(self):
-        header = {"schema_version": 3, **self.expected, **self.fixed}
+        header = {"schema_version": 3, **self.expected, **self.fixed, "stacks": STACKS}
 
         def scope(prose, **extra):
             raw = ("---\n" + yaml.safe_dump(header | extra) + "---\n" + prose).encode()
@@ -602,6 +604,48 @@ class SignedScopeTests(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(Rejected, r"has \d+ bytes of prose .* limit is 6144\."):
                                 authorize(run, github, cfg)
+
+    def test_a_run_needs_signed_stacks_but_the_admitted_base_may_predate_them(self):
+        header = {"schema_version": 3, **self.expected, **self.fixed}
+        before = ("---\n" + yaml.safe_dump(header) + "---\nScope.\n").encode()
+        after = ("---\n" + yaml.safe_dump(header | {"stacks": STACKS}) + "---\nScope.\n").encode()
+        self.assertIsNone(verify(before, self.sign(before), self.signers, self.expected)["stacks"])
+        cfg = TenantConfig(
+            state_repository="example/infra-state",
+            config_commit="e" * 40,
+            allowed_signers=self.signers,
+            workflow_repository="chispa-sideral/infra-workflows",
+            recovery_recipient=None,
+            reviewer_adapter="claude",
+            reviewer_model="",
+            files={},
+        )
+        for submitted, accepted in [(after, True), (before, False)]:
+            with self.subTest(accepted=accepted), tempfile.TemporaryDirectory() as area:
+                path = Path(area) / "infra/scope.md"
+                path.parent.mkdir()
+                path.write_bytes(submitted)
+                path.with_suffix(".md.sig").write_bytes(self.sign(submitted))
+                git = ["git", "-C", area, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+                subprocess.run([*git, "init", "-q"], check=True)
+                subprocess.run([*git, "add", "."], check=True)
+                subprocess.run([*git, "-c", "commit.gpgsign=false", "commit", "-qm", "scope"], check=True)
+                head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+                env = {
+                    "INFRA_IMPLEMENTATION_SHA": "b" * 40,
+                    "INFRA_OPERATION": "preview",
+                    "GITHUB_REPOSITORY": "example/project",
+                    "INFRA_CONSUMER": area,
+                    "GITHUB_REPOSITORY_OWNER_ID": "456",
+                    "GITHUB_BASE_REF": "main",
+                    "GITHUB_REF": "refs/pull/7/merge",
+                }
+                github = self._base_scope_github(head, before, self.sign(before))
+                if accepted:
+                    self.assertEqual(authorize(env, github, cfg)[1]["stacks"], STACKS)
+                else:
+                    with self.assertRaisesRegex(Rejected, "must declare `stacks`"):
+                        authorize(env, github, cfg)
 
     def test_base_scope_from_github_fails_closed_on_ambiguous_or_tampered_trees(self):
         scope_oid = self._git_blob_oid(self.raw)

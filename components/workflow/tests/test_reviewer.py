@@ -31,6 +31,7 @@ IDENTITY = dict(
     operation="preview",
     operation_id="fixture",
 )
+STACKS = [{"id": "default", "adapter": "opentofu", "path": "infra", "providers": []}]
 
 
 def make_boot():
@@ -84,7 +85,7 @@ class ReviewerCustodyTests(unittest.TestCase):
     def review(self, cfg, adapter, *, requested=None, secrets=None):
         """One source review by a single reviewer: the CLI call, its record, outputs and written files."""
         prepared = packet(
-            "source", IDENTITY, {"root": "infra"}, {"effective_reviewer": requested}, {"infra/main.tf": "# source"}
+            "source", IDENTITY, {"stacks": STACKS}, {"effective_reviewer": requested}, {"infra/main.tf": "# source"}
         )
         if adapter == "claude":
             stdout = json.dumps({"type": "result", "is_error": False, "structured_output": self.decision})
@@ -344,7 +345,7 @@ class OrderedReviewerTests(unittest.TestCase):
                 prepared = packet(
                     "source",
                     IDENTITY,
-                    {"root": "infra"},
+                    {"stacks": STACKS},
                     {"effective_reviewer": self.entries},
                     {"infra/main.tf": "# source"},
                 )
@@ -357,7 +358,7 @@ class OrderedReviewerTests(unittest.TestCase):
                         prepared["specification"],
                         prepared["approved_scope"],
                         prepared["sources"],
-                        {"status": "changes", "plan_sha256": "a" * 64, "effects": {}},
+                        {"status": "changes", "review_sha256": "a" * 64, "effects": {}},
                     )
                     decision = {
                         "decision": "approve",
@@ -379,7 +380,6 @@ class OrderedReviewerTests(unittest.TestCase):
                     INFRA_REVIEW_PACKET_SHA256=sha256(encoded(reviewed)),
                     INFRA_REVIEW_FILE="review",
                     INFRA_REVIEW_SHA256="hash",
-                    INFRA_PLAN_SHA256="a" * 64,
                     GH_TOKEN="sensitive",
                     ANTHROPIC_AUTH_TOKEN="sensitive",
                 )
@@ -430,8 +430,9 @@ class OrderedReviewerTests(unittest.TestCase):
                 output.assert_any_call("decision", "approve")
                 if phase == "source":
                     output.assert_any_call("binding", prepared["binding"])
+                    output.assert_any_call("stacks", encoded(STACKS).decode())
                 else:
-                    output.assert_any_call("plan_sha256", "a" * 64)
+                    output.assert_any_call("review_sha256", "a" * 64)
                     output.assert_any_call("source_sha", IDENTITY["source_sha"])
                 record = json.loads((area / "decision.json").read_bytes())
                 self.assertEqual(record["reviewer"], self.entries[1])
@@ -442,7 +443,7 @@ class OrderedReviewerTests(unittest.TestCase):
             "claude", "sonnet", base_url="https://example.invalid", auth="none", allowed=(("codex", "astra"),)
         )
         prepared = packet(
-            "source", IDENTITY, {"root": "infra"}, {"effective_reviewer": self.entries}, {"infra/main.tf": "#"}
+            "source", IDENTITY, {"stacks": STACKS}, {"effective_reviewer": self.entries}, {"infra/main.tf": "#"}
         )
         for choice in ["reject", "escalate", "approve", None]:
             with self.subTest(choice=choice), tempfile.TemporaryDirectory() as root:
@@ -515,7 +516,7 @@ class OrderedReviewerTests(unittest.TestCase):
 
     def test_only_inherited_defaults_skip_an_unconfigured_vendor(self):
         cfg = make_config("claude", adapters={"codex": ReviewerAdapterConfig("https://example.invalid", "none")})
-        prepared = packet("source", IDENTITY, {"root": "infra"}, {"scope": "test"}, {"infra/main.tf": "#"})
+        prepared = packet("source", IDENTITY, {"stacks": STACKS}, {"scope": "test"}, {"infra/main.tf": "#"})
         decision = json.dumps({"decision": "approve", "reasons": ["Safe"], "safety_assessment": "Reviewed"})
         with (
             tempfile.TemporaryDirectory() as root,

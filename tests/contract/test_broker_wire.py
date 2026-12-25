@@ -26,7 +26,6 @@ import subprocess
 import tempfile
 import threading
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -345,9 +344,6 @@ class BrokerWireTests(unittest.TestCase):
     def setUp(self):
         self.world = World()
         self.area = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        lockfile = self.area / "infra/.terraform.lock.hcl"
-        lockfile.parent.mkdir()
-        lockfile.write_text('provider "registry.opentofu.org/integrations/github" {}\n')
         digest = broker_client.hashlib.sha256(LOCATION.encode()).hexdigest()
         for target, name, replacement in [
             (broker_client, "TRUSTED_BROKERS", {"refs/tags/v2": frozenset({digest})}),
@@ -368,7 +364,7 @@ class BrokerWireTests(unittest.TestCase):
             "INFRA_BROKER": LOCATION,
             "INFRA_WORKFLOW_REF": WORKFLOW_REF,
             "INFRA_ALLOW_PROVIDER": "true",
-            "INFRA_CONSUMER": str(self.area),
+            "INFRA_STACKS": '[{"id":"default","providers":["integrations/github"]}]',
             "GITHUB_OUTPUT": str(outputs),
             "GITHUB_REPOSITORY": REPOSITORY,
         }
@@ -405,12 +401,11 @@ class BrokerWireTests(unittest.TestCase):
             "job_workflow_ref": REPOSITORY + "/.github/workflows/release.yml@refs/heads/main",
             "event_name": "release",
         }
-        snapshot = SimpleNamespace(commit="1" * 40, blob="2" * 40)
         outputs = self.area / "outputs"
         env = REQUEST | {"INFRA_BROKER": LOCATION, "GITHUB_OUTPUT": str(outputs)}
         with (
             patch.dict(os.environ, env, clear=True),
-            patch.object(read_state, "read", return_value=(self.area / "state.tfstate", snapshot)) as read,
+            patch.object(read_state, "read", return_value=(None, "1" * 40, "2" * 40)) as read,
             patch.object(read_state.broker_client, "revoke") as revoke,
         ):
             read_state.main()
@@ -419,7 +414,7 @@ class BrokerWireTests(unittest.TestCase):
         self.assertEqual(grant["state_repository"], STATE_REPOSITORY)
         self.assertEqual(self.world.tokens[grant["state_token"]], (900, {"contents": "read"}))
         revoke.assert_called_once_with(grant["state_token"])
-        self.assertIn("commit=" + "1" * 40, outputs.read_text())
+        self.assertEqual(outputs.read_text(), f"path=\ncommit={'1' * 40}\nblob={'2' * 40}\n")
 
 
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
@@ -503,6 +498,7 @@ class SharedRuleTests(unittest.TestCase):
         identity = {"repository": TARGET, "repository_id": TARGET_ID, "owner_id": TARGET_OWNER}
         grant = yaml.safe_load(scope_document().split(b"---\n")[1])["grants"][0]
         recipient = "age1" + "q" * 58
+        stack = {"id": "default", "adapter": "opentofu", "path": "infra"}
         accepted = {
             "one grant": {},
             "no grants": {"grants": None},
@@ -517,6 +513,15 @@ class SharedRuleTests(unittest.TestCase):
                 "grants": [grant | {"refs": ["refs/tags/v1", "refs/pull/7/merge"], "runner_environment": "self-hosted"}]
             },
             "an event named on": {"grants": [grant | {"events": ["on"]}]},
+            "one stack": {"stacks": [stack]},
+            "several stacks": {
+                "stacks": [
+                    stack | {"providers": ["example/dns", "example.cloud/prod_1"]},
+                    # A later workflow release may add an adapter without a new broker.
+                    {"id": "erp-2", "adapter": "vendor.tool-x", "path": "infra/erp/prod.eu"},
+                ]
+            },
+            "sixteen stacks": {"stacks": [stack | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(16)]},
         }
         refused = {
             "unknown schema": {"schema_version": 4},
@@ -561,6 +566,35 @@ class SharedRuleTests(unittest.TestCase):
             "workflows permission": {"grants": [grant | {"permissions": {"workflows": "write"}}]},
             "organization permission": {"grants": [grant | {"permissions": {"organization_secrets": "read"}}]},
             "admin level": {"grants": [grant | {"permissions": {"contents": "admin"}}]},
+            "no stacks listed": {"stacks": []},
+            "stacks mapping": {"stacks": stack},
+            "stack text": {"stacks": ["opentofu"]},
+            "too many stacks": {"stacks": [stack | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(17)]},
+            "unknown stack field": {"stacks": [stack | {"command": "make"}]},
+            "missing stack field": {"stacks": [{name: value for name, value in stack.items() if name != "adapter"}]},
+            "repeated stack id": {"stacks": [stack, stack | {"path": "infra/other"}]},
+            "repeated stack path": {"stacks": [stack, stack | {"id": "other"}]},
+            **{
+                f"stack {field} {value!r}": {"stacks": [stack | {field: value}]}
+                for field, values in {
+                    "id": ["", "Default", "a_b", "-a", "a-", "a.b", "../a", "a\n", "a" * 33, 1, None],
+                    "adapter": ["", "OpenTofu", "../x", "a b", "a/b", ["opentofu"]],
+                    "path": [
+                        "",
+                        ".",
+                        "other",
+                        "/infra",
+                        "infra/",
+                        "infra//a",
+                        "infra/../x",
+                        "infra/.x",
+                        "infrax",
+                        "infra/a\n",
+                    ],
+                    "providers": [[], None, "example/dns", ["dns"], ["Example/dns"], ["a/b/c"], ["a/b", "a/b"], [1]],
+                }.items()
+                for value in values
+            },
             "level list": {"grants": [grant | {"permissions": {"contents": ["read"]}}]},
         }
         documents = {name: (scope_document(**changes), True) for name, changes in accepted.items()}
@@ -586,7 +620,8 @@ class SharedRuleTests(unittest.TestCase):
                 verdicts = []
                 for validate in (lambda: signed_scope.document(raw, context)[0], lambda: grants.document(raw, context)):
                     try:
-                        verdicts.append(validate().get("grants"))
+                        header = validate()
+                        verdicts.append((header.get("grants"), header.get("stacks")))
                     except Exception:
                         verdicts.append("refused")
                 with self.subTest(name, context=context):

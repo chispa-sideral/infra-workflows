@@ -1,5 +1,5 @@
 name: plans-preview
-description: Reviewed native preview to a natively encrypted saved plan
+description: Reviewed preview of every declared stack to encrypted saved plans
 outputs:
   superseded:
     description: The pull request's head moved past this run's commit ('true'), so there is no result to report
@@ -18,13 +18,10 @@ outputs:
     description: Exact redacted review artifact ID
     value: ${{ steps.handoff.outputs.artifact-id }}
   plan_artifact_id:
-    description: Exact encrypted saved-plan artifact ID
+    description: Exact artifact ID of the encrypted saved plans
     value: ${{ steps.plans.outputs.artifact-id }}
-  plan_sha256:
-    description: SHA-256 of the encrypted saved plan file
-    value: ${{ steps.operation.outputs.plan_sha256 }}
   review_sha256:
-    description: SHA-256 of the redacted review.json
+    description: SHA-256 of the redacted review.json, which names each saved plan by digest
     value: ${{ steps.operation.outputs.review_sha256 }}
 runs:
   using: composite
@@ -34,7 +31,9 @@ runs:
       with:
         python-version: '3.12'
         enable-cache: false
+    # Each adapter's tool is installed only when a declared stack uses it.
     - id: tofu
+      if: contains(fromJSON(env.INFRA_STACKS).*.adapter, 'opentofu')
       uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
       with:
         tofu_version: 1.12.5
@@ -49,11 +48,11 @@ runs:
         path: ${{ steps.operation.outputs.area }}/review.json
         if-no-files-found: error
         retention-days: 1
-    # OpenTofu encrypted the plan with the saved-plan key; the artifact holds only ciphertext.
+    # One `<stack ID>.plan` per stack, each encrypted by OpenTofu or with SOPS: only ciphertext.
     - id: plans
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: infra-plan-${{ github.run_id }}-${{ github.run_attempt }}
-        path: ${{ steps.operation.outputs.area }}/plan.tfplan
+        path: ${{ steps.operation.outputs.area }}/plans/
         if-no-files-found: error
         retention-days: 1

@@ -33,7 +33,7 @@ lockfile provider absent from them, leaving it without shared logins.
 Request onboarding in your tenant state repository for an unlisted shared
 provider. Reserve `project-inputs` (`INFRA_PROJECT_INPUTS`) for
 project-exclusive secret inputs and project-only provider logins; see the
-[OpenTofu execution contract](../adapters.md).
+[adapter contract](../adapters.md#project-exclusive-secret-inputs).
 [Credentials and state encryption](../machine-custody.md) describes state
 custody.
 

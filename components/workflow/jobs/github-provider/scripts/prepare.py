@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["PyYAML==6.0.3", "python-hcl2==8.1.4", "cryptography==46.0.5"]
+# dependencies = ["PyYAML==6.0.3", "cryptography==46.0.5"]
 # ///
 """The job's one broker bootstrap, and the pinned Tailscale settings for jobs that join the tailnet."""
 
@@ -16,16 +16,6 @@ from infra_workflow.contracts import require
 from infra_workflow.git_state import GitState
 from infra_workflow.job import guarded, output, pinned_config_commit
 from infra_workflow.providers import GITHUB_PROVIDER
-from infra_workflow.source import PROVIDER, ROOT
-
-
-def uses_github_provider(consumer):
-    """Whether the reviewed lockfile names the GitHub provider, as source discovery reads it."""
-    lockfile = Path(consumer) / ROOT / ".terraform.lock.hcl"
-    if not lockfile.is_file():
-        return False
-    locked = lockfile.read_text(encoding="utf-8", errors="replace")
-    return GITHUB_PROVIDER in {address.lower() for address in PROVIDER.findall(locked)}
 
 
 def prepare_bootstrap():
@@ -33,11 +23,13 @@ def prepare_bootstrap():
 
     The values go to this step's outputs only, never to `GITHUB_ENV`, so only the steps the
     workflow names receive them. The broker decides access from the job's verified identity;
-    the provider hint only says that this reviewed root would use a provider token.
+    the provider hint only says that a stack the trust gate reviewed would use a provider token.
     """
     env = os.environ
     location = broker_client.managed(env.get("INFRA_BROKER", ""), env.get("INFRA_WORKFLOW_REF", ""))
-    wanted = env.get("INFRA_ALLOW_PROVIDER") == "true" and uses_github_provider(env.get("INFRA_CONSUMER", "_consumer"))
+    wanted = env.get("INFRA_ALLOW_PROVIDER") == "true" and any(
+        GITHUB_PROVIDER in stack["providers"] for stack in json.loads(env["INFRA_STACKS"])
+    )
     grant = broker_client.call("/v1/bootstrap", location, env, {"github_provider": wanted})
     handed = {name: grant[name] for name in ("state_repository", "config_commit", "config_age_key")}
     handed |= {name: grant[name] for name in ("state_age_key", "previous_state_age_key") if name in grant}

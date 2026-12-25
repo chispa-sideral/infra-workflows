@@ -1,4 +1,4 @@
-"""Select reviewed source and discover the consumer's one OpenTofu root."""
+"""Select reviewed source and discover the stacks the signed scope declares in it."""
 
 import fnmatch
 import json
@@ -9,31 +9,30 @@ import subprocess
 import hcl2
 
 from infra_workflow.contracts import require, source_path
+from infra_workflow.opentofu import OpenTofu
 
 
 ROOT = "infra"
-PROVIDER = re.compile(
-    r'^provider "registry\.(?:opentofu\.org|terraform\.io)/'
-    r'([a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)"',
-    re.MULTILINE | re.IGNORECASE | re.ASCII,
-)
+ADAPTERS = {"opentofu": OpenTofu}
 
 
-def discover(root):
+def discover(root, stacks):
+    """The declared stacks, in order, each validated by its adapter and with the providers it may log in to."""
     root = Path(root)
-    directory = source_path(root, ROOT, directory=True)
-    require(
-        any(p.is_file() for p in directory.glob("*.tf")) or any(p.is_file() for p in directory.glob("*.tf.json")),
-        ROOT + "/ must retain a native OpenTofu root, including after resource removal",
-    )
-    spec = {"stacks": [{"id": "default", "tool": "opentofu", "directory": ROOT}]}
-    lock = directory / ".terraform.lock.hcl"
-    if lock.is_file():
-        locked = source_path(root, ROOT + "/.terraform.lock.hcl").read_text()
-        providers = sorted({address.lower() for address in PROVIDER.findall(locked)})
-        if providers:
-            spec["providers"] = providers
-    if (directory / "verify.py").exists():
+    found = []
+    for stack in stacks:
+        require(stack["adapter"] in ADAPTERS, "scope stack adapter is not supported by this workflow release")
+        native = ADAPTERS[stack["adapter"]].discover(source_path(root, stack["path"], directory=True))
+        signed = stack.get("providers")
+        if native is not None:
+            require(
+                signed is None or set(signed) <= set(native),
+                f"stack {stack['id']} declares providers its source does not use",
+            )
+        providers = native if signed is None else signed
+        found.append({name: stack[name] for name in ("id", "adapter", "path")} | {"providers": sorted(providers or [])})
+    spec = {"stacks": found}
+    if (root / ROOT / "verify.py").exists():
         source_path(root, ROOT + "/verify.py")
         spec["verification"] = {"tool": "python", "file": ROOT + "/verify.py"}
     return spec
@@ -102,14 +101,15 @@ def native_files(files, directory):
     ]
 
 
-def closure(root, revision, extra=""):
+def closure(root, revision, stacks, extra=""):
     """Select infra, workflows, local modules and explicit additional dependencies."""
     require(re.fullmatch(r"[a-f0-9]{40}", revision), "exact source revision required")
     files = git(root, "ls-tree", "-r", "--name-only", "-z", revision).decode().split("\0")
     files = set(filter(None, files))
     includes = ["infra/**", ".github/workflows/**", *patterns(extra)]
     selected = {p for p in files if any(fnmatch.fnmatchcase(p, pattern) for pattern in includes)}
-    pending, visited = [ROOT], set()
+    pending = [stack["path"] for stack in stacks if stack["adapter"] == "opentofu"]
+    visited = set()
     while pending:
         directory = pending.pop()
         if directory in visited:

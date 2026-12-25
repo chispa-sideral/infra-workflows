@@ -1,4 +1,4 @@
-"""Tool selection discovers native files without a consumer approval/config API."""
+"""Each declared stack is validated by its adapter before anything is reviewed or run."""
 
 from pathlib import Path
 import tempfile
@@ -8,64 +8,83 @@ from infra_workflow.contracts import Rejected
 from infra_workflow.source import discover
 
 
+def stack(stack_id="default", path="infra", **extra):
+    return {"id": stack_id, "adapter": "opentofu", "path": path} | extra
+
+
 class SpecificationTests(unittest.TestCase):
-    def test_one_root_holds_every_environment_as_modules(self):
-        with tempfile.TemporaryDirectory() as area:
-            root = Path(area)
-            (root / "infra/env").mkdir(parents=True)
-            (root / "infra/main.tf").write_text(
-                'module "test" { source = "./env" }\nmodule "production" { source = "./env" }\n'
-            )
-            (root / "infra/env/main.tf").write_text('resource "terraform_data" "site" {}')
-            (root / "infra/test").mkdir()
-            (root / "infra/test/main.tf").write_text("terraform {}")
-            spec = discover(root)
-            # Subdirectories are modules of the one root, never separate roots or stacks.
-            self.assertEqual(spec, {"stacks": [{"id": "default", "tool": "opentofu", "directory": "infra"}]})
-            self.assertNotIn("environment", spec)
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.write("infra/main.tf", 'module "example" { source = "./modules/example" }')
 
-    def test_native_root_is_single_stack_and_native_modules_are_not_extra_stacks(self):
-        with tempfile.TemporaryDirectory() as area:
-            root = Path(area)
-            (root / "infra/modules/example").mkdir(parents=True)
-            (root / "infra/main.tf").write_text('module "example" { source = "./modules/example" }')
-            (root / "infra/modules/example/main.tf").write_text('resource "terraform_data" "example" {}')
-            (root / "infra/verify.py").write_text("print('readback')")
-            spec = discover(root)
-            self.assertEqual(spec["stacks"], [{"id": "default", "tool": "opentofu", "directory": "infra"}])
-            self.assertEqual(spec["verification"]["file"], "infra/verify.py")
-            self.assertNotIn("acceptance", spec)
-            self.assertNotIn("inputs", spec["stacks"][0])
+    def write(self, name, body=""):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        return path
 
-    def test_empty_or_missing_native_root_fails_closed(self):
-        with tempfile.TemporaryDirectory() as area:
-            root = Path(area)
-            with self.assertRaises(Rejected):
-                discover(root)
-            (root / "infra").mkdir()
-            with self.assertRaises(Rejected):
-                discover(root)
-            # Keep the root for a native plan which destroys removed resources.
-            (root / "infra/main.tf").write_text('terraform { required_version = "= 1.12.5" }')
-            self.assertEqual(len(discover(root)["stacks"]), 1)
+    def test_only_declared_stacks_run_in_their_declared_order(self):
+        self.write("infra/modules/example/main.tf", 'resource "terraform_data" "example" {}')
+        self.write("infra/app/main.tf.json", "{}")
+        self.write("infra/verify.py", "print('readback')")
+        found = [stack(providers=[]), stack("app", "infra/app", providers=[])]
+        # Subdirectories are modules, never stacks of their own, until the scope declares them.
+        self.assertEqual(discover(self.root, [stack()])["stacks"], found[:1])
+        spec = discover(self.root, [stack("app", "infra/app"), stack()])
+        self.assertEqual(spec["stacks"], found[::-1])
+        self.assertEqual(spec["verification"], {"tool": "python", "file": "infra/verify.py"})
+
+    def test_a_missing_empty_or_symlinked_stack_directory_fails_closed(self):
+        self.write("infra/empty/notes.md")
+        (self.root / "infra/linked").symlink_to(self.root / "infra/modules")
+        self.write("infra/modules/main.tf")
+        for path in ["infra/absent", "infra/empty", "infra/linked"]:
+            with self.subTest(path=path), self.assertRaises(Rejected):
+                discover(self.root, [stack(path=path)])
+        # Keep the root for a native plan which destroys removed resources.
+        self.write("infra/main.tf", 'terraform { required_version = "= 1.12.5" }')
+        self.assertEqual(len(discover(self.root, [stack()])["stacks"]), 1)
+
+    def test_committed_opentofu_working_files_are_refused(self):
+        for name in ["terraform.tfstate", "terraform.tfstate.backup", ".terraform/modules.json", "saved.tfplan"]:
+            path = self.write("infra/" + name)
+            with self.subTest(name=name), self.assertRaisesRegex(Rejected, "must not commit"):
+                discover(self.root, [stack()])
+            path.unlink()
+            if path.parent.name == ".terraform":
+                path.parent.rmdir()
+        discover(self.root, [stack()])
+
+    def test_an_adapter_this_release_does_not_have_is_refused(self):
+        with self.assertRaisesRegex(Rejected, "adapter is not supported"):
+            discover(self.root, [stack(), stack("other", "infra/modules") | {"adapter": "other"}])
 
     def test_locked_provider_addresses_are_normalized_and_symlinked_inputs_are_refused(self):
-        with tempfile.TemporaryDirectory() as area:
-            root = Path(area)
-            (root / "infra").mkdir()
-            (root / "infra/main.tf.json").write_text("{}")
-            lock = root / "infra/.terraform.lock.hcl"
-            lock.write_text(
-                'provider "registry.terraform.io/example/DNS" {}\n'
-                'provider "registry.opentofu.org/example/dns" {}\n'
-                'provider "registry.opentofu.org/other/dns" {}\n'
-                'provider "registry.example.org/example/service" {}'
-            )
-            self.assertEqual(discover(root)["providers"], ["example/dns", "other/dns"])
-            lock.write_text('provider "registry.example.org/example/dns" {}')
-            self.assertNotIn("providers", discover(root))
-            lock.unlink()
-            (root / "elsewhere").write_text("private")
-            lock.symlink_to(root / "elsewhere")
-            with self.assertRaises(Rejected):
-                discover(root)
+        lock = self.write(
+            "infra/.terraform.lock.hcl",
+            'provider "registry.terraform.io/example/DNS" {}\n'
+            'provider "registry.opentofu.org/example/dns" {}\n'
+            'provider "registry.opentofu.org/other/dns" {}\n'
+            'provider "registry.example.org/example/service" {}',
+        )
+        self.assertEqual(discover(self.root, [stack()])["stacks"][0]["providers"], ["example/dns", "other/dns"])
+        lock.write_text('provider "registry.example.org/example/dns" {}')
+        self.assertEqual(discover(self.root, [stack()])["stacks"][0]["providers"], [])
+        lock.unlink()
+        self.write("elsewhere", "private")
+        lock.symlink_to(self.root / "elsewhere")
+        with self.assertRaises(Rejected):
+            discover(self.root, [stack()])
+
+    def test_each_stack_has_its_own_providers_and_the_scope_can_only_narrow_them(self):
+        self.write(
+            "infra/.terraform.lock.hcl",
+            'provider "registry.opentofu.org/example/dns" {}\n'
+            'provider "registry.opentofu.org/integrations/github" {}\n',
+        )
+        self.write("infra/app/main.tf")
+        self.write("infra/app/.terraform.lock.hcl", 'provider "registry.opentofu.org/example/app" {}')
+        spec = discover(self.root, [stack(providers=["example/dns"]), stack("app", "infra/app")])
+        self.assertEqual([entry["providers"] for entry in spec["stacks"]], [["example/dns"], ["example/app"]])
+        with self.assertRaisesRegex(Rejected, "stack app declares providers its source does not use"):
+            discover(self.root, [stack("app", "infra/app", providers=["example/dns"])])

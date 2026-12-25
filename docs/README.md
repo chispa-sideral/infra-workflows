@@ -11,7 +11,7 @@ and [SSH delivery](consumers/credentials.md#example-ssh-delivery-to-a-host),
 and custom runners. [Token broker](broker.md) covers the service that releases
 each job's credentials: its configuration, deployment, key registry and
 recovery. [Credentials and state encryption](machine-custody.md),
-[OpenTofu execution](adapters.md), [execution references](execution-references.md)
+[Stacks and adapters](adapters.md), [execution references](execution-references.md)
 and [releases and migration](releases.md) describe their interfaces.
 [Verification](verification.md) owns the check command.
 

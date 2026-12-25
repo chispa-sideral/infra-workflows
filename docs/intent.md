@@ -1,8 +1,8 @@
 # Intent and ownership
 
-Infra-workflows lets projects manage resources with their own OpenTofu root,
+Infra-workflows lets projects manage resources with their own OpenTofu roots,
 even when a change needs privileges the project should not exercise unreviewed.
-The project declares a signed scope and the shared workflow checks both source
+The project declares its stacks and limits in a signed scope, and the shared workflow checks both source
 and planned effects before applying.
 
 Each tenant owns its private state repository (configuration, admitted signers,

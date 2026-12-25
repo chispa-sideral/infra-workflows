@@ -13,6 +13,10 @@ BRANCH = "refs/heads/state"
 CONFIG_BRANCH = "refs/heads/main"
 OID = re.compile(r"[0-9a-f]{40}")
 REPO_PATTERN = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
+# A stack's state is named `<stack ID><adapter suffix>`.
+STATE_NAME_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.(?:enc\.tfstate|sops\.json)")
+# The one state a repository had before it could declare several; it keeps its path.
+DEFAULT_STATE = "default.enc.tfstate"
 OUTPUT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}\.sops\.json")
 
 
@@ -29,10 +33,18 @@ def remote_url(state_repository):
 @dataclass(frozen=True)
 class Snapshot:
     commit: str
-    blob: str
-    path: str
+    states: tuple[tuple[str, str], ...]
+    default_path: str
     outputs: tuple[tuple[str, str], ...] = ()
     exports_pending: bool = False
+
+    def state(self, name):
+        """The blob of one stack's state, empty when it has none."""
+        return dict(self.states).get(name, "")
+
+    @property
+    def blob(self):
+        return self.state(DEFAULT_STATE)
 
 
 def private_write(path, contents):
@@ -49,6 +61,8 @@ class GitState:
         self.state_repository = state_repository
         self.prefix = f"state/{repository_id}-"
         self.path = self.prefix + repository.replace("/", "-").lower() + ".enc.tfstate"
+        # A directory: repository names may contain dots, so a stack ID after the name would be ambiguous.
+        self.states_prefix = f"state/{repository_id}/"
         self.outputs_prefix = f"outputs/{repository_id}/"
         self.pending_exports_path = self.outputs_prefix + ".pending"
         self.workspace = Path(workspace).resolve()
@@ -126,9 +140,13 @@ class GitState:
         )
         return path
 
+    def _state_path(self, name):
+        require(isinstance(name, str) and bool(STATE_NAME_PATTERN.fullmatch(name)), "invalid Git state name")
+        return self.path if name == DEFAULT_STATE else self.states_prefix + name
+
     def snapshot(self, commit=""):
         selected = self._fetch_branch(BRANCH, commit)
-        paths = []
+        states, default_path = {}, self.path
         for entry in self.git("ls-tree", "-rz", selected, "--", "state/").split(b"\0"):
             if not entry:
                 continue
@@ -138,11 +156,16 @@ class GitState:
                 and path.endswith(".enc.tfstate")
                 and "/" not in path.removeprefix("state/")
             ):
-                mode, kind, blob = fields.split()
-                require(mode == "100644" and kind == "blob" and OID.fullmatch(blob), "invalid Git state entry")
-                paths.append((path, blob))
-        require(len(paths) < 2, "multiple state files use the same repository ID")
-        path, blob = paths[0] if paths else (self.path, "")
+                name, default_path = DEFAULT_STATE, path
+            elif path.startswith(self.states_prefix):
+                name = path.removeprefix(self.states_prefix)
+                require(self._state_path(name) == path, "invalid Git state path")
+            else:
+                continue
+            mode, kind, blob = fields.split()
+            require(mode == "100644" and kind == "blob" and OID.fullmatch(blob), "invalid Git state entry")
+            require(name not in states, "multiple state files use the same repository ID")
+            states[name] = blob
         output_entries = []
         exports_pending = False
         for entry in self.git("ls-tree", "-rz", selected, "--", self.outputs_prefix).split(b"\0"):
@@ -157,21 +180,22 @@ class GitState:
             self._validate_output_path(output_path)
             output_entries.append((output_path, output_blob))
         output_entries.sort()
-        return Snapshot(selected, blob, path, tuple(output_entries), exports_pending)
+        return Snapshot(selected, tuple(sorted(states.items())), default_path, tuple(output_entries), exports_pending)
 
-    def read(self, snapshot):
-        return self.git("cat-file", "blob", snapshot.blob) if snapshot.blob else None
+    def read(self, snapshot, name=DEFAULT_STATE):
+        blob = snapshot.state(name)
+        return self.git("cat-file", "blob", blob) if blob else None
 
     def read_blob(self, blob):
         require(isinstance(blob, str) and bool(OID.fullmatch(blob)), "invalid Git blob")
         return self.git("cat-file", "blob", blob)
 
-    def _stage_commit(self, current, new_blob, output_updates, removals, pending_blob):
+    def _stage_commit(self, current, state_updates, output_updates, removals, pending_blob):
         self.git("read-tree", current.commit)
-        if new_blob is not None:
-            if current.blob and current.path != self.path:
-                self.git("update-index", "--force-remove", "--", current.path)
-            self.git("update-index", "--add", "--cacheinfo", "100644", new_blob, self.path)
+        for name, blob in state_updates.items():
+            if name == DEFAULT_STATE and current.blob and current.default_path != self.path:
+                self.git("update-index", "--force-remove", "--", current.default_path)
+            self.git("update-index", "--add", "--cacheinfo", "100644", blob, self._state_path(name))
         for output_path in removals:
             if output_path not in output_updates:
                 self.git("update-index", "--force-remove", "--", output_path)
@@ -182,7 +206,7 @@ class GitState:
         elif current.exports_pending:
             self.git("update-index", "--force-remove", "--", self.pending_exports_path)
         tree = self.git("write-tree").decode().strip()
-        message = "Store " + (self.path if new_blob is not None else self.outputs_prefix.rstrip("/"))
+        message = "Store " + (", ".join(map(self._state_path, state_updates)) or self.outputs_prefix.rstrip("/"))
         return (
             self.git(
                 "-c",
@@ -200,8 +224,15 @@ class GitState:
             .strip()
         )
 
-    def publish(self, expected, data, *, outputs=None, remove_outputs=(), exports_pending=False):
-        """Retry only branch advances that leave the consumer's state and outputs unchanged."""
+    def publish(self, expected, states, *, outputs=None, remove_outputs=(), exports_pending=False):
+        """Store `states`, encrypted bytes by state name, on top of the `expected` snapshot.
+
+        Retry only branch advances that leave every state and output of the consumer unchanged.
+        """
+        state_updates = {}
+        for name, body in states.items():
+            self._state_path(name)
+            state_updates[name] = self.git("hash-object", "-w", "--stdin", data=body).decode().strip()
         output_updates = {
             self._validate_output_path(output_path): self.git("hash-object", "-w", "--stdin", data=body)
             .decode()
@@ -209,28 +240,27 @@ class GitState:
             for output_path, body in (outputs or {}).items()
         }
         removals = [self._validate_output_path(output_path) for output_path in remove_outputs]
-        new_blob = self.git("hash-object", "-w", "--stdin", data=data).decode().strip() if data is not None else None
         pending_blob = self.git("hash-object", "-w", "--stdin", data=b"").decode().strip() if exports_pending else None
-        target_blob = expected.blob if new_blob is None else new_blob
-        target_path = expected.path if new_blob is None else self.path
+        final_states = tuple(sorted((dict(expected.states) | state_updates).items()))
+        target_path = self.path if DEFAULT_STATE in state_updates else expected.default_path
         desired_outputs = {k: v for k, v in expected.outputs if k not in removals} | output_updates
         final_outputs = tuple(sorted(desired_outputs.items()))
         for _ in range(4):
             current = self.snapshot()
             if (
-                current.blob == target_blob
-                and current.path == target_path
+                current.states == final_states
+                and current.default_path == target_path
                 and current.outputs == final_outputs
                 and current.exports_pending == exports_pending
             ):
                 return current
             require(
-                current.blob == expected.blob
+                current.states == expected.states
                 and current.outputs == expected.outputs
                 and current.exports_pending == expected.exports_pending,
                 "consumer state changed while publishing",
             )
-            commit = self._stage_commit(current, new_blob, output_updates, removals, pending_blob)
+            commit = self._stage_commit(current, state_updates, output_updates, removals, pending_blob)
             if self.git("push", "--quiet", "origin", commit + ":" + BRANCH, can_fail=True):
-                return Snapshot(commit, target_blob, target_path, final_outputs, exports_pending)
+                return Snapshot(commit, final_states, target_path, final_outputs, exports_pending)
         require(False, "could not publish encrypted state")

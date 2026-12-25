@@ -106,7 +106,9 @@ administrator edits these files with `sops` and reads tenant data
 
 Each phase file (`config/providers-preview.sops.json` and
 `config/providers-apply.sops.json`) maps lowercase `namespace/name` provider
-addresses from the OpenTofu lockfile to either `env` or `oidc` variables:
+addresses from a stack's OpenTofu lockfile, or the keys a stack of another
+adapter lists under [`providers`](usage.md#stacks), to either `env` or `oidc`
+variables:
 
 ```json
 {
@@ -135,12 +137,14 @@ identity audience the workflow uses to reach the broker, as an `audience` or
 as an `oidc` value; the job fails on a selected profile that does.
 
 Each profile holds exactly one nonempty map, `env` or `oidc`, validated when
-that provider is selected by a consumer's lockfile. Each value is a nonblank
+that provider is selected by one of a consumer's stacks. Each stack receives
+only the profiles it selected. Each value is a nonblank
 single-line string of at most 4096 characters. Variable names match
-`[A-Z][A-Z0-9_]*`, are not shared between two selected providers, and cannot
+`[A-Z][A-Z0-9_]*`, are not shared between two providers of one stack, and cannot
 be a base process variable such as `PATH` or `HOME`, `ENV`, `SHELLOPTS`,
 `CDPATH`, or start with `TF_`, `TOFU_`, `INFRA_`, `ACTIONS_`, `RUNNER_`,
-`GITHUB_`, `GIT_`, `LD_`, `DYLD_`, `PYTHON`, `SSH_` or `BASH`. The job that
+`GITHUB_`, `GIT_`, `LD_`, `DYLD_`, `PYTHON`, `SSH_`, `BASH`, `NODE_`, `NPM_` or
+`ANSIBLE_`. The job that
 reads the file fails on a selected profile that breaks these rules.
 
 ### GitHub provider optional permissions
@@ -319,7 +323,7 @@ App's push access limited to the orphan `state` branch. List this repository's
 own ID in `config/keys.json` with its own state identity. Never install the Org
 Provider App on this repository; the broker never mints its token for it.
 If its root needs the GitHub provider, pass a repository-exclusive credential
-through `secrets.project-inputs` and reference the corresponding sensitive
+through its stack's [`project-inputs`](adapters.md#project-exclusive-secret-inputs) and reference the corresponding sensitive
 OpenTofu variable in the provider configuration.
 
 Bind admin OIDC registrations exclusively to the applicable subject,

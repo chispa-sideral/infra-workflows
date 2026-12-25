@@ -43,6 +43,7 @@ class ReportingTests(unittest.TestCase):
                 "plan_sha256": "private-plan-digest",
                 "stacks": [
                     {
+                        "id": "default",
                         "preview": {
                             "status": "changes",
                             "effects": {
@@ -54,7 +55,7 @@ class ReportingTests(unittest.TestCase):
                                     }
                                 ]
                             },
-                        }
+                        },
                     }
                 ],
             },
@@ -83,6 +84,25 @@ class ReportingTests(unittest.TestCase):
             self.assertIn(expected, body)
         for private in ["not for publication", "private-plan-digest"]:
             self.assertNotIn(private, body)
+
+    def test_several_stacks_are_told_apart_and_one_never_reached_is_not_reported_as_applied(self):
+        (entry,) = self.records["review"]["stacks"]
+        self.records["review"]["stacks"] = [entry | {"id": "net"}, entry | {"id": "app"}]
+        self.records["apply-receipt"] = {
+            "status": "failed",
+            "stacks": [
+                {"id": "net", "apply": "unknown", "readback": "succeeded", "resources": ["owned"]},
+                {"id": "app", "apply": "not_run", "readback": "not_run", "resources": []},
+            ],
+        }
+        body, _ = render(self.env | {"GITHUB_EVENT_NAME": "push"}, self.stages, self.records)
+        for expected in [
+            "net: google\\_storage\\_bucket.example | create",
+            "app: google\\_storage\\_bucket.example | create",
+            "- net: apply unknown, readback succeeded; 1 managed resources remain.",
+            "- app: not applied.",
+        ]:
+            self.assertIn(expected, body)
 
     def test_import_and_move_are_reported_even_with_no_provider_actions(self):
         preview = self.records["review"]["stacks"][0]["preview"]
@@ -248,12 +268,13 @@ class ReportingTests(unittest.TestCase):
             "review": {
                 "stacks": [
                     {
+                        "id": "default",
                         "preview": {
                             "status": "changes",
                             "effects": {"resources": changes},
                             "drift_observed": True,
                             "limitations": ["x"],
-                        }
+                        },
                     }
                 ]
             },

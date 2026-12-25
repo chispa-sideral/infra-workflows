@@ -58,7 +58,7 @@ def packet(phase, identity, specification, approved_scope, sources, preview=None
         "review source bundle missing",
     )
     if phase == "effects":
-        if not isinstance(preview, dict) or not all(preview.get(key) for key in ["status", "plan_sha256"]):
+        if not isinstance(preview, dict) or not all(preview.get(key) for key in ["status", "review_sha256"]):
             raise Rejected("actual preview binding missing")
         require(isinstance(preview.get("effects"), dict), "substantive preview effects missing")
     else:
@@ -91,26 +91,22 @@ def review_document(data, review_sha256):
     return json.loads(data)
 
 
-def effects_packet(prepared, review, plan_sha256):
-    """The scope-gate packet: the planner's redacted review of one saved plan of the reviewed source.
-
-    The decision binding covers the identity (source SHA, run and attempt) and `plan_sha256`.
-    """
+def reviewed_stacks(prepared, review):
+    """The planner's entry for every declared stack, in order, each naming the digest of its saved plan."""
     require(
-        isinstance(review, dict)
-        and set(review) == {"source_sha", "state_blob", "state_commit", "plan_sha256", "stacks"},
+        isinstance(review, dict) and set(review) == {"source_sha", "state_blobs", "state_commit", "stacks"},
         "invalid preview review fields",
     )
     require(review["source_sha"] == prepared["identity"]["source_sha"], "preview belongs to another source")
+    declared = [stack["id"] for stack in prepared["specification"]["stacks"]]
     require(
-        isinstance(plan_sha256, str)
-        and re.fullmatch(r"[a-f0-9]{64}", plan_sha256)
-        and review["plan_sha256"] == plan_sha256,
-        "preview describes another saved plan",
-    )
-    require(
-        isinstance(review["state_blob"], str) and re.fullmatch(r"(?:[a-f0-9]{40})?", review["state_blob"]),
-        "invalid reviewed state blob",
+        isinstance(review["state_blobs"], dict)
+        and set(review["state_blobs"]) <= set(declared)
+        and all(
+            isinstance(blob, str) and re.fullmatch(r"(?:[a-f0-9]{40})?", blob)
+            for blob in review["state_blobs"].values()
+        ),
+        "invalid reviewed state blobs",
     )
     require(
         isinstance(review["state_commit"], str) and re.fullmatch(r"[a-f0-9]{40}", review["state_commit"]),
@@ -119,9 +115,24 @@ def effects_packet(prepared, review, plan_sha256):
     entries = review["stacks"]
     require(
         isinstance(entries, list)
-        and [e.get("id") for e in entries] == [s["id"] for s in prepared["specification"]["stacks"]],
+        and all(isinstance(e, dict) and isinstance(e.get("preview"), dict) for e in entries)
+        and [e.get("id") for e in entries] == declared,
         "preview stack identity differs",
     )
+    require(
+        all(re.fullmatch(r"[a-f0-9]{64}", str(e["preview"].get("plan_sha256", ""))) for e in entries),
+        "preview does not identify every saved plan",
+    )
+    return entries
+
+
+def effects_packet(prepared, review, review_sha256):
+    """The scope-gate packet: the planner's redacted review of every stack of the reviewed source.
+
+    The decision binding covers the identity (source SHA, run and attempt) and `review_sha256`, the digest
+    of the review document, which names each stack's saved plan by its own digest.
+    """
+    entries = reviewed_stacks(prepared, review)
     require(all(e["preview"]["status"] in {"changes", "no_changes"} for e in entries), "incomplete preview")
     effects = {entry["id"]: entry["preview"].get("effects") for entry in entries}
     require(
@@ -130,8 +141,8 @@ def effects_packet(prepared, review, plan_sha256):
     )
     preview = {
         "status": "changes" if any(e["preview"]["status"] == "changes" for e in entries) else "no_changes",
-        "plan_sha256": plan_sha256,
-        "state_blob": review["state_blob"],
+        "review_sha256": review_sha256,
+        "state_blobs": review["state_blobs"],
         "state_commit": review["state_commit"],
         "effects": effects,
         "limitations": {e["id"]: e["preview"].get("limitations", []) for e in entries},

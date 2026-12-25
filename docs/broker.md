@@ -595,7 +595,8 @@ PYTHONPATH=INFRA_WORKFLOWS_CHECKOUT/components/workflow \
   and is replaced only on success. Decrypted state is neither printed nor
   written to disk.
 - **Publish it:** on top of the `state` commit the snapshot was read from,
-  commit the file at the snapshot's existing path and push without force, with
+  commit the file at the snapshot's existing path (each `opentofu`
+  [stack](machine-custody.md#state-encryption) has its own) and push without force, with
   administrator access. If the push is rejected, the branch has moved: fetch
   the snapshot and re-encrypt again, so that newer state is not overwritten.
   Commit the new registry entry on `main`, then start a new run: plans made

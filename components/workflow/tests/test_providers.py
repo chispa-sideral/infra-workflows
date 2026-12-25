@@ -69,6 +69,9 @@ class ProviderTests(unittest.TestCase):
             "PYTHONPATH",
             "GITHUB_APP_ID",
             "BASH_ENV",
+            "NODE_OPTIONS",
+            "NPM_CONFIG_REGISTRY",
+            "ANSIBLE_CONFIG",
         ]:
             with self.subTest(name=name), self.assertRaisesRegex(Rejected, "invalid or conflicting provider variables"):
                 self.select({self.provider: {"env": {name: "configured"}}})

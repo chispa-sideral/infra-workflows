@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["PyYAML==6.0.3", "python-hcl2==8.1.4", "simplejson==3.20.2", "cryptography==46.0.5"]
 # ///
-"""Stage-owned native operation; no approval is manufactured here."""
+"""Stage-owned operation of every declared stack; no approval is manufactured here."""
 
 import json
 from pathlib import Path
@@ -12,29 +12,32 @@ import tempfile
 
 from infra_workflow import sops, state_codec
 from infra_workflow.contracts import encoded, require, sha256, source_path
-from infra_workflow.execution import Executor, approved, execution_copy, only_stack, reject_private_evidence
+from infra_workflow.execution import Executor, approved, execution_copy, reject_private_evidence, state_name
 from infra_workflow.git_state import private_write
 from infra_workflow.job import context, guarded, output
 from infra_workflow.opentofu import ToolFailure, command, process_environment
-from infra_workflow.review import review_document
+from infra_workflow.review import review_document, reviewed_stacks
+from infra_workflow.source import ADAPTERS
 
 
-def reviewed_plan(directory, prepared, plan_sha256, source_sha, review_sha256):
-    """The downloaded saved plan and its review, only when they are the approved ones."""
+def reviewed_plans(directory, prepared, source_sha, review_sha256):
+    """Every downloaded saved plan by stack ID, and their review, only when they are the approved ones."""
     directory = Path(directory)
-    plan = (directory / "plan.tfplan").read_bytes()
     review = review_document((directory / "review.json").read_bytes(), review_sha256)
-    require(
-        isinstance(review, dict) and source_sha == prepared["identity"]["source_sha"] == review.get("source_sha"),
-        "approved preview belongs to another source",
-    )
-    require(sha256(plan) == plan_sha256 == review.get("plan_sha256"), "saved plan differs from the approved plan")
-    return plan, review
+    entries = reviewed_stacks(prepared, review)
+    require(source_sha == review["source_sha"], "approved preview belongs to another source")
+    plans = {}
+    for entry in entries:
+        path = directory / f"{entry['id']}.plan"
+        plan = path.read_bytes() if path.is_file() else b""
+        require(sha256(plan) == entry["preview"]["plan_sha256"], "saved plan differs from the approved plan")
+        plans[entry["id"]] = plan
+    return plans, review
 
 
 class Apply(Executor):
-    def _desired_exports(self, state):
-        state_outputs = state.get("outputs", {})
+    def _desired_exports(self, raw):
+        state_outputs = {} if raw is None else state_codec.load(raw).get("outputs", {})
         desired = {}
         for name, recipients in self.export_recipients.items():
             if name not in state_outputs:
@@ -43,103 +46,119 @@ class Apply(Executor):
             desired[f"{self.store.outputs_prefix}{name}.sops.json"] = (state_outputs[name]["value"], recipients)
         return desired
 
-    def _publish_state(self, instance, raw, recovery_file, *, outputs=None, remove_outputs=(), exports_pending=False):
-        view = instance.run("show", "-json", str(self.state_file)).stdout
-        self._state_view = (sha256(raw), view)
-        encrypted = state_codec.encrypt_state(self.executable, raw, state_codec.load(view), self.recipients)
-        published = self.store.publish(
-            self.snapshot, encrypted, outputs=outputs, remove_outputs=remove_outputs, exports_pending=exports_pending
-        )
-        recovery_file.unlink()
-        return published
+    def _reconcile_exports(self, stack, raw, refresh):
+        """The files to write and to remove after `stack` succeeded, and whether exports stay pending.
 
-    def publish(self, instance, recovery_file, *, apply_succeeded=True):
-        if not self.state_file.is_file():
-            return self.snapshot
-        raw = self.state_file.read_bytes()
-        state = state_codec.load(raw)
-        initial = state_codec.load(self.initial) if self.initial is not None else None
-        state_recipients_changed = bool(self.snapshot.blob) and (
-            state_codec.sops_recipients(self.store.read(self.snapshot)) != set(self.recipients)
-        )
-        state_changed = (
-            initial is None
-            or state_recipients_changed
-            or {k: v for k, v in state.items() if k != "serial"} != {k: v for k, v in initial.items() if k != "serial"}
-        )
-        if state_changed:
-            private_write(recovery_file, sops.encrypt_recovery(self.executable, raw, self.recipients))
-        if not apply_succeeded:
-            if not state_changed:
-                return self.snapshot
-            pending = bool(self.export_recipients or self.snapshot.outputs or self.snapshot.exports_pending)
-            return self._publish_state(instance, raw, recovery_file, exports_pending=pending)
-        desired = self._desired_exports(state)
+        Only the last stack that can export removes files and clears the pending marker: before it, a file
+        may belong to a stack that has not run yet. An earlier stack that writes a file sets the marker, as
+        it may have taken the file over from a later one; if the run stops, the next one writes all again.
+        """
+        desired = self._desired_exports(raw)
         existing = dict(self.snapshot.outputs)
-        stale = sorted(set(existing) - set(desired))
-        if state_changed:
-            outputs = {
-                path: state_codec.encrypt_output(self.executable, value, recipients)
-                for path, (value, recipients) in desired.items()
-            }
-            return self._publish_state(instance, raw, recovery_file, outputs=outputs, remove_outputs=stale)
-        refresh_all = self.snapshot.exports_pending
-        changed_outputs = {
+        outputs = {
             path: state_codec.encrypt_output(self.executable, value, recipients)
             for path, (value, recipients) in desired.items()
-            if refresh_all
+            if refresh
             or path not in existing
             or state_codec.sops_recipients(self.store.read_blob(existing[path])) != set(recipients)
         }
-        if not changed_outputs and not stale and not refresh_all:
-            return self.snapshot
-        return self.store.publish(self.snapshot, None, outputs=changed_outputs, remove_outputs=stale)
+        *earlier, last = [other for other in self.stacks if ADAPTERS[other["adapter"]].EXPORTS]
+        if stack["id"] != last["id"]:
+            return outputs, [], bool(outputs) or self.snapshot.exports_pending
+        produced = set(desired).union(*(self._desired_exports(self.states[other["id"]]) for other in earlier))
+        return outputs, sorted(set(existing) - produced), False
 
-    def apply(self, plan, review, result, recovery):
-        specification = only_stack(self.prepared)
-        instance = self.stack(specification, expected=review["state_blob"])
-        result["state_setup"] = {"status": "succeeded", "blob": self.snapshot.blob}
-        private_write(instance.plan, plan)
-        outcome = {
-            "id": specification["id"],
-            "apply": "unknown",
-            "readback": "not_run",
-            "effects": "unknown",
-            "resources": [],
-            "plan_sha256": sha256(plan),
-        }
-        result["stacks"].append(outcome)
-        self._state_view = None
+    def publish(self, stack, instance, recovery, *, succeeded):
+        """Store what `stack` changed, on top of what this run last published."""
+        stack_id, name = stack["id"], state_name(stack)
+        before = self.states.get(stack_id)
+        raw = instance.state_file.read_bytes() if instance.state_file and instance.state_file.is_file() else before
+        changed = raw is not None and (
+            before is None
+            or state_codec.sops_recipients(self.store.read(self.snapshot, name)) != set(self.recipients)
+            or instance.state_changed(before, raw)
+        )
+        recovery_file = Path(recovery) / f"{stack_id}.sops.json"
+        if changed:
+            recovery_file.parent.mkdir(mode=0o700, exist_ok=True)
+            private_write(recovery_file, sops.encrypt_recovery(self.executable, raw, self.recipients))
+        outputs, stale, pending = {}, [], self.snapshot.exports_pending
+        if instance.EXPORTS and succeeded:
+            outputs, stale, pending = self._reconcile_exports(stack, raw, changed or self.refresh_exports)
+        elif instance.EXPORTS and changed:
+            pending = bool(self.export_recipients or self.snapshot.outputs or pending)
+        if not changed and not outputs and not stale and pending == self.snapshot.exports_pending:
+            return
+        states = {name: instance.encrypt_state(self.executable, raw, self.recipients)} if changed else {}
+        self.snapshot = self.store.publish(
+            self.snapshot, states, outputs=outputs, remove_outputs=stale, exports_pending=pending
+        )
+        if changed:
+            self.states[stack_id] = raw
+            recovery_file.unlink()
+
+    def apply(self, plans, review, result, recovery):
+        """Apply the approved plans in order and stop at the first failure.
+
+        Each stack's state is published when its own turn ends, whatever its outcome, so a later stack's
+        failure cannot lose an earlier one's.
+        """
+        require(self.state_blobs() == review["state_blobs"], "consumer state differs from the reviewed snapshot")
+        result["state_setup"] = {"status": "succeeded", "blobs": self.state_blobs()}
+        result["stacks"] = [
+            {
+                "id": stack["id"],
+                "apply": "not_run",
+                "readback": "not_run",
+                "effects": "none",
+                "resources": [],
+                "plan_sha256": sha256(plans[stack["id"]]),
+            }
+            for stack in self.stacks
+        ]
+        # A marker left by an earlier failure makes every exporting stack write its exports again.
+        self.refresh_exports = self.snapshot.exports_pending
+        results = {}
+        for stack, outcome in zip(self.stacks, result["stacks"], strict=True):
+            try:
+                results[stack["id"]] = self._apply_stack(stack, plans[stack["id"]], outcome, recovery)
+            finally:
+                result["state_setup"]["published_blobs"] = self.state_blobs()
+                self.discard(stack)
+        if self.prepared["specification"].get("verification") is not None:
+            self.verify(results, review, result)
+        return results, self.snapshot
+
+    def _apply_stack(self, stack, plan, outcome, recovery):
+        instance = self.stack(stack)
+        instance.open_plan(plan, self.executable, self.identity_key)
+        outcome.update(apply="unknown", effects="unknown")
+        values = {}
         try:
             instance.apply()
             outcome["apply"] = "succeeded"
         finally:
             try:
-                published = self.publish(instance, recovery, apply_succeeded=(outcome["apply"] == "succeeded"))
-                result["state_setup"]["published_blob"] = published.blob
+                self.publish(stack, instance, recovery, succeeded=(outcome["apply"] == "succeeded"))
             finally:
                 try:
-                    snapshot, self._state_view = self._state_view, None
-                    view = None
-                    if snapshot is not None and self.state_file.is_file():
-                        state_digest, candidate = snapshot
-                        if sha256(self.state_file.read_bytes()) == state_digest:
-                            view = candidate
-                    resources = instance.resources(view)
-                    values = {k: v for k, v in instance.outputs().items() if k not in self.export_recipients}
+                    resources = instance.resources()
+                    hidden = self.export_recipients if instance.EXPORTS else {}
+                    values = {k: v for k, v in instance.outputs().items() if k not in hidden}
                     outcome.update(readback="succeeded", resources=resources, outputs=values)
                     if outcome["apply"] == "succeeded":
                         outcome["effects"] = "resources_present"
                 except Exception:
                     outcome["readback"] = "failed"
         require(outcome["readback"] == "succeeded", "apply succeeded but state readback failed")
-        results = {specification["id"]: values}
-        if self.prepared["specification"].get("verification") is not None:
-            self.verify(results, review, result)
-        return results, published
+        return values
 
     def verify(self, results, review, receipt):
-        """Classify only fixed failure boundaries; child output remains private."""
+        """Classify only fixed failure boundaries; child output remains private.
+
+        The verifier sees every stack's results, so it gets logins only when they are those of the one
+        declared stack, never several stacks' combined.
+        """
         receipt["verification"] = {"status": "unknown"}
         failure = "preparation_failed"
         try:
@@ -157,7 +176,7 @@ class Apply(Executor):
                 )
             )
             path.chmod(0o600)
-            credentials = self.provider_credentials
+            credentials = self.provider_credentials[self.stacks[0]["id"]] if len(self.stacks) == 1 else {}
             environment = process_environment(self.env) | credentials
             with tempfile.TemporaryDirectory(prefix="verify-", dir=self.scratch) as area:
                 root = execution_copy(self.prepared, Path(area) / "source")
@@ -177,13 +196,16 @@ class Apply(Executor):
             failure = "evidence_too_large"
             require(len(response.stdout) <= 65536, "verification evidence exceeds limit")
             failure = "private_evidence_rejected"
-            reject_private_evidence(response.stdout, credentials)
+            reject_private_evidence(response.stdout, *self.private_values)
             failure = "invalid_json"
             evidence = json.loads(response.stdout)
             failure = "invalid_evidence"
             require(
                 isinstance(evidence, dict) and evidence.get("passed") is True, "consuming verification did not pass"
             )
+            # Again in the form the receipt stores: the verifier may have escaped a value differently.
+            failure = "private_evidence_rejected"
+            reject_private_evidence(encoded(evidence), *self.private_values)
         except Exception:
             receipt["verification"] = {"status": "failed", "failure": failure}
             raise
@@ -194,12 +216,8 @@ def main():
     env, prepared, area, _, boot, config = context(require_config_pin=True)
     require(prepared["identity"]["operation"] == "apply", "only the authorized branch may apply")
     approved(env["INFRA_SOURCE_BINDING"], prepared)
-    plan, review = reviewed_plan(
-        env["INFRA_PLAN_DIRECTORY"],
-        prepared,
-        env["INFRA_PLAN_SHA256"],
-        env["INFRA_REVIEWED_SOURCE_SHA"],
-        env["INFRA_REVIEW_SHA256"],
+    plans, review = reviewed_plans(
+        env["INFRA_PLAN_DIRECTORY"], prepared, env["INFRA_REVIEWED_SOURCE_SHA"], env["INFRA_REVIEW_SHA256"]
     )
     output("area", str(area))
     identity = prepared["identity"]
@@ -217,7 +235,7 @@ def main():
     }
     try:
         executor = Apply(prepared, env, area / "apply", "apply", bootstrap=boot, config=config)
-        values, published = executor.apply(plan, review, result, area / "recovery.sops.json")
+        values, published = executor.apply(plans, review, result, area / "recovery")
         output("outputs", encoded(values).decode())
         output("state-commit", published.commit)
         output("state-blob", published.blob)

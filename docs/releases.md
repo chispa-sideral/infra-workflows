@@ -1,5 +1,58 @@
 # Releases and migration
 
+## v2.1.0 — several stacks per repository
+
+A signed scope now declares the [stacks](usage.md#stacks) a run executes, and
+the workflow runs them one after another in the existing jobs. OpenTofu is the
+first [adapter](adapters.md) behind a common contract. **This release breaks
+every `v2` caller until its scope declares `stacks`**, an exception to the rule
+under [Versioning and tags](#versioning-and-tags); there is no fallback.
+
+Order of the rollout:
+
+1. **The operator deploys a broker image that accepts `stacks`** (`broker-v0.2.0`
+   or later). An older broker refuses the whole scope, and with it every
+   [grant](usage.md#grants-to-other-repositories) in it. The new broker still
+   accepts scopes without `stacks`, so existing grants keep working.
+2. **`v2` moves to this release.** From then on a run of a scope without
+   `stacks` fails in the trust gate and applies nothing. An earlier release
+   refuses a scope with `stacks`, so a scope cannot be prepared on the branch
+   before this step.
+3. **Each consumer opens one PR** that adds `stacks`, has the scope signed again
+   and, if it uses them, reshapes its project inputs. The PR's own run passes:
+   only the submitted scope needs `stacks`, not the one on the admitted branch.
+
+What a consumer changes:
+
+- **`infra/scope.md`:** for a repository with one root at `infra/`, add exactly
+  this. The ID `default` keeps the existing state file; with another ID the run
+  stops instead of planning everything anew.
+  ```yaml
+  stacks:
+    - id: default
+      adapter: opentofu
+      path: infra
+  ```
+- **`project-inputs`:** the secret is now an object per stack ID. Change
+  `{"name": "value"}` to `{"default": {"name": "value"}}`. To keep the old
+  value for runs still on `v1`, store the new one under another secret name and
+  pass that in the same PR.
+- **`infra/verify.py`:** with one stack it still receives that stack's logins;
+  with several it receives none. Evidence that contains a project input is now
+  refused. In its input file, `specification` lists each stack's `adapter`,
+  `path` and `providers`, and `preview` has `state_blobs` instead of
+  `state_blob` and no top-level `plan_sha256`.
+- **Committed `terraform.tfstate*`, `.terraform/` or `*.tfplan`** in a stack
+  directory is refused.
+
+What a tenant administrator checks: a provider profile may no longer set a
+variable that starts with `NODE_`, `NPM_` or `ANSIBLE_`.
+
+`read-state` takes an optional `stack`, and `age-key` is optional for a job that
+needs only `commit` or `blob`. Finish running applies before `v2` moves: a saved
+plan of one release cannot be applied by the other. State files, exports and
+recipients are unchanged.
+
 ## v2.0.1 — superseded previews stop quietly
 
 A push to a PR while its older preview was still running could make that preview
@@ -262,12 +315,16 @@ the repository's ID is in `config/keys.json`.
    Over 6144 bytes, rewrite it as limits instead of an inventory, as
    [Write and sign the scope](../CONSUMERS.md#3-write-and-sign-the-scope)
    describes, have an admitted signer sign it, and merge it before the next
-   step. `v1` accepts the shorter scope.
+   step. `v1` accepts the shorter scope, but refuses `stacks`: that goes into
+   the PR of step 3.
 2. **Let the repository's `v1` runs end** before its first `v2` run, which is
    the run of the PR in the next step. Let a run that can apply finish; cancel
    only previews.
 3. **Change the calling workflows**, in one PR, in every workflow file that
-   uses `infra.yml` or `read-state`:
+   uses `infra.yml` or `read-state`. In the same PR add
+   [`stacks`](usage.md#stacks) to `infra/scope.md`, have it signed again, and
+   pass [project inputs](adapters.md#project-exclusive-secret-inputs) by stack
+   ID, under a new secret name while `v1` runs still need the old one:
 
    | In | Remove | Add or change |
    | --- | --- | --- |
@@ -301,10 +358,10 @@ the repository's ID is in `config/keys.json`.
    ```
 
    Everything else stays: `age-key`, `commit`, `state-commit`,
-   `project-age-recipient`, `project-inputs`, `paths`, `runs-on`, the
+   `project-age-recipient`, `paths`, `runs-on`, the
    `tailscale` inputs, the `permissions` of the job that calls `infra.yml`
-   (it already has `id-token: write`), and the `INFRA_STATE_AGE_KEY`,
-   `INFRA_STATE_AGE_RECIPIENT` and `INFRA_PROJECT_INPUTS` values.
+   (it already has `id-token: write`), and the `INFRA_STATE_AGE_KEY`
+   and `INFRA_STATE_AGE_RECIPIENT` values.
    [Consumer setup](../CONSUMERS.md#5-add-the-workflow) has the complete `v2`
    workflow. Call `infra.yml` as `@v2` exactly: the broker refuses its jobs at
    `@stable`, an exact version tag, a branch or a commit SHA. Use

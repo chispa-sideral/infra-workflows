@@ -5,8 +5,8 @@
 ## Signed scope
 
 Keep `scope.md` and its detached SSH signature `scope.md.sig` in `infra/`.
-The signed UTF-8 document names the repository, repository ID, owner ID and
-admitted branch. Its prose sets limits for the whole root, such as which kinds
+The signed UTF-8 document names the repository, repository ID, owner ID, admitted
+branch and [stacks](#stacks). Its prose sets limits for every stack, such as which kinds
 of resource may be imported or destroyed, who holds privileges and who receives
 credentials. It is not an inventory of `infra/`: a routine change within the
 limits needs no new signature. [Write and sign the scope](../CONSUMERS.md#3-write-and-sign-the-scope)
@@ -26,6 +26,10 @@ owner_id: '456'
 ref: refs/heads/main
 environment: default
 infrastructure_path: infra
+stacks:
+  - id: default
+    adapter: opentofu
+    path: infra
 reviewer:
   adapter: codex
   model: gpt-5.4
@@ -39,7 +43,43 @@ Put the YAML between `---` delimiters and append the scope prose. The
 frontmatter also accepts `exports`, one of `reviewer` or `reviewers`, and
 [`grants`](#grants-to-other-repositories).
 `infrastructure_path` is always `infra`. `environment` is required for schema
-compatibility and otherwise unused; model environments in the root.
+compatibility and otherwise unused; model environments inside a stack.
+
+### Stacks
+
+`stacks` names what a run executes, in order. Every run needs it: the trust
+gate refuses a submitted scope without it.
+
+```yaml
+stacks:
+  - id: default
+    adapter: opentofu
+    path: infra
+  - id: network
+    adapter: opentofu
+    path: infra/network
+    providers: [example/dns]
+```
+
+| Field | Value |
+| --- | --- |
+| `id` | Distinct name of at most 32 lowercase letters, digits and inner hyphens. It also names the stack's state, [project inputs](adapters.md#project-exclusive-secret-inputs) and outputs, so do not rename it. |
+| `adapter` | The tool that runs the stack. This release has [`opentofu`](adapters.md#the-opentofu-adapter). |
+| `path` | Distinct directory of the stack: `infra` or one below it. |
+| `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. |
+
+A scope lists 1 to 16 stacks. Only declared directories run: a subdirectory of
+an `opentofu` stack is a module, not a stack, until the scope lists it. See
+[stacks and adapters](adapters.md) for execution order and what each stack
+receives.
+
+The `opentofu` stack with ID `default` owns the state file a repository had
+before it declared stacks. A run stops when the `state` branch holds state of a
+stack the scope does not declare, because a renamed or dropped stack would
+otherwise leave its resources unmanaged or plan them again. To retire a stack,
+first apply it with its resources removed, then have the tenant administrator
+delete its state file from the `state` branch before the scope without it is
+merged.
 
 The prose after the frontmatter may be at most 6144 bytes. The trust gate
 refuses a longer one on PR and push runs, and the report gives its size. Only
@@ -76,14 +116,15 @@ onboarding when neither `infra/scope.md` nor `infra/scope.md.sig` exists on the
 admitted base branch, PR runs inherit the tenant or shared defaults. The PR's proposed scope
 is still verified for signature validity, context, and allowlist compliance.
 
-`exports` maps sensitive OpenTofu output names to lists of public age
+`exports` maps sensitive output names of `opentofu` stacks to lists of public age
 recipients (`age1...`). Omitting recipients for a declared export (leaving the
 value empty or `[]`) defaults to the established state recipients
 (`state_age_recipient`, `project-age-recipient`, and `recovery_recipient` when
 configured). When explicit recipients are listed, `recovery_recipient` (if
 configured) is included automatically so no exported output can land
 unencrypted or unrecoverable. Declared outputs must be marked `sensitive = true`
-in OpenTofu; preview and apply reject nonsensitive exports.
+in OpenTofu; preview and apply reject nonsensitive exports. Two stacks cannot
+produce the same exported name.
 
 ### Grants to other repositories
 
@@ -198,7 +239,7 @@ A job of `infra.yml` cannot use this action.
 | `tailscale-exit-node` | Boolean, default `false`. Set to `true` to join the tailnet, with or without `tailscale: true`, and route preview and apply through the tenant’s configured exit node. The job fails before OpenTofu runs if the exit node or Tailscale configuration is missing. |
 | `runs-on` | Optional JSON runner selector (default `'["ubuntu-24.04"]'`). |
 | `broker` | Required. The operator's `INFRA_BROKER` variable, passed as `${{ vars.INFRA_BROKER }}`. The release pins its digest, so only the operator's broker is ever contacted; see [token broker](broker.md#publish-the-broker-location). |
-| `project-inputs` secret | Optional JSON map of project-exclusive secret input variables; see [OpenTofu execution](adapters.md). |
+| `project-inputs` secret | Optional JSON object of project-exclusive secret inputs by stack ID; see [project inputs](adapters.md#project-exclusive-secret-inputs). |
 
 Tenants enable private connectivity with the optional `tailscale` block in
 the pinned state repository's `config/settings.json`. A consumer joins only
@@ -215,17 +256,18 @@ There is no bootstrap secret to pass. The broker accepts the workflow only
 when it is called as `infra.yml@v2`; a branch, a commit SHA, an exact version
 tag or `@stable` is refused.
 
-It returns `state-commit` and `state-blob` for the state that apply published,
-and `outputs`, the root's nonsensitive outputs as JSON. All three are empty
-when apply did not run.
+It returns `state-commit`, the commit that holds every stack's state after
+apply, `state-blob`, the state blob of the `opentofu` stack with ID `default`,
+and `outputs`, a JSON object of each stack's nonsensitive outputs by stack ID.
+All three are empty when apply did not succeed.
 
 ## Gates, apply and report
 
 The trust gate pins the state repository's `main` config commit, verifies the
 signature against `config/allowed_signers`, checks the scope context against
 the run, and reviews the source before it runs with provider credentials. The
-preview plans against the selected state and saves the plan. The scope gate
-reviews the redacted plan, including imports, moves, replacements, drift and
+preview plans every stack against the selected state and saves one plan each.
+The scope gate reviews all redacted plans together, including imports, moves, replacements, drift and
 output changes, against the scope prose. Either gate can approve, reject or
 escalate; only two approvals lead to apply.
 
@@ -239,7 +281,7 @@ the reviewer selection and effort via signed `infra/scope.md` frontmatter.
 On a PR the base branch must match the signed ref, and the run stops after the
 scope gate. A PR plan is never applied. A push to the admitted branch starts a
 fresh preview and review against the current state, then applies the approved
-saved plan. Runs on `push`, `workflow_dispatch` and `schedule` events can
+saved plans. Runs on `push`, `workflow_dispatch` and `schedule` events can
 apply.
 
 When a newer run for the same PR, such as after another push, starts its
@@ -282,6 +324,11 @@ again. Read outputs from the file with `tofu output -state=PATH`:
 tofu -chdir=infra output -state="$STATE" -raw hostname
 ```
 
+`read-state` reads the `opentofu` stack with ID `default` unless its `stack`
+input names another. A job that needs only `commit` or `blob` can leave out
+`age-key`: nothing is decrypted and `path` is empty. A stack that has no state
+yet has an empty `blob`, and its `path` is an empty state.
+
 Sensitive outputs stay in state and never become Actions outputs.
 
 ### Exported sensitive outputs
@@ -294,7 +341,9 @@ the `state` branch at `outputs/<repository-id>/<output>.sops.json`.
 - **When files are published or removed:** `apply` publishes when state changes
   or when an export's recipients or declared set change, and skips committing
   when both are unchanged. Stale export files are removed when an export is
-  removed from `infra/scope.md` or is no longer produced by OpenTofu.
+  removed from `infra/scope.md` or is no longer produced by OpenTofu. With
+  several `opentofu` stacks, removal waits until the last of them succeeded.
+  Stacks of other adapters never touch these files.
 - **Retrieving and decrypting on a host:** fetch
   `outputs/<repository-id>/<output>.sops.json` from the `state` branch using a
   read-only credential for the state repository, then decrypt locally with the
@@ -311,8 +360,10 @@ the `state` branch at `outputs/<repository-id>/<output>.sops.json`.
 
 ## Failures and recovery
 
-When a merge changes state and then fails, apply publishes the partial state
-and the job fails. Once the cause is fixed, rerun all jobs or push a fix; the
+Each stack's state is published when its own turn ends, before the next stack
+starts. When a stack changes state and then fails, apply publishes its partial
+state, starts no later stack, and the job fails; the report lists stacks it
+never reached as not applied. Once the cause is fixed, rerun all jobs or push a fix; the
 new attempt plans and reviews against the published state.
 
 If Git publication itself fails — or if export validation or encryption fails
@@ -320,4 +371,4 @@ after state changed — the run keeps an encrypted `infra-state-recovery-*`
 artifact for 14 days. An output-only publication failure (when state did not
 change) creates no recovery artifact. Reconcile any recovery artifact with the
 current state file before running apply again. Before applying, the workflow
-checks that the consumer's state blob still matches the one in the review.
+checks that every stack's state blob still matches the one in the review.

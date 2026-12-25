@@ -78,7 +78,7 @@ class RuntimeAndConfigTests(unittest.TestCase):
         self.assertEqual(boot.state_age_recipient, expected_recipient)
         self.assertEqual(boot.state_identities, secret)
         self.assertEqual(len(boot.saved_plans_master), 44)
-        plan_key = run_plan_key(boot.saved_plans_master, "123", "7", "a" * 40)
+        plan_key = run_plan_key(boot.saved_plans_master, "123", "7", "a" * 40, "default")
         self.assertEqual(len(plan_key), 44)
         self.assertNotEqual(plan_key, boot.saved_plans_master)
         # A rotation adds the previous identity for decryption; recipient and plan key follow the current one.

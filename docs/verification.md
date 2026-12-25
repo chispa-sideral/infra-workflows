@@ -33,7 +33,8 @@ Native tests exercise the broker (token verification, release policy,
 the one-shot lease, grants read from a target's signed scope with real SSH
 signatures, and its Cloud KMS, Cloud Storage and GitHub requests against
 a fake transport), the workflow's broker client and pinned broker location,
-brokered key derivation, state-repository
+brokered key derivation, the adapter contract (several stacks of stub tools
+through the real preview, approval and apply), state-repository
 `config/` loading and pinning, `run_identity` provenance, the encrypted saved
 plan, the state writer's read/publication/recovery behavior (with 1, 2, and 3
 recipients, including self-managed state repositories), Tailscale OIDC

@@ -33,7 +33,7 @@ def binary(directory):
 
 
 def encrypt_recovery(executable, raw, recipients):
-    """Keep a recoverable snapshot even when a provider schema cannot be loaded."""
+    """Encrypt any bytes whole: a recovery snapshot, an export, or a state or plan without its own encryption."""
     from .contracts import require
 
     result = subprocess.run(
@@ -59,12 +59,8 @@ def encrypt_recovery(executable, raw, recipients):
     return result.stdout
 
 
-def decrypt_json(executable, ciphertext, identity):
-    """Decrypt a SOPS-encrypted JSON config file using an age identity."""
-    from .contracts import require
-
-    require(isinstance(ciphertext, bytes) and 0 < len(ciphertext) <= 131072, "encrypted config missing or oversized")
-    result = subprocess.run(
+def _decrypt(executable, ciphertext, identity, output_type):
+    return subprocess.run(
         [
             str(executable),
             "--config",
@@ -73,7 +69,7 @@ def decrypt_json(executable, ciphertext, identity):
             "--input-type",
             "json",
             "--output-type",
-            "json",
+            output_type,
             "/dev/stdin",
         ],
         input=ciphertext,
@@ -81,6 +77,23 @@ def decrypt_json(executable, ciphertext, identity):
         env={"SOPS_AGE_KEY": identity},
         timeout=60,
     )
+
+
+def decrypt_recovery(executable, ciphertext, identity):
+    """The exact bytes `encrypt_recovery` was given."""
+    from .contracts import require
+
+    result = _decrypt(executable, ciphertext, identity, "binary")
+    require(result.returncode == 0, "could not decrypt SOPS document")
+    return result.stdout
+
+
+def decrypt_json(executable, ciphertext, identity):
+    """Decrypt a SOPS-encrypted JSON config file using an age identity."""
+    from .contracts import require
+
+    require(isinstance(ciphertext, bytes) and 0 < len(ciphertext) <= 131072, "encrypted config missing or oversized")
+    result = _decrypt(executable, ciphertext, identity, "json")
     require(result.returncode == 0, "could not decrypt SOPS config")
     try:
         return json.loads(result.stdout)
