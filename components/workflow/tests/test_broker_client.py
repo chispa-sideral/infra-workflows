@@ -169,7 +169,7 @@ class CallTests(unittest.TestCase):
                 raise
 
     def test_google_admits_the_caller_and_the_broker_receives_the_raw_job_token(self):
-        answer = {
+        answer: dict = {
             "state_repository": "tenant/infra-state",
             "config_commit": "c" * 40,
             "state_token": "state-token-value",
@@ -177,8 +177,9 @@ class CallTests(unittest.TestCase):
             "state_age_key": "state-identity-value",
             "previous_state_age_key": "previous-identity-value",
             "github_provider_token": "provider-token-value",
+            "issued": {"erp": {"login": "issued-login", "api_key": "issued-key-value"}},
         }
-        with patch("builtins.print"):
+        with patch("builtins.print") as printed, patch.dict(redaction.os.environ, GITHUB_ACTIONS="true"):
             grant, audiences, (exchange, identity, request) = self.call(answer)
         self.assertEqual(grant, answer)
         self.assertEqual(audiences, ["https://iam.googleapis.com/" + PROVIDER, "broker-audience"])
@@ -207,8 +208,17 @@ class CallTests(unittest.TestCase):
                 {"github_provider": True},
             ),
         )
-        leaked = " ".join(["federated-access-token", "google-identity-token", *list(answer.values())[2:]])
+        leaked = " ".join(
+            [
+                "federated-access-token",
+                "google-identity-token",
+                *list(answer.values())[2:-1],
+                "issued-login",
+                "issued-key-value",
+            ]
+        )
         self.assertEqual(set(redaction.redacted(leaked).split()), {redaction.REDACTED})
+        printed.assert_any_call("::add-mask::issued-key-value", flush=True)
 
     def test_a_job_without_the_oidc_capability_sends_nothing(self):
         for env in [{}, {"ACTIONS_ID_TOKEN_REQUEST_URL": OIDC["ACTIONS_ID_TOKEN_REQUEST_URL"]}]:
@@ -223,6 +233,9 @@ class CallTests(unittest.TestCase):
             "no repository": {"state_token": "state-token-value"},
             "multi-line value": good | {"config_age_key": "line\nbreak"},
             "nested value": good | {"config_age_key": {"value": "x"}},
+            "issued list": good | {"issued": ["x"]},
+            "issued value": good | {"issued": {"erp": "x"}},
+            "issued number": good | {"issued": {"erp": {"api_key": 1}}},
         }.items():
             with (
                 self.subTest(name),

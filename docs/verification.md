@@ -26,12 +26,18 @@ same suite runs the `github-token` action's own code in `node` against the
 broker through a loopback relay, requires the broker and the workflow to reach
 the same verdict on a corpus of scope documents (each holds its own copy of
 the rules), and requires the action to trust exactly the broker locations the
-workflow release lists. The action's own tests run with `node --test` on a
+workflow release lists. It also runs the Python of the
+[Odoo action and cron](../components/odoo/job-keys.mjs) behind the broker,
+against a small stand-in for Odoo's `env`: the stand-in cannot show how Odoo
+caches credentials or checks access, so after changing that module deploy it
+with stateman to a disposable multi-worker Odoo 18 and confirm that a used key
+stops working after a revoke and after the scheduled cron. The `github-token` action's own tests run with `node --test` on a
 fake network: the requests it sends, the order in which a token is masked,
 saved and returned, what it prints on a refusal, and its post-step revocation.
 Native tests exercise the broker (token verification, release policy,
-the one-shot lease, grants read from a target's signed scope with real SSH
-signatures, and its Cloud KMS, Cloud Storage and GitHub requests against
+the one-shot lease, grants and stacks read from a signed scope with real SSH
+signatures, issued credentials through a stub issuer, a guard that keeps the
+core free of any specific issuer, each issuer module on its own, and its Cloud KMS, Cloud Storage and GitHub requests against
 a fake transport), the workflow's broker client and pinned broker location,
 brokered key derivation, the adapter contract (several stacks of stub tools
 through the real preview, approval and apply), state-repository

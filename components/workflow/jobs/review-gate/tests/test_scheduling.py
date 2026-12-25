@@ -260,10 +260,17 @@ class SchedulingTests(unittest.TestCase):
                 self.assertEqual(
                     (revoke["uses"], revoke["if"]), ("$/components/workflow/jobs/github-provider", "always()")
                 )
-                self.assertEqual(revoke["with"], {"revoke": "true"})
+                # Only the jobs that may hold a stack's login ask the broker again, to end what it issued.
+                operation = name in {"plans-preview", "apply"}
+                self.assertEqual(revoke["with"], {"revoke": "true"} | ({"allow-provider": "true"} if operation else {}))
                 self.assertTrue(revoke["continue-on-error"])
                 self.assertEqual(revoke["env"]["INFRA_STATE_TOKEN"], "${{ steps.github-provider.outputs.state-token }}")
-                self.assertNotIn("INFRA_BROKER", revoke["env"])
+                location = {name: revoke["env"].get(name) for name in logins[0]["env"]}
+                self.assertEqual(location, logins[0]["env"] if operation else dict.fromkeys(location))
+                holders = [s for s in job["steps"] if "INFRA_ISSUED" in s.get("env", {})]
+                self.assertEqual([s["id"] for s in holders], [name.removeprefix("plans-")] if operation else [])
+                for step in holders:
+                    self.assertEqual(step["env"]["INFRA_ISSUED"], "${{ steps.github-provider.outputs.issued }}")
         action = yaml.load(
             (root / "components/workflow/jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader
         )
@@ -273,7 +280,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(bootstrap["if"], "inputs.revoke != 'true'")
         self.assertTrue(bootstrap["run"].endswith('prepare.py" bootstrap'))
         self.assertTrue(steps[-1]["run"].endswith('prepare.py" revoke'))
-        self.assertEqual(steps[-1]["if"], "inputs.revoke == 'true'")
+        self.assertEqual(steps[-1]["if"], "always() && inputs.revoke == 'true'")
         # Revocation runs with what the bootstrap step installed and never repeats the setup.
         self.assertEqual(steps[0]["if"], "inputs.revoke != 'true'")
         for path in [

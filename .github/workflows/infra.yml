@@ -156,13 +156,17 @@ jobs:
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
           INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
+          INFRA_ISSUED: ${{ steps.github-provider.outputs.issued }}
           INFRA_PROJECT_INPUTS: ${{ secrets.project-inputs }}
       - if: always()
         uses: $/components/workflow/jobs/github-provider
         continue-on-error: true
         with:
           revoke: 'true'
+          allow-provider: 'true'
         env:
+          INFRA_BROKER: ${{ inputs.broker }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
           INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
   scope-gate:
@@ -268,13 +272,17 @@ jobs:
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
           INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
+          INFRA_ISSUED: ${{ steps.github-provider.outputs.issued }}
           INFRA_PROJECT_INPUTS: ${{ secrets.project-inputs }}
       - if: always()
         uses: $/components/workflow/jobs/github-provider
         continue-on-error: true
         with:
           revoke: 'true'
+          allow-provider: 'true'
         env:
+          INFRA_BROKER: ${{ inputs.broker }}
+          INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
           INFRA_STATE_TOKEN: ${{ steps.github-provider.outputs.state-token }}
           INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
   report:

@@ -296,6 +296,25 @@ class CloudTests(unittest.TestCase):
         )
         self.assertEqual(self.scope("release/2.x"), (b"scope bytes", b"signature bytes"))
 
+    def test_a_pull_request_head_is_the_second_parent_of_its_merge_commit(self):
+        url = cloud.GITHUB + "repos/tenant/project/git/commits/" + COMMIT
+        parents = [{"sha": ROOT_TREE}, {"sha": CONFIG_TREE}]
+        self.answers[("GET", url)] = (200, {"sha": COMMIT, "parents": parents})
+        self.assertEqual(self.cloud.merged_head("reader", "tenant/project", COMMIT), CONFIG_TREE)
+        for answer, refusal in [
+            ((404, {}), (403, "scope")),
+            ((200, {"parents": parents[:1]}), (403, "scope")),
+            ((200, {"parents": [*parents, {"sha": COMMIT}]}), (403, "scope")),
+            ((500, {}), (502, "upstream")),
+            ((200, {}), (502, "upstream")),
+            ((200, {"parents": [parents[0], CONFIG_TREE]}), (502, "upstream")),
+            ((200, {"parents": [parents[0], {"sha": "main"}]}), (502, "upstream")),
+        ]:
+            self.answers[("GET", url)] = answer
+            with self.subTest(answer=answer), self.assertRaises(Denied) as denied:
+                self.cloud.merged_head("reader", "tenant/project", COMMIT)
+            self.assertEqual((denied.exception.status, denied.exception.category), refusal)
+
     def test_a_branch_or_tree_that_holds_no_ordinary_scope_pair_is_refused_as_the_repositorys_fact(self):
         entry = {"path": "scope.md", "mode": "100644", "type": "blob", "size": 11, "sha": blob_id(b"scope bytes")}
         signature = entry | {"path": "scope.md.sig", "size": 15, "sha": blob_id(b"signature bytes")}
