@@ -48,7 +48,7 @@ SCRIPT = """\
 from ansible.module_utils.basic import AnsibleModule
 AnsibleModule({}, supports_check_mode=True).exit_json(changed=True, msg="skipped, running in check mode")
 """
-LOGIN, INPUT, NUMBER = "login {{ 3 + 3 }} password", 'it\'s "{{ 3 + 3 }}" password', 8812345678
+LOGIN, INPUT, NUMBER = "login {{ 3 + 3 }} password", 'it\'s "{{ 3 + 3 }}"\tpassword', 8812345678
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -293,8 +293,12 @@ class ToolTests(unittest.TestCase):
         counts = dict.fromkeys(["failures", "unreachable", "ignored", "rescued"], 0)
         report["stats"] = {"dc": counts}
         self.assertFalse(ansible_ad.Run(json.dumps(report), "/stack").failed)
-        report["stats"] = {"dc": counts | {"failures": None}}
+        report["stats"] = {"dc": counts | {"ignored": 1}}
         self.assertTrue(ansible_ad.Run(json.dumps(report), "/stack").failed)
+        for malformed in (None, False, 0.0, "0"):
+            report["stats"] = {"dc": counts | {"failures": malformed}}
+            with self.subTest(malformed), self.assertRaises(ValueError):
+                ansible_ad.Run(json.dumps(report), "/stack")
 
     def test_an_input_key_cannot_carry_a_template_and_is_not_quoted(self):
         with self.assertRaises(Rejected) as refusal:

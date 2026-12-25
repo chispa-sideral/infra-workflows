@@ -104,12 +104,12 @@ def protect_credentials(credentials):
 def forms(secret):
     """The value as it may appear quoted in a provider's response body."""
     escaped = json.dumps(secret)[1:-1]
-    # As Python prints a string inside a list or mapping, which is how Ansible's messages quote values.
-    python = secret.replace("\\", "\\\\")
     return {
         secret,
-        python,
-        python.replace("'", "\\'"),
+        # As Python prints a string inside a list or mapping, which is how Ansible's messages quote values:
+        # by itself, and in the single quotes that a double quote around it forces.
+        repr(secret)[1:-1],
+        repr('"' + secret)[2:-1],
         escaped,
         json.dumps(escaped)[1:-1],
         escaped.replace("/", "\\/"),

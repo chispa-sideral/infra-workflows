@@ -72,8 +72,8 @@ def mode_dependence(body):
     return None
 
 
-def forbidden(path):
-    """What makes this file or directory inadmissible in a stack, None if nothing does."""
+def forbidden(directory, path):
+    """What makes this file or directory inadmissible in the stack, None if nothing does."""
     if path.is_dir():
         return "plugins or collections" if path.name in PLUGIN_DIRECTORIES or path.name.endswith("plugins") else None
     if path.name == "ansible.cfg":
@@ -84,7 +84,9 @@ def forbidden(path):
     if b"$ANSIBLE_VAULT;" in body:
         return "Ansible Vault data"
     # A variable file is named after its host, so its suffix may be a domain's.
-    readable = path.suffix.lower() in YAML_SUFFIXES or not VARIABLE_DIRECTORIES.isdisjoint(path.parts)
+    readable = path.suffix.lower() in YAML_SUFFIXES or not VARIABLE_DIRECTORIES.isdisjoint(
+        path.relative_to(directory).parts
+    )
     return mode_dependence(body) if readable else None
 
 
@@ -168,12 +170,11 @@ class Run:
                     hosts.add(host)
                     self._add(f"{host}: {record['task']['name']}", record["task"]["path"], result, directory)
         # Ansible's own counts, which include what `ignore_errors` or `rescue` kept out of the exit code.
-        # A host that ran something and has no counts makes the result unreadable.
-        self.failed = any(
-            report["stats"][host][name] != 0
-            for host in hosts
-            for name in ("failures", "unreachable", "ignored", "rescued")
-        )
+        names = ("failures", "unreachable", "ignored", "rescued")
+        counts = [report["stats"][host][name] for host in hosts for name in names]
+        if not all(type(count) is int for count in counts):
+            raise ValueError("a host without its result counts")
+        self.failed = any(counts)
 
     def _add(self, address, path, result, directory):
         task = {"type": result["action"], "source": path.removeprefix(f"{directory}/")}
@@ -232,7 +233,7 @@ class MicrosoftAD(Adapter):
         )
         require((directory / "inventory.yml").is_file(), "an ansible.microsoft.ad stack needs inventory.yml")
         for path in sorted(directory.rglob("*")):
-            problem = forbidden(path)
+            problem = forbidden(directory, path)
             require(
                 problem is None,
                 f"an ansible.microsoft.ad stack must not contain {problem}: {path.relative_to(directory)}",
