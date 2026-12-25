@@ -9,9 +9,9 @@ export const CRON = 'infra_workflows.job_key_cron';
 // Only keys with this prefix are ever deleted.
 const PREFIX = 'infra-workflows job ';
 // A managed job runs for at most 45 minutes. Odoo keeps accepting an expired key it has cached until
-// the next cron run, so lifetime and interval together stay within an hour.
+// the next cron run, and its scheduler can start that a minute or more late: together within an hour.
 const LIFETIME_MINUTES = 50;
-const CRON_MINUTES = 10;
+const CRON_MINUTES = 5;
 
 const actionCode = (brokerUserId) => `
 # Mints and revokes the Odoo key of one infra-workflows job. Managed by infra-workflows; do not edit.

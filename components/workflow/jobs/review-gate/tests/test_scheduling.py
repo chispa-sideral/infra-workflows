@@ -280,7 +280,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(bootstrap["if"], "inputs.revoke != 'true'")
         self.assertTrue(bootstrap["run"].endswith('prepare.py" bootstrap'))
         self.assertTrue(steps[-1]["run"].endswith('prepare.py" revoke'))
-        self.assertEqual(steps[-1]["if"], "inputs.revoke == 'true'")
+        self.assertEqual(steps[-1]["if"], "always() && inputs.revoke == 'true'")
         # Revocation runs with what the bootstrap step installed and never repeats the setup.
         self.assertEqual(steps[0]["if"], "inputs.revoke != 'true'")
         for path in [

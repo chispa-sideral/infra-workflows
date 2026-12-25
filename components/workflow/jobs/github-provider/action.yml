@@ -59,8 +59,9 @@ runs:
         audience: ${{ steps.tailscale.outputs.audience }}
         tags: ${{ steps.tailscale.outputs.tags }}
         args: ${{ steps.tailscale.outputs.args }}
-    # The broker's tokens would otherwise stay valid for an hour after the job.
-    - if: inputs.revoke == 'true'
+    # The broker's tokens would otherwise stay valid for an hour after the job. Without `always()` a
+    # cancellation that arrives during this step would stop it.
+    - if: always() && inputs.revoke == 'true'
       shell: bash
       env:
         INFRA_ALLOW_PROVIDER: ${{ inputs.allow-provider }}

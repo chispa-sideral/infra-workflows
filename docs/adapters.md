@@ -117,7 +117,7 @@ resource changes from `preview.stacks[*].preview.effects.resources` in the
 verification input.
 
 With one declared stack the script receives that stack's `env` or `oidc` login
-variables. With several it receives no provider login, so it never holds a
+variables, and [this job's Odoo key](#the-odoo-login) when it is an `odoo` stack. With several it receives no provider login, so it never holds a
 combined set of write credentials. It never receives project inputs. Evidence
 that contains a login of any stack or a project input of 8 characters or more
 is refused, also when the value is not secret, such as a region name.

@@ -635,12 +635,12 @@ class OdooKeyTests(unittest.TestCase):
         self.assertEqual((key["user_id"], key["scope"]), (7, None))
         self.assertTrue(key["name"].endswith(" 9001"))
         remaining = key["expiration_date"] - datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-        # Longer than the longest managed job; with the cron's interval at most an hour.
+        # Longer than the longest managed job. With the cron's interval, and what Odoo's scheduler may
+        # be late (it polls every 60 to 69 seconds), at most an hour.
         self.assertGreater(remaining, datetime.timedelta(minutes=45))
         self.assertEqual((self.odoo.cron["interval_type"], self.odoo.cron["active"]), ("minutes", True))
-        self.assertLessEqual(
-            remaining + datetime.timedelta(minutes=self.odoo.cron["interval_number"]), datetime.timedelta(hours=1)
-        )
+        late = datetime.timedelta(minutes=self.odoo.cron["interval_number"] + 2)
+        self.assertLessEqual(remaining + late, datetime.timedelta(hours=1))
         self.step(prepare.prepare_bootstrap, check="90010")
         self.step(prepare.revoke_tokens)
         self.assertEqual([name.split()[-1] for name in self.names()], ["90010"])

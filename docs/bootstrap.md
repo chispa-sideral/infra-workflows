@@ -42,7 +42,7 @@ git push -u origin state
    The broker mints every state-repository token from it, read-only except for
    `apply`, so no separate state-reader App is needed.
 2. **Org Provider App** (only when consumers use the `integrations/github`
-   OpenTofu provider, or a repository
+   OpenTofu provider or have an [`odoo` stack](#odoo-job-keys), or a repository
    [grants tokens to other repositories](broker.md#tokens-for-another-repository)):
    register a private GitHub App, installed on those repositories and
    **never** on `OWNER/infra-state`.
@@ -52,9 +52,12 @@ git push -u origin state
      the consumer repositories.
    - For grants: `Contents: Read` and every permission a grant releases,
      installed on each repository that declares `grants`.
+   - For `odoo` stacks: `Contents: Read`, installed on each consumer that has
+     one, so that the broker can read its signed scope. The state repository's
+     own `odoo` stack does not need the App.
 
-   A tenant with only one of the two uses registers the App with that use's
-   permissions alone.
+   Register the App with the permissions of the uses the tenant has, and no
+   others.
 3. **Give the broker operator a private key of each App**: generate one in
    the App's settings for this purpose. The operator
    [imports it into Cloud KMS](broker.md#deploy) and records the App's Client
@@ -242,11 +245,30 @@ They ship with this project as a `@godoo-dev/stateman` module,
    ```
 3. **First deployment, by hand.** The broker cannot mint until the action
    exists. A tenant administrator runs stateman once with an existing Odoo
-   administrator login, from a machine that may hold it:
+   administrator login, from a machine that may hold it. With Node.js 24, work
+   in a copy of the stack directory outside the repository, so that nothing
+   below is committed:
    ```sh
-   npx stateman plan infra/odoo --connection CONNECTION_MODULE --journal "$PWD/recovery.json" --out plan.json
-   npx stateman apply plan.json --connection CONNECTION_MODULE --journal "$PWD/recovery.json"
-   npx stateman drift infra/odoo --connection CONNECTION_MODULE --journal "$PWD/recovery.json"
+   mkdir odoo-setup && cd odoo-setup
+   cp -r PATH_TO_INFRA_STATE/infra/odoo resources
+   npm init --yes && npm install @godoo-dev/stateman@0.4.3
+   ```
+   Write `connection.mjs` there. The client reads the login from the
+   environment:
+   ```js
+   import { createClient } from '@godoo-dev/client';
+   import { createConnection } from '@godoo-dev/stateman';
+
+   export default createConnection(await createClient(), { url: process.env.ODOO_URL });
+   ```
+   Then plan, read `plan.json`, and apply it:
+   ```sh
+   export ODOO_URL=https://ODOO_HOST ODOO_DB=ODOO_DATABASE ODOO_USER=ADMINISTRATOR_LOGIN
+   read -rs ODOO_PASSWORD && export ODOO_PASSWORD
+   npx stateman plan resources --connection ./connection.mjs --journal "$PWD/recovery.json" --out plan.json
+   npx stateman apply plan.json --connection ./connection.mjs --journal "$PWD/recovery.json"
+   npx stateman drift resources --connection ./connection.mjs --journal "$PWD/recovery.json"
+   unset ODOO_PASSWORD
    ```
    `drift` must exit `0`. Check in Odoo that the scheduled action
    "infra-workflows: remove expired job keys" is active, and note the record ID

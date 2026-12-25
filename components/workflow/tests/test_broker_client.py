@@ -177,8 +177,9 @@ class CallTests(unittest.TestCase):
             "state_age_key": "state-identity-value",
             "previous_state_age_key": "previous-identity-value",
             "github_provider_token": "provider-token-value",
+            "odoo_api_key": "odoo-key-value",
         }
-        with patch("builtins.print"):
+        with patch("builtins.print") as printed, patch.dict(redaction.os.environ, GITHUB_ACTIONS="true"):
             grant, audiences, (exchange, identity, request) = self.call(answer)
         self.assertEqual(grant, answer)
         self.assertEqual(audiences, ["https://iam.googleapis.com/" + PROVIDER, "broker-audience"])
@@ -209,6 +210,7 @@ class CallTests(unittest.TestCase):
         )
         leaked = " ".join(["federated-access-token", "google-identity-token", *list(answer.values())[2:]])
         self.assertEqual(set(redaction.redacted(leaked).split()), {redaction.REDACTED})
+        printed.assert_any_call("::add-mask::odoo-key-value", flush=True)
 
     def test_a_job_without_the_oidc_capability_sends_nothing(self):
         for env in [{}, {"ACTIONS_ID_TOKEN_REQUEST_URL": OIDC["ACTIONS_ID_TOKEN_REQUEST_URL"]}]:

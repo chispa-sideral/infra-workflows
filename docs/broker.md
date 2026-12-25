@@ -238,7 +238,7 @@ answer never arrived.
 **When revocation does not happen.** A lost runner, an unreachable broker or
 Odoo, or a bootstrap that is cancelled and finishes minting after the cleanup
 leaves a key behind. It expires 50 minutes after it was minted, and a cron in
-Odoo runs every 10 minutes to delete expired keys and clear Odoo's credential
+Odoo runs every 5 minutes to delete expired keys and clear Odoo's credential
 cache. Odoo keeps accepting an expired or deleted key it has cached until that
 happens, so a key that is left behind stops working within an hour only while
 the cron runs on time. If the cron is disabled or fails, such a key can work
