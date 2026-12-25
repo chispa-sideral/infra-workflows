@@ -11,12 +11,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from infra_workflow import execution, redaction, runtime, state_codec
+from infra_workflow import execution, redaction, runtime, sops, state_codec
 from infra_workflow.config import TenantConfig
 from infra_workflow.contracts import Rejected, encoded, sha256
 from infra_workflow.git_state import GitState
 from infra_workflow.opentofu import ToolFailure, command, plan_encryption
-from tests import sops_tool
 
 apply = import_module("jobs.apply.scripts.apply")
 
@@ -63,7 +62,7 @@ class ExecutionTests(unittest.TestCase):
         pairs = [age_keypair() for _ in range(3)]
         self.secrets = [pair[0] for pair in pairs]
         self.recipients = [pair[1] for pair in pairs]
-        exe = sops_tool.executable()
+        exe = shutil.which("sops") or sops.binary(self.root)
         self.mock("infra_workflow.execution.sops.binary", return_value=exe)
         self.mock(
             "infra_workflow.execution.GitState",

@@ -10,9 +10,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from infra_workflow import reencrypt, state_codec as codec
+from infra_workflow import reencrypt, sops, state_codec as codec
 from infra_workflow.contracts import Rejected
-from tests import sops_tool
 
 STATE = {
     "version": 4,
@@ -60,7 +59,7 @@ class ReencryptTests(unittest.TestCase):
         area = tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
         self.area = Path(area.name)
-        self.executable = sops_tool.executable()
+        self.executable = shutil.which("sops") or str(sops.binary(self.area / "bin"))
         path = mock.patch.dict(os.environ, PATH=f"{Path(self.executable).parent}{os.pathsep}{os.environ['PATH']}")
         path.start()
         self.addCleanup(path.stop)
