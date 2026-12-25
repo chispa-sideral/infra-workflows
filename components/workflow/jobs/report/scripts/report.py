@@ -135,8 +135,11 @@ def resource_result(stack, stateful):
         return f"{len(resources)} managed resources remain."
     if stack["readback"] != "succeeded":
         return "what it changed is unknown."
-    changes = [resource for resource in resources if resource["actions"] != ["no-op"]]
-    return f"{len(changes)} of {len(resources)} task results are changes."
+    changes = sum(resource["actions"] == ["update"] for resource in resources)
+    failures = sum(resource["actions"] == ["failed"] for resource in resources)
+    return f"{changes} of {len(resources)} task results are changes" + (
+        f", {failures} failed with unknown effect." if failures else "."
+    )
 
 
 def result_rows(actual):

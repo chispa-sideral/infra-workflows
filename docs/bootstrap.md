@@ -150,7 +150,8 @@ reads the file fails on a selected profile that breaks these rules.
 ### Active Directory logins
 
 An [`ansible.microsoft.ad`](adapters.md#the-ansiblemicrosoftad-adapter) stack
-logs in to a domain controller over PSRP with two domain accounts: one that can
+logs in over PSRP, to a domain controller or to a domain member that has the
+ActiveDirectory PowerShell module, with two domain accounts: one that can
 only read, for preview, and one that can write in the managed organizational
 unit, for apply. Give both phase files the same key and variable names, each
 with its own account:
@@ -165,29 +166,34 @@ with its own account:
 
 The key and the names are your choice; the consumer's signed scope lists the
 key and its inventory reads the variables. A stack that lists it with an `oidc`
-or token-file profile is refused. Any consumer of the tenant whose
-signed scope lists a shared key receives it. When only one may manage the directory, leave the key out and have
-that consumer pass the login through
-[`project-inputs`](adapters.md#project-exclusive-secret-inputs); preview and
-apply then share one account, so the preview is no longer read-only.
+or token-file profile is refused. Any consumer of the tenant whose signed scope
+lists a shared key receives it. Do not pass a directory login through
+[`project-inputs`](adapters.md#project-exclusive-secret-inputs): preview and
+apply receive the same inputs, so preview would hold the write account.
 
 On the domain, as its administrator:
 
-1. **Transport:** give the domain controller an HTTPS listener for WinRM (port
+1. **Transport:** give that Windows host an HTTPS listener for WinRM (port
    5986) with a certificate the runner can validate. For a private authority,
    commit its public certificate to the stack and set `ansible_psrp_ca_cert`
    in the inventory; do not turn validation off. Restrict the port to the
    runners' network, such as the [Tailscale](#tailscale-connectivity) tags.
-2. **Both accounts:** ordinary domain users, members of the built-in
-   `Remote Management Users` group, which admits them to PowerShell remoting on
-   the domain controllers without administrator rights. NTLM must be allowed
-   for them, so keep them out of `Protected Users`.
+2. **Both accounts:** ordinary domain users, members of the host's built-in
+   `Remote Management Users` group, which the default PowerShell endpoint admits
+   without administrator rights. On a domain controller that group covers every
+   domain controller. If the endpoint's permissions were changed, admit both
+   accounts there (`Set-PSSessionConfiguration`), and check with
+   `Enter-PSSession` that each can connect. The documented setup uses NTLM, so
+   keep both accounts out of `Protected Users`.
 3. **Preview:** no other group and no delegated right. A domain user can read
    most of the directory, which is enough for a preview. Check that
    `ms-DS-MachineAccountQuota` is `0`: its default lets every domain user add
    computers.
 4. **Apply:** delegate the managed organizational unit only, for the object
-   classes the playbook manages. For users and groups:
+   classes and rights the playbook needs. This example lets the account create
+   and delete users and groups there, and gives it full control (`GA`) of those
+   users and groups, including their passwords and permissions. Grant less when
+   the playbook does less:
 
    ```powershell
    $ou = "OU=Managed,DC=example,DC=com"
@@ -196,10 +202,6 @@ On the domain, as its administrator:
    ```
 
    Never use a member of `Domain Admins` or another protected group.
-
-Connect to a domain controller itself. From another Windows host an NTLM
-session cannot log in to the directory a second time, so each task would need
-its own `domain_username` and `domain_password`.
 
 Before relying on it, run the stack against a test organizational unit: the
 preview must show the change, the preview account must be refused when it tries

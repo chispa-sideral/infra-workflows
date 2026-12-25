@@ -33,7 +33,13 @@ MODE_VARIABLE = re.compile(r"\bansible_(?:check|diff)_mode\b")
 
 # Why a task or loop item may be skipped in preview: its condition, not check mode, decided it.
 CONDITIONAL_SKIPS = {"Conditional result was False", "No items in the list"}
-# These report that check mode skipped them only in a message, which `no_log` hides.
+# How the pinned modules and actions say that check mode kept them from running.
+MODE_SKIP = re.compile(
+    r"not support check mode|check mode (?:is )?not "
+    r"|would have run if not in check mode|skipped, running in check mode",
+    re.IGNORECASE,
+)
+# These say so in the message alone, which `no_log` hides.
 SCRIPT_ACTIONS = {"command", "shell", "win_powershell"}
 ADVISORY = (
     "Advisory preview: Ansible saves no plan. Apply runs the reviewed playbook again, on the directory as it then is."
@@ -114,11 +120,11 @@ def scrubbed(value):
 
 
 def loop_items(result):
-    """The results of a loop's items, empty for a task without a loop and for one that `no_log` hides."""
+    """The results of a loop's items, empty for a task without a loop. Under `no_log` they keep only their flags."""
     items = result.get("results")
-    if "censored" in result or not isinstance(items, list):
+    if not isinstance(items, list):
         return []
-    return [item for item in items if isinstance(item, dict) and "ansible_loop_var" in item]
+    return [item for item in items if isinstance(item, dict) and ("ansible_loop_var" in item or "censored" in item)]
 
 
 def unchecked(result):
@@ -129,7 +135,7 @@ def unchecked(result):
     if "censored" in result:
         return bool(result.get("skipped")) or result["action"].rsplit(".", 1)[-1] in SCRIPT_ACTIONS
     items = loop_items(result)
-    if any("check mode" in str(part.get("msg", "")).lower() for part in [result, *items]):
+    if any(MODE_SKIP.search(str(part.get("msg", ""))) for part in [result, *items]):
         return True
     return bool(result.get("skipped")) and any(
         part.get("skip_reason") not in CONDITIONAL_SKIPS for part in items or [result]

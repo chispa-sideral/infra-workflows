@@ -101,6 +101,28 @@ all:
       ansible_password: "{{ lookup('ansible.builtin.env', 'AD_PASSWORD', default=undef()) }}"
 ```
 
+```yaml
+# infra/ad/playbook.yml
+- hosts: dc
+  gather_facts: false
+  module_defaults:
+    group/microsoft.ad.domain:
+      domain_username: "{{ ansible_user }}"
+      domain_password: "{{ ansible_password }}"
+  tasks:
+    - name: Engineering group
+      microsoft.ad.group:
+        name: Engineering
+        path: OU=Managed,DC=example,DC=com
+        scope: global
+```
+
+An NTLM session cannot pass its login on to the directory, so the modules need
+it a second time; `module_defaults` gives it to `user`, `group`, `computer`,
+`ou`, `object`, `object_info` and `service_account`. Other modules take the same
+two options on the task, or `become`; see the collection's
+[authentication guide](https://github.com/ansible-collections/microsoft.ad/blob/1.12.1/docs/docsite/rst/guide_ad_module_authentication.rst).
+
 The tenant administrator chooses the provider key and the variable names in
 [Active Directory logins](bootstrap.md#active-directory-logins). Preview gets
 the read-only account and apply the one with write access. `default=undef()`
@@ -111,8 +133,9 @@ stops the run when the login is missing; without it the password would be empty.
 separate variable for each could override reviewed ones, such as a host's
 address. Ansible does not evaluate `{{ }}` inside an input.
 
-Only NTLM works. The Python packages Kerberos needs are not part of this
-release, so an account or domain that refuses NTLM cannot be managed yet.
+NTLM is the documented login. The Python packages that Kerberos and CredSSP need
+are not part of this release, so a domain that refuses NTLM cannot be managed
+yet.
 
 ### The preview is advisory
 
@@ -126,8 +149,9 @@ The preview fails, and nothing is approved, when it cannot show an effect:
 
 - a task failed or a host was unreachable, also when `ignore_errors` or
   `rescue` handled it. Use `failed_when` for a result that is no failure;
-- a task does not support check mode, such as `win_command`, `win_shell`, `raw`
-  or a `win_powershell` script without `SupportsShouldProcess`;
+- a task does not run in check mode, such as `command`, `shell`, `win_command`,
+  `win_shell`, `raw` or a `win_powershell` script without
+  `SupportsShouldProcess`;
 - a task with `no_log` was skipped, or is a `command`, `shell` or
   `win_powershell` task: `no_log` hides why it was skipped.
 
@@ -143,9 +167,11 @@ arguments, facts, registered values and command output stay in the job. Logins
 and project inputs of 8 characters or more are removed from names, diffs and
 errors, in the form in which the stack received them. A value the playbook
 derives from one, such as a hash, is not recognized: set `no_log` on that task.
-A changed task without a diff is reported as such.
+A changed task without a diff is reported as such, and items of a `no_log` loop
+are numbered.
 
-The report counts task results that are changes. The stack has no outputs and
+The report counts the task results that are changes and those that failed, whose
+effect is unknown. The stack has no outputs and
 no `exports`.
 
 ## Shared vs. consumer-owned providers
