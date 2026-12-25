@@ -150,11 +150,12 @@ class StructureTests(Case):
         accepted = [
             ["main.ts"],
             ["main.mjs", "lib/helper.ts", "content/page.md", "options.json", "tsconfig.json"],
-            ["odoo-resources/main.ts", "odoo-resources/lib/helper.js", "types.d.ts", "options.json"],
+            ["odoo-resources/main.ts", "odoo-resources/lib/helper.js", "types.d.ts", ".tool.mjs", "options.json"],
         ]
         refused = {
             "needs a .ts or .mjs": [
                 ["notes.md"],
+                [".main.ts"],
                 ["main.js"],
                 ["types.d.ts"],
                 ["lib/main.ts"],
@@ -382,9 +383,13 @@ class StatemanTests(Case):
             ("example.mail", "complete"),
             [(receipt["externalId"], receipt["state"]) for receipt in json.loads(applying.state_file.read_bytes())],
         )
-        # No later run may repeat a creation whose outcome the journal leaves open.
+        # No later run may repeat a creation whose outcome the journal leaves open. What a definition prints
+        # does not stand in for the reason.
+        main = self.stack / "main.ts"
+        main.write_text(main.read_text().replace("'printed by a definition'", """'{"results": [1]}'"""))
+        blocked = self.adapter(self.journal(applying))
         with self.assertRaisesRegex(ToolFailure, "RECOVERY_REQUIRED: Uncertain create for example.partner"):
-            self.adapter(self.journal(applying)).preview()
+            blocked.preview()
 
     def test_the_connection_writes_only_in_apply_follows_no_redirect_and_cannot_be_replaced(self):
         # A path mapping of the stack's own; stateman would follow one it found in its working directory.

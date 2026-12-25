@@ -40,11 +40,14 @@ def environment(credentials):
 
 
 def modules(directory):
-    """The modules directly in a directory, without type declarations."""
+    """The modules directly in a directory, without type declarations and the hidden files stateman skips."""
     return [
         path
         for path in directory.iterdir()
-        if path.is_file() and path.suffix in MODULES and not path.name.endswith((".d.ts", ".d.mts"))
+        if path.is_file()
+        and path.suffix in MODULES
+        and not path.name.startswith(".")
+        and not path.name.endswith((".d.ts", ".d.mts"))
     ]
 
 
@@ -197,7 +200,8 @@ class Odoo(Adapter):
             self.env | env,
             allowed=range(256),
         )
-        self.result = document(ran.stdout)
+        # Only apply reports a result there; beside a plan, a definition may print anything.
+        self.result = document(ran.stdout) if name == "apply" else {}
         if ran.returncode:
             details = failure_details(self.result, ran.stderr.decode("utf-8", "replace"))
             raise run_failure(f"stateman {name}", "odoo", ran.returncode, details)
