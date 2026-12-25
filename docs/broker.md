@@ -498,10 +498,13 @@ Then commit the production digest under `refs/tags/v2` and move `v2`.
 ## Rotate keys
 
 - **A repository's state identity:** wrap a new identity with the old one as
-  `previous_age_key` and commit the entry. Jobs then decrypt with either and
+  `previous_age_key` and commit the entry. Wrap the same new identity once
+  more without it and keep that ciphertext: an entry cannot be edited, only
+  replaced. Jobs then decrypt with either and
   encrypt only to the new one. The next `apply` of that repository republishes
   its state, and its exports that use the default recipients, for the new
-  recipient. Then commit the entry again without `previous_age_key`. Let
+  recipient. Then commit the kept ciphertext, the entry without
+  `previous_age_key`. Let
   running workflow runs finish first: a saved plan is encrypted with a key
   derived from the current identity.
 - **The config identity:** with an identity that can already decrypt (normally

@@ -10,7 +10,14 @@ stay long-lived, now wrapped by Cloud KMS. Jobs obtain short-lived credentials f
 release: callers change their workflow, and the tenant administrator and the
 broker operator prepare the tenant first.
 
-**What changes for callers**
+- A tenant administrator follows [migrate a tenant](#migrate-a-tenant).
+- A consumer repository follows
+  [migrate a consumer repository](#migrate-a-consumer-repository), once its
+  administrator says the tenant is ready.
+
+`v1` keeps working for callers that have not moved, on `@v1` and `@stable`.
+
+### What changes for callers
 
 - `infra.yml` no longer takes `secrets.bootstrap`. Pass
   `with: broker: ${{ vars.INFRA_BROKER }}` and call it as
@@ -38,6 +45,9 @@ broker operator prepare the tenant first.
   as an ordered review's. The custom-endpoint Codex path no longer retries
   transient connection errors by itself; use
   [ordered reviewers](bootstrap.md#ordered-reviewers) for fallback.
+- A gate installs an adapter's pinned CLI the first time a reviewer that uses
+  it runs, instead of installing every CLI before the first review. The CLI of
+  a fallback adapter that is never reached is never installed.
 - A run in progress while the state repository's `main` changes stops and
   needs **Re-run all jobs**.
 - A newer infrastructure call for a PR cancels that PR's preview in progress
@@ -54,8 +64,14 @@ broker operator prepare the tenant first.
   describes, has it signed and merges it before moving to `v2`. The same
   section requires an opening "Editing this file" section in every scope. Add
   it the next time the scope is signed; no check looks for it.
+- `tailscale` defaults to `false`, as it has since
+  [`v1.7.1`](#v171--explicit-tailscale-opt-in). A caller that moves to `v2`
+  from an earlier release and relied on the automatic join must pass
+  `tailscale: true`.
 
-**New in `v2`: tokens for another repository.** A repository can let named
+### New in `v2`
+
+**Tokens for another repository.** A repository can let named
 jobs of other repositories, in any organization the broker serves, obtain a
 short-lived least-privilege token for it, with no personal access token,
 deploy key or additional GitHub App.
@@ -79,10 +95,38 @@ deploy key or additional GitHub App.
   installation token works against the container registry across
   organizations is untested; do not rely on `packages` for that yet.
 
-**What does not change:** the scope signature and frontmatter fields apart from
-`grants`, the `.enc.tfstate` format, the saved-plan key derivation, exports,
-`project-age-recipient` and each project's own `INFRA_STATE_AGE_KEY`, Tailscale
-settings, and the tenant's off-host `recovery_recipient`.
+**Offline re-encryption of a state snapshot.** When a repository's state
+identity is lost, an administrator holding another identity that decrypts the
+snapshot, normally the recovery identity, moves it to new recipients with
+`python -m infra_workflow.reencrypt`, without the broker or Cloud KMS. See
+[re-encrypt a state snapshot](broker.md#re-encrypt-a-state-snapshot).
+
+**Broker health check.** The broker answers `GET /health` for post-deploy
+checks and uptime monitoring; see [health check](broker.md#health-check).
+
+### What does not change
+
+The scope signature and frontmatter fields apart from `grants`, the
+`.enc.tfstate` format, exports, `project-age-recipient` and each project's own
+`INFRA_STATE_AGE_KEY`, the tenant's `tailscale` settings, and the tenant's
+off-host `recovery_recipient`.
+
+Saved plans are still encrypted, with a key derived the same way: from the
+state identity the job holds, then per run from the repository ID, the run ID
+and the source commit. Three details differ from `v1`, and none needs action
+beyond finishing `v1` runs first
+([migrate a tenant](#migrate-a-tenant), step 5):
+
+- The state identity is the repository's own, no longer the tenant's shared
+  `state_age_key`, so one repository's jobs cannot derive a sibling's plan
+  keys.
+- OpenTofu stretches that key with 200,000 PBKDF2 iterations, the fewest it
+  accepts, instead of its default. The key is already a derived 256-bit key,
+  so the extra stretching cost run time and added no protection.
+- Only the OpenTofu commands that write or read the saved plan receive the
+  key.
+
+### Migrate a tenant
 
 **What the administrator needs first.** GitHub never returns a secret's value,
 so `INFRA_BOOTSTRAP` itself is not a source of the old keys.
@@ -105,12 +149,13 @@ so `INFRA_BOOTSTRAP` itself is not a source of the old keys.
   [break-glass recovery](broker.md#break-glass-recovery). With none of those
   either, that state cannot be recovered.
 
-**Migrate a tenant** in this order. `v1` callers keep working until they are
-moved in step 5.
+Migrate in this order. `v1` callers keep working until they are moved in
+step 5.
 
 1. Replace any cloud or Tailscale trust rule that matches the managed
    workflow by wildcard (`refs/tags/v*`) with the exact refs in use today
-   (`@refs/tags/v1` or `@refs/tags/stable`) plus `@refs/tags/v2`. A wildcard
+   (`@refs/tags/v1`, `@refs/tags/stable` or an exact version tag a caller
+   pins) plus `@refs/tags/v2`. A wildcard
    also matches `v2-rc`, which only a staging broker with test tenants may
    serve. Then set `recovery_recipient` in `config/settings.json` if the tenant has none,
    add it to `.sops.yaml` and run `sops updatekeys` on every
@@ -118,7 +163,7 @@ moved in step 5.
    the tenant's way to read its data without the broker.
 2. The operator [deploys the broker](broker.md#deploy). For the existing
    State App, and for the App from `config/github-provider.sops.json` (the Org
-   Provider App), generate an **additional** private key in the App's settings
+   Provider App) when the tenant has one, generate an **additional** private key in the App's settings
    and have the operator import that one into Cloud KMS. The keys `v1` uses
    stay valid, so `v1` callers are not affected. The operator registers the
    tenant and publishes the `INFRA_BROKER` value. Set it as an organization
@@ -137,36 +182,47 @@ moved in step 5.
      shared `state_age_key`, or on a personal account that already used a
      per-repository `state_age_key`, that repository's own.
 
+   Wrap each repository's new identity twice while it is at hand: once with
+   `previous_age_key`, the entry to commit now, and once without, the entry
+   step 6 commits. A ciphertext cannot be edited afterwards, and an entry
+   wrapped later around a different identity could not read the state step 6
+   publishes. Neither ciphertext is secret.
+
    While an entry carries the tenant's shared key as `previous_age_key`, that
    repository's planner and executor still hold an identity that decrypts its
    siblings' not-yet-migrated state. Complete steps 5 and 6 for every
    repository without delay.
 5. First, still on `v1`, shorten, sign and merge any scope with more than 6144
-   bytes of prose. Then move each caller to `@v2`: change the `uses:` refs,
-   replace `secrets.bootstrap` with the `broker` input, update the `read-state`
-   inputs and add `id-token: write` to the jobs that call it. Update exact-match OIDC
-   trust rules and runner-group `selected_workflows` that name
-   `@refs/tags/stable` or `@refs/tags/v1`. Finish or cancel `v1` runs of a
-   repository before its first `v2` run: a saved plan from one cannot be applied
-   by the other.
+   bytes of prose. Then move each caller to `@v2` as
+   [migrate a consumer repository](#migrate-a-consumer-repository) describes:
+   change the `uses:` refs, replace `secrets.bootstrap` with the `broker`
+   input, update the `read-state` inputs and add `id-token: write` to the jobs
+   that call it. Before a caller moves, add `@refs/tags/v2` to the
+   exact-match OIDC trust rules and runner-group `selected_workflows` that
+   name the ref it uses today, and keep the old ref until step 7. Before a
+   repository's first `v2` run, let its `v1` runs that can apply finish and
+   cancel only its `v1` previews: a saved plan from one cannot be applied by
+   the other, and a cancelled apply can leave state to
+   [recover](usage.md#failures-and-recovery).
 6. Let each repository apply once on `v2`. That apply republishes its state,
    and exports with default recipients, for its new state identity. Confirm
-   the old recipient is gone from the snapshot, then remove `previous_age_key`
-   from the entry:
+   the old recipient is gone from the snapshot, then replace the entry with
+   the ciphertext step 4 wrapped without `previous_age_key`:
    ```sh
+   git fetch origin state
    git show origin/state:state/SNAPSHOT.enc.tfstate | jq -r '.sops.age[].recipient'
    ```
 7. When no caller uses `v1` any more, retire the static credentials:
    - delete the `INFRA_BOOTSTRAP`, `INFRA_STATE_READER_PRIVATE_KEY` secrets and
      the `INFRA_STATE_READER_CLIENT_ID` variable everywhere they were set;
-   - delete the State-Reader App, and in the settings of the State App and
+   - delete the State-Reader App if the tenant created one, and in the settings of the State App and
      the Org Provider App delete every private key except the one imported
      into Cloud KMS, which revokes the keys `v1` stored in a secret and a
      config file;
    - remove the old recipients from `.sops.yaml`, then run `sops updatekeys`
      and `sops rotate --in-place` on every `config/*.sops.json`, so only the
      new config identity and the recovery identity can read them;
-   - delete `config/github-provider.sops.json`;
+   - delete `config/github-provider.sops.json` if the tenant has it;
    - rotate the credentials inside `config/*.sops.json` (provider logins,
      reviewer tokens, Sentry DSN), since the old identity could read them in
      earlier commits;
@@ -183,6 +239,96 @@ moved in step 5.
    `jq -r '.sops.age[].recipient' config/NAME.sops.json` for each config file,
    that the recovery recipient is listed and nothing depends on the old key.
 
+### Migrate a consumer repository
+
+Start when the tenant administrator confirms steps 1 to 4 of
+[migrate a tenant](#migrate-a-tenant): the broker
+serves the tenant, the repository can read the `INFRA_BROKER` variable, and
+the repository's ID is in `config/keys.json`.
+
+1. **Check the scope, still on `v1`.** Measure the prose of `infra/scope.md`:
+   ```sh
+   sed '1,/^---[[:space:]]*$/d' infra/scope.md | wc -c
+   ```
+   Over 6144 bytes, rewrite it as limits instead of an inventory, as
+   [Write and sign the scope](../CONSUMERS.md#3-write-and-sign-the-scope)
+   describes, have an admitted signer sign it, and merge it before the next
+   step. `v1` accepts the shorter scope.
+2. **Let the repository's `v1` runs end** before its first `v2` run, which is
+   the run of the PR in the next step. Let a run that can apply finish; cancel
+   only previews.
+3. **Change the calling workflows**, in one PR, in every workflow file that
+   uses `infra.yml` or `read-state`:
+
+   | In | Remove | Add or change |
+   | --- | --- | --- |
+   | The job that calls `infra.yml` | `secrets.bootstrap` | `uses: ...infra.yml@v2` and `with: broker: ${{ vars.INFRA_BROKER }}` |
+   | Each job that uses `read-state` | `state-repository`, `app-client-id`, `app-private-key` | `uses: ...read-state@v2`, `with: broker: ${{ vars.INFRA_BROKER }}` and `id-token: write` in the job's `permissions` |
+
+   ```diff
+      prepare:
+   -    permissions: {contents: read}
+   +    permissions: {contents: read, id-token: write}
+        steps:
+          - id: state
+   -        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v1
+   +        uses: chispa-sideral/infra-workflows/.github/actions/read-state@v2
+            with:
+   -          state-repository: OWNER/infra-state
+   -          app-client-id: ${{ vars.INFRA_STATE_READER_CLIENT_ID }}
+   -          app-private-key: ${{ secrets.INFRA_STATE_READER_PRIVATE_KEY }}
+   +          broker: ${{ vars.INFRA_BROKER }}
+              age-key: ${{ secrets.INFRA_STATE_AGE_KEY }}
+      infra:
+   -    uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v1
+   +    uses: chispa-sideral/infra-workflows/.github/workflows/infra.yml@v2
+        with:
+   +      broker: ${{ vars.INFRA_BROKER }}
+          state-commit: ${{ needs.prepare.outputs.state_commit }}
+          project-age-recipient: ${{ vars.INFRA_STATE_AGE_RECIPIENT }}
+        secrets:
+   -      bootstrap: ${{ secrets.INFRA_BOOTSTRAP }}
+          project-inputs: ${{ secrets.INFRA_PROJECT_INPUTS }}
+   ```
+
+   Everything else stays: `age-key`, `commit`, `state-commit`,
+   `project-age-recipient`, `project-inputs`, `paths`, `runs-on`, the
+   `tailscale` inputs, the `permissions` of the job that calls `infra.yml`
+   (it already has `id-token: write`), and the `INFRA_STATE_AGE_KEY`,
+   `INFRA_STATE_AGE_RECIPIENT` and `INFRA_PROJECT_INPUTS` values.
+   [Consumer setup](../CONSUMERS.md#5-add-the-workflow) has the complete `v2`
+   workflow. Call `infra.yml` as `@v2` exactly: the broker refuses its jobs at
+   `@stable`, an exact version tag, a branch or a commit SHA. Use
+   `read-state@v2` with it.
+4. **Check what the repository relied on:**
+   - *Tailnet access:* coming from a release before `v1.7.1` without
+     `tailscale-exit-node: true`, add `tailscale: true` if the root needs the
+     tailnet.
+   - *Self-hosted `runs-on`:* the broker refuses managed jobs there until the
+     operator enables them for the tenant, and `report` now runs on those
+     runners too; see [custom runners](bootstrap.md#5-optional-custom-runners).
+   - *The workflow's own `concurrency`:* do not set `cancel-in-progress` for
+     runs that can apply, and do not reuse the `infra-<repository-id>-` group
+     names; see [gates, apply and report](usage.md#gates-apply-and-report).
+5. **Merge, and let the repository apply once on `v2`**, then tell the
+   administrator. The
+   first run on the admitted branch that calls `infra.yml` republishes the
+   state for the repository's new state identity, even when the plan has no
+   changes. A workflow that calls `infra.yml` only when `infra/` changed, like
+   the example, gets there with its next merged `infra/` change. The
+   administrator needs it for steps 6 and 7 of the tenant migration.
+6. **Remove what `v1` used**, when the administrator confirms that no caller
+   of the tenant is on `v1`: `INFRA_BOOTSTRAP`,
+   `INFRA_STATE_READER_PRIVATE_KEY` and `INFRA_STATE_READER_CLIENT_ID` where
+   they are set on the repository itself. Organization-level ones are the
+   administrator's to delete.
+
+Optionally, replace a personal access token or deploy key the repository uses
+for another repository with the
+[`github-token`](usage.md#access-to-another-repository) action.
+
+### Release order and the broker image
+
 **Before promoting `v2`** the release is proven on `v2-rc` against a
 [staging broker](broker.md#staging) that serves test tenants only, and the
 operator commits each broker location's digest under its own ref. Until a
@@ -198,6 +344,11 @@ operators deploy the digest that run reports. A release candidate is tagged
 published under its own image tag, leaving `broker-vMAJOR.MINOR.PATCH` free
 for the final release. Protect the `broker-v*` tag
 namespace with a tag ruleset, like `v2` and `v2-rc`.
+
+`v2.0.0` needs a broker that serves `/v1/bootstrap`, `/v1/state-reader` and
+`/v1/github-token`; `broker-v0.1.0`, the first final release, does. Its image
+carries the service, its locked dependencies and the OpenSSH client; `uv`
+builds the Python environment and is not in the image.
 
 ## v1.7.1 — explicit Tailscale opt-in
 
@@ -221,7 +372,7 @@ no longer make `plans-preview` and `apply` join the tailnet.
   configure `tailscale`. See
   [Tailscale connectivity](bootstrap.md#tailscale-connectivity).
 
-## Unreleased — opt-in `github-provider` permissions
+## v1.6.0 — opt-in `github-provider` permissions
 
 Tenants that need optional `integrations/github` repository permissions (such
 as `pages` for `github_repository_pages`) can enable them via
@@ -239,7 +390,7 @@ Before adding `github_provider` to `config/settings.json`:
    since the opt-in applies to every ordinary consumer using
    `integrations/github` in the tenant.
 
-## Unreleased — ordered reviewer fallback
+## v1.5.0 — ordered reviewer fallback
 
 Upgrade the workflow for all consumers of a tenant before adding
 `reviewer.defaults` to tenant settings or signing a scope with `reviewers`.
