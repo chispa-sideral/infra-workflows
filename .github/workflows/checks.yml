@@ -23,6 +23,17 @@ jobs:
         with:
           python-version: '3.12'
           enable-cache: false
+      # The tests use a `sops` on PATH and otherwise each download their own. This is the product's
+      # own pinned, digest-checked download, once.
+      - name: Install the product's pinned SOPS for the tests
+        run: |
+          set -euo pipefail
+          python3 - >> "$GITHUB_PATH" <<'EOF'
+          import os, pathlib, sys
+          sys.path.insert(0, "components/workflow")
+          from infra_workflow.sops import binary
+          print(binary(pathlib.Path(os.environ["RUNNER_TEMP"], "sops")).parent)
+          EOF
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
         with:
           tofu_version: 1.12.5
