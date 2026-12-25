@@ -4,6 +4,10 @@
 check:
     uv run --script scripts/verify.py
 
+# The static checks of `check` alone, without the test suites.
+lint:
+    uv run --script scripts/verify.py --static
+
 # Create .venv with the language server and the dependencies it resolves, and enable the Claude Code Python plugin.
 claude-setup:
     test -x .venv/bin/python || uv venv --python 3.12 .venv
