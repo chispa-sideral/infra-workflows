@@ -16,6 +16,10 @@ claude-setup:
     claude plugin marketplace list --json | grep -q '"claude-plugins-official"' || claude plugin marketplace add anthropics/claude-plugins-official
     claude plugin install pyright-lsp@claude-plugins-official --scope project
 
+# The static checks of `check` alone, without the test suites.
+lint:
+    uv run --script scripts/verify.py --static
+
 # Start Claude Code with the project's language server and interpreter on PATH.
 claude *args:
     PATH="{{justfile_directory()}}/.venv/bin:$PATH" command claude {{args}}

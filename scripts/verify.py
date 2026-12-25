@@ -2,8 +2,12 @@
 # requires-python = ">=3.12"
 # dependencies = ["PyYAML==6.0.3", "ruff==0.17.3", "ty==1.4.0", "vulture==2.16"]
 # ///
-"""Product checks; consumer fixture validation belongs to the example repository."""
+"""Product checks; consumer fixture validation belongs to the example repository.
 
+`--static` leaves out the test suites.
+"""
+
+import argparse
 import json
 import os
 from pathlib import Path
@@ -29,7 +33,18 @@ def run(*args):
     subprocess.run(args, cwd=ROOT, check=True)
 
 
+def run_tests(suites):
+    # The `github-token` action is JavaScript without dependencies; Node runs its own tests.
+    run("node", "--test", ".github/actions/github-token/test/*.test.mjs")
+    isolated = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    for suite, roots in [*((suite, roots) for suite, (roots, _) in suites.items()), ("scripts", ["scripts"])]:
+        subprocess.run(["uv", "run", "--script", "scripts/test.py", suite, *roots], cwd=ROOT, check=True, env=isolated)
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Run the product checks.")
+    parser.add_argument("--static", action="store_true", help="skip the test suites")
+    static = parser.parse_args().static
     run(sys.executable, "scripts/check.py")
     run(sys.executable, "-m", "ruff", "format", "--check", ".")
     run(sys.executable, "-m", "ruff", "check", ".")
@@ -73,11 +88,8 @@ def main():
             *importers,
         )
     run(sys.executable, "scripts/lint_workflows.py")
-    # The `github-token` action is JavaScript without dependencies; Node runs its own tests.
-    run("node", "--test", ".github/actions/github-token/test/*.test.mjs")
-    isolated = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
-    for suite, roots in [*((suite, roots) for suite, (roots, _) in suites.items()), ("scripts", ["scripts"])]:
-        subprocess.run(["uv", "run", "--script", "scripts/test.py", suite, *roots], cwd=ROOT, check=True, env=isolated)
+    if not static:
+        run_tests(suites)
     run("git", "diff", "HEAD", "--check")
 
 

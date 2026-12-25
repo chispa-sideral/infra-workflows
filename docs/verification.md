@@ -7,6 +7,9 @@ Run the product check with OpenTofu 1.12.5, `actionlint`, `age`, OpenSSH
 just check
 ```
 
+While editing, `just lint` runs the static checks alone: everything below except
+the test suites. It does not replace `just check`.
+
 (`just check` runs `uv run --script scripts/verify.py`, which CI also runs on
 every PR.) It runs `ruff` formatting and linting, `vulture` dead-code checks,
 YAML/JSON/TOML validation, workflow linting, and, for each component under
