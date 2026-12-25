@@ -256,15 +256,19 @@ class OpenTofu:
             require(not key.startswith("TF_VAR_"), "ambient OpenTofu variables rejected")
             require(key != "TF_ENCRYPTION", "ambient OpenTofu encryption rejected")
         self.env.update(TF_IN_AUTOMATION="1", TF_INPUT="0", TF_DATA_DIR=str(self.scratch / "data"))
-        if plan_key is not None:
-            self.env["TF_ENCRYPTION"] = plan_encryption(plan_key)
+        self.encryption = {} if plan_key is None else {"TF_ENCRYPTION": plan_encryption(plan_key)}
         self.plan = self.scratch / "saved.tfplan"
 
     def run(self, *args, allowed=(0,)):
+        env = self.env
+        # Only commands that write or read the saved plan get its key: OpenTofu derives the
+        # encryption key, about half a CPU second, in every command that loads state or a plan.
+        if args[0] in {"plan", "apply"} or str(self.plan) in args:
+            env = env | self.encryption
         if self.tokens and args[0] in {"plan", "apply"}:
             with self.tokens() as credentials:
-                return command(["tofu", *args], self.directory, self.env | credentials, allowed)
-        return command(["tofu", *args], self.directory, self.env, allowed)
+                return command(["tofu", *args], self.directory, env | credentials, allowed)
+        return command(["tofu", *args], self.directory, env, allowed)
 
     def initialize(self):
         version = json.loads(self.run("version", "-json").stdout)["terraform_version"]

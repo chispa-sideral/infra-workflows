@@ -121,6 +121,25 @@ class SavedPlanTests(unittest.TestCase):
             executor.apply()
             self.assertEqual([r["address"] for r in executor.resources()], ["terraform_data.proof"])
 
+    def test_only_commands_that_use_the_saved_plan_receive_its_key(self):
+        with tempfile.TemporaryDirectory() as area, patch("infra_workflow.opentofu.command") as run:
+            tool = OpenTofu(area, Path(area) / "private", {}, plan_key=PLAN_KEY)
+            state = str(Path(area) / "terraform.tfstate")
+            for args, keyed in [
+                (("plan", "-out=" + str(tool.plan)), True),
+                (("show", "-json", str(tool.plan)), True),
+                (("apply", str(tool.plan)), True),
+                (("init",), False),
+                (("validate",), False),
+                (("show", "-json"), False),
+                (("show", "-json", state), False),
+                (("output", "-json"), False),
+            ]:
+                with self.subTest(args=args):
+                    tool.run(*args)
+                    self.assertEqual(run.call_args.args[2].get("TF_ENCRYPTION") == plan_encryption(PLAN_KEY), keyed)
+                    self.assertEqual("TF_ENCRYPTION" in run.call_args.args[2], keyed)
+
     def test_stale_plan_is_refused_by_opentofu(self):
         with tempfile.TemporaryDirectory(prefix="infra-stale-test-") as area:
             base = Path(area)
