@@ -119,8 +119,8 @@ all:
 
 An NTLM session cannot pass its login on to the directory, so the modules need
 it a second time; `module_defaults` gives it to `user`, `group`, `computer`,
-`ou`, `object`, `object_info` and `service_account`. Other modules take the same
-two options on the task, or `become`; see the collection's
+`ou`, `object`, `object_info` and `service_account`. Other modules differ in how
+they take a login; see each module's options and the collection's
 [authentication guide](https://github.com/ansible-collections/microsoft.ad/blob/1.12.1/docs/docsite/rst/guide_ad_module_authentication.rst).
 
 The tenant administrator chooses the provider key and the variable names in

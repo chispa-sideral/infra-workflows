@@ -35,7 +35,7 @@ MODE_VARIABLE = re.compile(r"\bansible_(?:check|diff)_mode\b")
 CONDITIONAL_SKIPS = {"Conditional result was False", "No items in the list"}
 # How the pinned modules and actions say that check mode kept them from running.
 MODE_SKIP = re.compile(
-    r"not support check mode|check mode (?:is )?not "
+    r"not support check mode|check mode (?:is )?not (?:\(yet\) )?supported"
     r"|would have run if not in check mode|skipped, running in check mode",
     re.IGNORECASE,
 )
@@ -122,9 +122,12 @@ def scrubbed(value):
 def loop_items(result):
     """The results of a loop's items, empty for a task without a loop. Under `no_log` they keep only their flags."""
     items = result.get("results")
-    if not isinstance(items, list):
+    # A module may return a `results` of its own; that task counts as one.
+    if not isinstance(items, list) or not all(
+        isinstance(item, dict) and ("ansible_loop_var" in item or "censored" in item) for item in items
+    ):
         return []
-    return [item for item in items if isinstance(item, dict) and ("ansible_loop_var" in item or "censored" in item)]
+    return items
 
 
 def unchecked(result):
@@ -173,7 +176,7 @@ class Run:
                 for index, item in enumerate(items)
             ]
         for name, part, part_failed in parts:
-            changed = part.get("changed") is True
+            changed = bool(part.get("changed"))
             actions = ["failed"] if part_failed else ["update"] if changed else ["no-op"]
             entry = {"address": name, **task, "actions": actions}
             if part.get("skip_reason"):

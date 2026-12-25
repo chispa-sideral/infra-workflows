@@ -139,7 +139,7 @@ class PlaybookTests(unittest.TestCase):
             '{name: "Loop {{ project_inputs.password }}", stub: {text: "{{ item }}"}, loop: [a, b], when: item == "a"}',
             "{name: Hidden, stub: {text: anything}, no_log: true}",
             "{name: Hidden loop, stub: {changed: '{{ item == 1 }}'}, loop: [1, 2], no_log: true}",
-            "{name: Note, debug: {msg: This playbook runs in check mode first}}",
+            "{name: Note, debug: {msg: Check mode not required}}",
             "{name: Same, stub: {changed: false}}",
             "{name: Never, stub: {}, when: false}",
             "{name: Nobody, stub: {}, loop: []}",
@@ -172,7 +172,7 @@ class PlaybookTests(unittest.TestCase):
         # The record that is approved and sealed says the same, and nothing else of the results.
         self.assertEqual(json.loads(self.stack.plan.read_bytes()), preview)
         self.assertLessEqual(set().union(*entries), {"address", "type", "source", "actions", "skipped", "diff"})
-        for private in ("argument-stays", "fact-stays", "runs in check mode", str(NUMBER), "3 + 3"):
+        for private in ("argument-stays", "fact-stays", "not required", str(NUMBER), "3 + 3"):
             self.assertNotIn(private, json.dumps(entries))
         self.assertEqual(stat.S_IMODE(self.stack.inputs.stat().st_mode), 0o600)
         self.assertEqual(self.preview("{name: Same, stub: {changed: false}}")["status"], "no_changes")
