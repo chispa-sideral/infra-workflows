@@ -74,9 +74,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
+      # The image is built from components/broker alone. A pull request that changes neither it nor
+      # this workflow has nothing to test here; every other event, and any doubt, builds.
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ] \
+            && git diff --quiet HEAD^1 HEAD -- components/broker .github/workflows/checks.yml; then
+            echo "Broker image unchanged by this pull request: not built." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build the broker image
+        if: steps.scope.outputs.build == 'true'
         run: docker build --tag infra-broker:check components/broker
       - name: Start the broker with a synthetic configuration
+        if: steps.scope.outputs.build == 'true'
         run: |
           set -euo pipefail
           config='{"audience":"smoke","workflow_ref":"example/infra-workflows/.github/workflows/infra.yml@refs/tags/v2","lease_bucket":"smoke-bucket","tenants":{}}'
@@ -97,8 +113,10 @@ jobs:
           [ "$health" = 200 ]
           [ "$(cat health.json)" = '{"status":"ok"}' ]
       - name: The image carries the signature verifier the broker calls
+        if: steps.scope.outputs.build == 'true'
         run: docker run --rm infra-broker:check sh -c 'command -v ssh-keygen'
       - name: Refuse to start on an invalid configuration
+        if: steps.scope.outputs.build == 'true'
         run: |
           set -euo pipefail
           if timeout 60 docker run --rm --env BROKER_CONFIG='{}' infra-broker:check 2> refusal.log; then
