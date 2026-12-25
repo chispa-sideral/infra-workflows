@@ -52,7 +52,10 @@ variable that starts with `NODE_`, `NPM_` or `ANSIBLE_`.
 for one stack and job and revoke it when the job ends. Odoo is the first target:
 an `odoo` stack names a user ID in `odoo_user`. The adapter that runs such a
 stack follows in a later release, and until then the trust gate refuses it.
-Existing scopes, callers and tenants change nothing. For a tenant that will use
+Callers, tenants and scopes without an `odoo` stack change nothing. No release
+could run an `odoo` stack, but a broker accepted a scope that listed one without
+`odoo_user`; the new broker refuses that scope and its grants, so add the field
+or remove the stack first. For a tenant that will use
 it, the order is: deploy the broker (`broker-v0.2.0` accepts `odoo_user`; an
 older one refuses the whole scope and its grants), set up
 [Odoo job keys](bootstrap.md#odoo-job-keys), and only then sign a scope with an

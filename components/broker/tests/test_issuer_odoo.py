@@ -106,10 +106,12 @@ class OdooIssuerTests(unittest.TestCase):
 
     def test_settings_name_an_https_origin_a_database_a_login_and_an_action(self):
         self.assertTrue(odoo.valid_settings(SETTINGS))
-        self.assertTrue(odoo.valid_settings(SETTINGS | {"url": "https://odoo.example.invalid:8443"}))
+        self.assertTrue(odoo.valid_settings(SETTINGS | {"url": "https://odoo.example.invalid:65535"}))
         for change in [
             {"url": "http://odoo.example.invalid"},
             {"url": "https://odoo.example.invalid/"},
+            {"url": "https://odoo.example.invalid:65536"},
+            {"url": "https://odoo.example.invalid:0"},
             {"url": "https://user@odoo.example.invalid"},
             {"url": "https://odoo.example.invalid?x"},
             {"database": ""},

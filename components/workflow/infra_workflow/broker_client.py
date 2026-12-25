@@ -187,7 +187,8 @@ def revoke_issued(broker, env, adapters):
         require(isinstance(revoked, list) and adapters <= set(map(str, revoked)), "issuer missing at the broker")
     except Rejected as error:
         raise Rejected(
-            f"the credentials issued to this job could not be revoked now ({error}); they stay valid until they expire"
+            f"revoking the credentials issued to this job was not confirmed ({error}); "
+            "some may stay valid until they expire"
         ) from None
 
 

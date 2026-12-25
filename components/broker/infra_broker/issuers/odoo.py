@@ -31,6 +31,7 @@ def valid_settings(settings):
     return (
         set(settings) == {*SETTINGS, "action_id"}
         and matches(settings, SETTINGS)
+        and int(settings["url"].partition(":")[2].partition(":")[2] or 443) < 1 << 16
         and type(settings["action_id"]) is int
         and settings["action_id"] > 0
     )

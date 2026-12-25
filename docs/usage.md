@@ -116,8 +116,8 @@ still refuses such stacks.
   sign a scope can name any active Odoo user except the broker's own account,
   an administrator included.
 - **Value:** a positive whole number in plain decimal, as Odoo shows it in the
-  user's URL. Quotes and forms such as `034` or `0x22` are refused, because YAML
-  would read some of them as another number.
+  user's URL. Write it without quotes: a string is refused, and so are forms
+  such as `034` or `0x22`, which YAML reads as another number than a person does.
 - **One database:** an ID is valid for the tenant's one Odoo database. In
   another database the same number can be someone else.
 - **One key per stack:** two `odoo` stacks may name different users, and neither

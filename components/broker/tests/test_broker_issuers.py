@@ -5,6 +5,7 @@ scope, and what an issuer module is given. A stub module stands in for every rea
 from io import BytesIO, StringIO
 import ast
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -343,9 +344,15 @@ class IssuedCredentialTests(unittest.TestCase):
                 service.load(json.dumps(configuration(issuers=issuers)))
 
 
+def words(text):
+    """`OdooKey`, `ODOO_USER` and `odoo-revoke` as lowercase words joined by `_`, so that names match whole words."""
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", text)
+    return "_" + re.sub(r"[^a-z]+", "_", text.lower()).strip("_") + "_"
+
+
 def coupling(source, names):
     """How one core file is tied to a specific issuer: a name it mentions, or an import past the registry."""
-    found = [name for name in names if name.lower() in source.lower()]
+    found = [name for name in names if words(name) in words(source)]
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             found += [alias.name for alias in node.names if "issuers" in alias.name.split(".")]
@@ -372,11 +379,15 @@ class CoreBoundaryTests(unittest.TestCase):
 
     def test_the_guard_finds_each_way_to_name_or_import_one(self):
         self.assertEqual(coupling("from .issuers import ISSUERS\nfrom .auth import Issuer\n", {"acme"}), [])
+        # A short name is no reason to change a core that merely loads, reads and adds.
+        self.assertEqual(coupling("load = read(header)  # added\n", {"ad", "vendor.ad"}), [])
         for source in [
             "# Acme needs this",
             "acme_user = 1",
             'route = "/v1/acme-revoke"',
             "class AcmeKey: pass",
+            "ACMEKey = ACME_USER = None",
+            "newAcme2 = 1",
             "from .issuers.other import issue",
             "from .issuers import other",
             "from .issuers import ISSUERS, other",

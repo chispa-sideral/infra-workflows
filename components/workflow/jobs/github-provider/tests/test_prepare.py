@@ -134,7 +134,7 @@ class PrepareTests(unittest.TestCase):
             (reviewed, {"revoked": ["odoo", "other"]}, None),
             # The bootstrap handed nothing on; it may still have left a key.
             (reviewed | {"INFRA_STATE_TOKEN": ""}, {"revoked": ["odoo"]}, None),
-            (reviewed, Rejected("HTTP 502: odoo"), "HTTP 502: odoo.*until they expire"),
+            (reviewed, Rejected("HTTP 502: odoo"), "not confirmed .HTTP 502: odoo.; some may stay valid"),
             # The broker lost the issuer's settings since the bootstrap: nobody asked Odoo.
             (reviewed, {"revoked": []}, "issuer missing"),
             (reviewed, {}, "issuer missing"),
