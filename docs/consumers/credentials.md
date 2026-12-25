@@ -136,7 +136,8 @@ matches "$target"
   file digest to track changes. Include the file in the workflow's
   [reviewed paths](../usage.md#workflow-interface). Apply installs the
   ciphertext as-is.
-- The signed scope prose names the host, path and recipient of each delivery.
+- The signed scope prose says who may receive the credentials, for example this
+  project's own hosts.
 - The provisioner runs when OpenTofu creates or replaces the delivery record.
   A change to the credential or destination triggers delivery. A failed
   provisioner taints the record so the next apply retries it.
@@ -173,8 +174,8 @@ unrelated to the encrypted state format on the `state` branch.
 - `sops` 3.13.3 and `age` on the maintainer's machine. The jobs below install
   the pinned SOPS release. The commands were checked with OpenTofu 1.12,
   SOPS 3.13.3, age 1.3 and jq 1.8.
-- The signed scope prose names the output and says it carries this project's
-  release credentials.
+- The signed scope prose says who may receive this project's release
+  credentials.
 
 ### 1. Emit the credentials as a sensitive output
 
@@ -393,7 +394,7 @@ locally with the host's age identity.
 
 - The root emits `release_credentials` as in
   [step 1 of the SOPS example](#1-emit-the-credentials-as-a-sensitive-output),
-  and the signed scope prose names it.
+  and the signed scope prose says the target host may receive the credentials.
 - A project-owned login on the host with access to the target directory.
   This example uses a dedicated `deploy` account to install the file to
   `/srv/app` and run the service.

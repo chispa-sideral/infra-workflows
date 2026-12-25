@@ -67,8 +67,39 @@ ref: refs/heads/main
 environment: default
 infrastructure_path: infra
 ---
-Describe the permitted resources and effects, existing resources to adopt,
-which tool owns each property, and any sensitive outputs and what they carry.
+## Editing this file
+This file sets limits; the HCL is the inventory. Edit it only when a
+change crosses a limit, and tell the owner which limit and why.
+- Write: accounts, projects and zones; identities, their owners and
+  privileges; public exposure; who receives credentials; data retention;
+  maximum size, count and spend; which kinds of resource may be imported,
+  replaced, destroyed or released from state; what is forbidden.
+- Leave out: resource addresses, versions, sizes within a limit, how
+  things work, history, finished work. Delete these when you find them.
+Never remove a prohibition to save space.
+
+## Limits
+State this project's limits here.
+```
+
+The "Editing this file" section is required in every scope. Copy it as it is,
+so that whoever edits the file next sees the rules. No check looks for it; the
+signer does.
+
+Below it, state the limits. The scope gate approves ordinary changes that
+clearly fall within them, even when a resource is not named, so a routine
+change to `infra/` needs no new signature. Say what is allowed by kind where
+you can: "container services in this project may be replaced" outlasts a list
+of today's services. A kind of resource or effect the scope does not cover is
+not authorized. Imports, destruction, new privileges, public exposure and new
+credential recipients always need the scope to allow them.
+
+The text after the frontmatter may be at most 6144 bytes, including the
+required section. A longer one fails the trust gate and the PR comment says
+so. Check the size before asking for a signature:
+
+```sh
+sed '1,/^---[[:space:]]*$/d' infra/scope.md | wc -c
 ```
 
 An admitted signer listed in `<state-repo>` `config/allowed_signers` signs the

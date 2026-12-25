@@ -17,6 +17,7 @@ from infra_workflow.config import TenantConfig
 from infra_workflow.contracts import Rejected
 from infra_workflow.signed_scope import (
     NAMESPACE,
+    PROSE_LIMIT,
     authorize,
     base_scope_from_github,
     document,
@@ -112,6 +113,7 @@ class SignedScopeTests(unittest.TestCase):
             env = {
                 "INFRA_REVIEW_PHASE": "source",
                 "RUNNER_TEMP": area,
+                "GITHUB_OUTPUT": str(root / "output"),
                 "GITHUB_REPOSITORY": repo,
                 "INFRA_OPERATION": "preview",
                 "GITHUB_REPOSITORY_ID": "123",
@@ -541,6 +543,65 @@ class SignedScopeTests(unittest.TestCase):
                 gh_onboard = self._fake_github(pr_head, "1" * 40, root_tree, infra_tree, {})
                 _, grant_onboard, _ = authorize(pr_env, gh_onboard, cfg, require_binding=False)
                 self.assertIsNone(grant_onboard["effective_reviewer"])
+
+    def test_prose_limit_applies_to_the_submitted_scope_in_bytes_on_pr_and_push(self):
+        header = {"schema_version": 3, **self.expected, **self.fixed}
+
+        def scope(prose, **extra):
+            raw = ("---\n" + yaml.safe_dump(header | extra) + "---\n" + prose).encode()
+            return raw, self.sign(raw)
+
+        short = scope("x" * PROSE_LIMIT)
+        over = scope("x" * (PROSE_LIMIT + 1))
+        recipient = "age1" + "q" * 58
+        exports = {f"credential_{index}": [recipient] for index in range(64)}
+        cases = {
+            "at the limit": (short, True),
+            "one byte over": (over, False),
+            "characters under, bytes over": (scope("é" * (PROSE_LIMIT // 2 + 1)), False),
+            "large frontmatter": (scope("x" * PROSE_LIMIT, exports=exports), True),
+        }
+        cfg = TenantConfig(
+            state_repository="example/infra-state",
+            config_commit="e" * 40,
+            allowed_signers=self.signers,
+            workflow_repository="chispa-sideral/infra-workflows",
+            recovery_recipient=None,
+            reviewer_adapter="claude",
+            reviewer_model="",
+            files={},
+        )
+        for name, (submitted, accepted) in cases.items():
+            with tempfile.TemporaryDirectory() as area:
+                path = Path(area) / "infra/scope.md"
+                path.parent.mkdir()
+                path.write_bytes(submitted[0])
+                path.with_suffix(".md.sig").write_bytes(submitted[1])
+                git = ["git", "-C", area, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+                subprocess.run([*git, "init", "-q"], check=True)
+                subprocess.run([*git, "add", "."], check=True)
+                subprocess.run([*git, "-c", "commit.gpgsign=false", "commit", "-qm", "scope"], check=True)
+                head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+                env = {
+                    "INFRA_IMPLEMENTATION_SHA": "b" * 40,
+                    "GITHUB_REPOSITORY": "example/project",
+                    "INFRA_CONSUMER": area,
+                    "GITHUB_REPOSITORY_OWNER_ID": "456",
+                    "GITHUB_BASE_REF": "main",
+                }
+                runs = {
+                    # The admitted base is over the limit: only the submitted scope decides.
+                    "preview": ("refs/pull/7/merge", self._base_scope_github(head, *over, base_sha="1" * 40)),
+                    "apply": ("refs/heads/main", self._base_scope_github(head, *submitted, base_sha=head)),
+                }
+                for operation, (ref, github) in runs.items():
+                    run = env | {"INFRA_OPERATION": operation, "GITHUB_REF": ref}
+                    with self.subTest(name, operation=operation):
+                        if accepted:
+                            authorize(run, github, cfg)
+                        else:
+                            with self.assertRaisesRegex(Rejected, r"has \d+ bytes of prose .* limit is 6144\."):
+                                authorize(run, github, cfg)
 
     def test_base_scope_from_github_fails_closed_on_ambiguous_or_tampered_trees(self):
         scope_oid = self._git_blob_oid(self.raw)

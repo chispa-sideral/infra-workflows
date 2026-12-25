@@ -6,6 +6,14 @@ state isolation, exposure, unknowns, drift and readback limitations. Imports req
 explicit adoption authority; ordinary create/update permission does not imply it.
 Treat moved addresses as state ownership changes even when provider actions are
 no-op. An incomplete or failed preview cannot become approval or no_changes.
+The scope sets limits, not an inventory. Approve ordinary changes that clearly fall
+within what it covers, even if the resource is not named. Silence grants nothing,
+and prohibitions and "only" statements always win. Require authority, by name or by
+kind, for: imports, replacement, destruction or release from state; new or wider
+privileges; changes to identity owners, members or sign-in settings; public DNS,
+routes or other exposure; new credential recipients; changes to shared resources;
+weaker deletion protection or shorter retention; and exceeding a stated size, count
+or spend. Escalate a material cost increase the scope does not limit.
 Consumers deploy payloads separately. Check that infrastructure changes preserve
 consumer-owned properties described in scope; do not assume provider mechanics or
 credential isolation have been verified.

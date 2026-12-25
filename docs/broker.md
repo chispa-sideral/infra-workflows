@@ -123,8 +123,11 @@ caller names no ID, commit, branch or path. The broker:
    hash to the object ID the tree names.
 6. Verifies the signature over the exact bytes against `config/allowed_signers`
    on `main` of the **target's** state repository, with `ssh-keygen` and the
-   `infra-workflows-scope` namespace, before parsing anything. A document the
-   workflow would refuse grants nothing, and `repository`, `repository_id`,
+   `infra-workflows-scope` namespace, before parsing anything. The broker
+   applies the workflow's rules for a valid scope document, and a document that
+   breaks them grants nothing. The workflow's
+   [limit on prose](usage.md#signed-scope) is not one of them: it stops that
+   repository's own run, not its grants. `repository`, `repository_id`,
    `owner_id` and `ref` must name the target and the branch it was read from.
 7. Requires one grant that names the job exactly: `caller_owner_id` and
    `caller_repository_id` equal to the token's `repository_owner_id` and

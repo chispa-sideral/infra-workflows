@@ -94,8 +94,8 @@ new `tunnel_secret` changes the token; run the deployment again so `cloudflared`
 gets it.
 
 To take over an existing DNS record, add an `import` block
-(`id = "<zone ID>/<record ID>"`) and name the record, its ID and the change in the
-scope prose: the scope gate refuses an import that the scope does not authorize.
+(`id = "<zone ID>/<record ID>"`). The scope prose must allow importing DNS records
+in that zone: the scope gate refuses an import that the scope does not authorize.
 Before the apply, the previous writer removes the record from its state without
 destroying it, so the record has one writer.
 
