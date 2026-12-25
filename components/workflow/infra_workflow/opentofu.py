@@ -202,7 +202,8 @@ def failure_stage(diagnostic):
 
 
 def command(args, cwd, env, allowed=(0,)):
-    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=1200)
+    # No shared standard input: npm makes the one it inherits non-blocking, and Ansible refuses to start on such a one.
+    result = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=1200)
     if result.returncode not in allowed:
         # Provider logs can contain values and are not reported. OpenTofu's one-line summaries and,
         # for native JSON runs, each error's address and detail are reported with every known
