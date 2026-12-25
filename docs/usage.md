@@ -67,7 +67,10 @@ stacks:
 | `adapter` | The tool that runs the stack. This release has [`opentofu`](adapters.md#the-opentofu-adapter). |
 | `path` | Distinct directory of the stack: `infra` or one below it. |
 | `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. |
-| `odoo_user` | Only on a stack with adapter `odoo`, and required there: the login of the [Odoo user the stack runs as](#the-odoo-user-of-a-stack). |
+| `odoo_user` | Belongs to the adapter `odoo`, which requires it: the numeric ID of the [Odoo user the stack runs as](#the-odoo-user-of-a-stack). |
+
+The first four fields are common to every stack. Any other field belongs to one
+adapter and is refused on a stack of another.
 
 A scope lists 1 to 16 stacks. Only declared directories run: a subdirectory of
 an `opentofu` stack is a module, not a stack, until the scope lists it. See
@@ -84,36 +87,44 @@ merged.
 
 ### The Odoo user of a stack
 
-A stack with adapter `odoo` names the Odoo login it runs as in `odoo_user`:
+A stack with adapter `odoo` names the Odoo user it runs as by numeric ID. A
+comment can say who that is, but nothing checks the comment:
 
 ```yaml
 stacks:
+  - id: directory
+    adapter: ansible.microsoft.ad
+    path: infra/ad
+    providers: [microsoft/ad]
   - id: erp
     adapter: odoo
     path: infra/erp
-    odoo_user: erp-infra@example.com
+    odoo_user: 34  # admin@example.com
 ```
 
-This release admits and verifies the field, and the broker mints for it. The
-`odoo` adapter that runs such a stack is not part of this release yet, so the
-trust gate still refuses the stack.
+This release admits and verifies the field, and the broker issues keys for it.
+The adapters in this example are not part of this release yet, so the trust gate
+still refuses such stacks.
 
 - **What it does:** `plans-preview` and `apply` each get an Odoo API key of that
-  user, minted by the [token broker](broker.md#odoo-keys-per-job) for that one
-  job and revoked when the job ends. No Odoo login is stored in the repository
-  or in the tenant's `config/`.
+  user for that stack, issued by the
+  [token broker](broker.md#the-odoo-issuer) for that one job and revoked when the
+  job ends. No Odoo login is stored in the repository or in the tenant's
+  `config/`.
 - **The signature is the permission.** The broker reads the user from the signed
   scope at the commit the job runs. Nothing else limits the choice: whoever may
   sign a scope can name any active Odoo user except the broker's own account,
   an administrator included.
-- **Value:** 1 to 128 letters, digits and `. _ % + @ -`, starting with a letter
-  or digit, exactly as the login is written in Odoo.
-- **One user per scope:** a job has one key, so every `odoo` stack of a scope
-  names the same user. Put stacks that need different users in different
-  repositories.
+- **Value:** a positive whole number in plain decimal, as Odoo shows it in the
+  user's URL. Quotes and forms such as `034` or `0x22` are refused, because YAML
+  would read some of them as another number.
+- **One database:** an ID is valid for the tenant's one Odoo database. In
+  another database the same number can be someone else.
+- **One key per stack:** two `odoo` stacks may name different users, and neither
+  receives the other's key.
 - **A preview's key can write.** Preview and apply use the same user, so that a
   saved plan applies under the identity that made it, and Odoo keys have no
-  read-only form. Name a user with no more rights than the stacks need.
+  read-only form. Name a user with no more rights than the stack needs.
 
 The tenant administrator first sets up
 [Odoo job keys](bootstrap.md#odoo-job-keys).

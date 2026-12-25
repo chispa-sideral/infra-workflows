@@ -2,7 +2,7 @@ name: Broker bootstrap
 description: Exchange this job's GitHub OIDC identity at the broker for its state, key and provider credentials
 inputs:
   allow-provider:
-    description: Whether this job asks for, or revokes, the brokered login of a reviewed stack (GitHub provider token, Odoo key)
+    description: Whether this job asks for, or revokes, the brokered logins of the reviewed stacks
     default: 'false'
   prepare-tailscale:
     description: Load pinned Tailscale settings for preview or apply
@@ -11,7 +11,7 @@ inputs:
     description: Require and select the configured exit node
     default: 'false'
   revoke:
-    description: Instead of bootstrapping, revoke the tokens in INFRA_STATE_TOKEN and INFRA_GITHUB_PROVIDER_TOKEN and the job's Odoo key
+    description: Instead of bootstrapping, revoke the tokens in INFRA_STATE_TOKEN and INFRA_GITHUB_PROVIDER_TOKEN and what the broker issued for the job's stacks
     default: 'false'
 outputs:
   state-token:
@@ -20,9 +20,9 @@ outputs:
   token:
     description: GitHub provider login for this job, empty when none was released
     value: ${{ steps.bootstrap.outputs.token }}
-  odoo-login:
-    description: ODOO_* variables with this job's Odoo API key as JSON, empty when no reviewed stack uses one
-    value: ${{ steps.bootstrap.outputs.odoo-login }}
+  issued:
+    description: Credentials the broker issued for this job as JSON by stack ID, empty when no reviewed stack has any
+    value: ${{ steps.bootstrap.outputs.issued }}
   bootstrap:
     description: State repository, pinned config commit and age identities released to this job
     value: ${{ steps.bootstrap.outputs.bootstrap }}

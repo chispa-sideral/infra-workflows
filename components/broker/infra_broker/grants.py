@@ -1,8 +1,8 @@
-"""A repository's signed `infra/scope.md`: verified, parsed, and read for its grants or its Odoo user.
+"""A repository's signed `infra/scope.md`: verified, parsed, and read for its grants or its stacks.
 
 Every rule here mirrors the workflow's `signed_scope`. The two components share no code, so the
 contract suite runs one corpus of documents through both and requires the same verdict: a
-document the workflow refuses grants nothing and names no user.
+document the workflow refuses grants nothing and has nothing issued for it.
 """
 
 from pathlib import Path
@@ -12,6 +12,7 @@ import tempfile
 
 import yaml
 
+from .issuers import ISSUERS
 from .transport import Denied
 
 NAMESPACE = "infra-workflows-scope"
@@ -30,12 +31,14 @@ REVIEWER_ADAPTERS = {"claude", "codex"}
 MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 REVIEWER_PREFERENCE = re.compile(r"(claude|codex)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(low|medium|high)")
 # Which infrastructure stacks the repository declares. The broker only holds the document to the
-# workflow's rules; whether a stack's adapter exists is the workflow's to decide.
+# workflow's rules; whether a stack's adapter exists is the workflow's to decide. A field beyond the
+# common ones belongs to the adapter's issuer module, and without one it is refused.
+STACK_FIELDS = {"id", "adapter", "path"}
+OPTIONAL_STACK_FIELDS = {"providers"}
 STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
-ODOO_USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+@-]{0,127}")
 
 GRANT_FIELDS = {
     "caller_owner_id",
@@ -81,7 +84,20 @@ def mapping(loader, node):
     return result
 
 
+class Respelled(int):
+    """An integer not written in plain decimal: YAML 1.1 reads `034` as 28 and `1:30` as 90.
+
+    A field that a signer reads as a number refuses it by its type.
+    """
+
+
+def integer(loader, node):
+    value = loader.construct_yaml_int(node)
+    return value if node.value == str(value) else Respelled(value)
+
+
 UniqueLoader.add_constructor(UniqueLoader.DEFAULT_MAPPING_TAG, mapping)
+UniqueLoader.add_constructor("tag:yaml.org,2002:int", integer)
 
 
 def signers(data):
@@ -171,21 +187,24 @@ def valid_grant(grant):
     )
 
 
+def own_fields(stack):
+    """The fields that belong to the stack's adapter, not to every stack."""
+    return {name: value for name, value in stack.items() if name not in STACK_FIELDS | OPTIONAL_STACK_FIELDS}
+
+
 def valid_stack(stack):
-    return (
+    if not (
         isinstance(stack, dict)
-        and {"id", "adapter", "path"} <= set(stack) <= {"id", "adapter", "path", "providers", "odoo_user"}
+        and STACK_FIELDS <= set(stack)
         and all(
             isinstance(stack[name], str) and bool(pattern.fullmatch(stack[name]))
             for name, pattern in (("id", STACK_ID), ("adapter", STACK_ADAPTER), ("path", STACK_PATH))
         )
         and ("providers" not in stack or strings(stack["providers"], PROVIDER_KEY.fullmatch))
-        and ("odoo_user" in stack) == (stack["adapter"] == "odoo")
-        and (
-            "odoo_user" not in stack
-            or (isinstance(stack["odoo_user"], str) and bool(ODOO_USER.fullmatch(stack["odoo_user"])))
-        )
-    )
+    ):
+        return False
+    issuer, own = ISSUERS.get(stack["adapter"]), own_fields(stack)
+    return issuer.valid_fields(own) if issuer else not own
 
 
 def valid_stacks(stacks):
@@ -194,8 +213,6 @@ def valid_stacks(stacks):
         and 1 <= len(stacks) <= 16
         and all(valid_stack(stack) for stack in stacks)
         and all(len({stack[name] for stack in stacks}) == len(stacks) for name in ("id", "path"))
-        # A job execution has one Odoo key, whichever stacks use it.
-        and len({stack["odoo_user"] for stack in stacks if "odoo_user" in stack}) <= 1
     )
 
 
@@ -240,7 +257,8 @@ def document(raw, expected):
     """The frontmatter of a scope document the workflow would accept for `expected`."""
     header, prose = frontmatter(raw)
     need(
-        type(header.get("schema_version")) is int
+        isinstance(header.get("schema_version"), int)
+        and type(header["schema_version"]) is not bool
         and header["schema_version"] in {1, 2, 3}
         and FIELDS <= set(header) <= FIELDS | OPTIONAL_FIELDS,
         "scope",
@@ -285,11 +303,14 @@ def scope(files, allowed_signers, expected):
     return document(raw, expected)
 
 
-def odoo_user(header):
-    """The one Odoo user the `odoo` stacks of a verified scope run as."""
-    users = [stack["odoo_user"] for stack in header.get("stacks", []) if "odoo_user" in stack]
-    need(users, "scope")
-    return users[0]
+def issuable(header):
+    """The own fields of each stack an issuer serves, by adapter and stack ID."""
+    stacks: dict[str, dict] = {}
+    for stack in header.get("stacks", []):
+        if stack["adapter"] in ISSUERS:
+            stacks.setdefault(stack["adapter"], {})[stack["id"]] = own_fields(stack)
+    need(stacks, "scope")
+    return stacks
 
 
 def covers(grant, claims, permissions):

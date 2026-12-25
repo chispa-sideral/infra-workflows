@@ -14,7 +14,7 @@ const LIFETIME_MINUTES = 50;
 const CRON_MINUTES = 5;
 
 const actionCode = (brokerUserId) => `
-# Mints and revokes the Odoo key of one infra-workflows job. Managed by infra-workflows; do not edit.
+# Mints and revokes the Odoo keys of one infra-workflows job. Managed by infra-workflows; do not edit.
 # Internal users may start this action, so the caller is checked before anything else.
 if env.uid != ${brokerUserId}:
     raise UserError('Only the infra-workflows broker may run this action.')
@@ -24,13 +24,18 @@ if not (isinstance(check_run_id, str) and check_run_id.isascii() and check_run_i
     raise UserError('A job execution ID is required.')
 name = '${PREFIX}' + check_run_id
 if request.get('operation') == 'mint':
-    user = env['res.users'].sudo().search([('login', '=', request.get('login'))])
-    # With a key of the broker's own user, a job could run this action itself.
-    if len(user) != 1 or user.id == env.uid:
-        raise UserError('No key can be minted for this user.')
     expires = datetime.datetime.utcnow() + datetime.timedelta(minutes=${LIFETIME_MINUTES})
-    # Odoo creates the key for the user of the environment.
-    action = {'api_key': env['res.users.apikeys'].with_user(user).sudo()._generate(None, name, expires)}
+    minted = []
+    # One key per requested user, in order. An error undoes them all.
+    for user_id in request.get('user_ids'):
+        user = env['res.users'].sudo().search([('id', '=', user_id)])
+        # With a key of the broker's own user, a job could run this action itself.
+        if len(user) != 1 or user.id == env.uid:
+            raise UserError('No key can be minted for this user.')
+        # Odoo creates the key for the user of the environment.
+        key = env['res.users.apikeys'].with_user(user).sudo()._generate(None, name, expires)
+        minted.append({'login': user.login, 'api_key': key})
+    action = {'keys': minted}
 elif request.get('operation') == 'revoke':
     keys = env['res.users.apikeys'].sudo().search([('name', '=', name)])
     action = {'revoked': len(keys)}

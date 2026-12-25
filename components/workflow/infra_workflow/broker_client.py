@@ -41,7 +41,6 @@ CREDENTIALS = (
     "state_age_key",
     "previous_state_age_key",
     "github_provider_token",
-    "odoo_api_key",
 )
 UNAVAILABLE = "broker login failed"
 
@@ -162,27 +161,33 @@ def request(path, broker, env, body):
 
 
 def call(path, broker, env, body):
-    """Request this job's credentials."""
+    """Request this job's credentials. `issued` holds a map of them per stack ID; every other field is one value."""
     grant = request(path, broker, env, body)
     # Registered before anything else looks at the answer, so no later failure can print one.
     for name in CREDENTIALS:
         redaction.protect(grant.get(name))
+    issued = grant.get("issued", {})
+    redaction.protect_tree(issued)
+    single = {name: value for name, value in grant.items() if name != "issued"}
     require(
-        all(valid_value(grant.get(name)) for name in ("state_repository", "state_token"))
-        and all(valid_value(value) for value in grant.values()),
+        all(valid_value(single.get(name)) for name in ("state_repository", "state_token"))
+        and all(valid_value(value) for value in single.values())
+        and isinstance(issued, dict)
+        and all(isinstance(entry, dict) and all(map(valid_value, entry.values())) for entry in issued.values()),
         UNAVAILABLE,
     )
     return grant
 
 
-def revoke_odoo_key(broker, env):
-    """End this job's Odoo key. The broker names the key after the verified job, so nothing identifies it here."""
+def revoke_issued(broker, env, adapters):
+    """End everything the broker issued to this job, which the broker identifies by the verified job alone."""
     try:
-        answer = request("/v1/odoo-revoke", broker, env, {})
-        require(set(answer) == {"revoked"} and type(answer["revoked"]) is int, UNAVAILABLE)
+        revoked = request("/v1/revoke", broker, env, {}).get("revoked")
+        # An issuer the broker no longer knows would otherwise pass for one that was asked.
+        require(isinstance(revoked, list) and adapters <= set(map(str, revoked)), "issuer missing at the broker")
     except Rejected as error:
         raise Rejected(
-            f"the job's Odoo key could not be revoked now ({error}); it expires within an hour of its issue"
+            f"the credentials issued to this job could not be revoked now ({error}); they stay valid until they expire"
         ) from None
 
 

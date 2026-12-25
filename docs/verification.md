@@ -35,8 +35,9 @@ stops working after a revoke and after the scheduled cron. The `github-token` ac
 fake network: the requests it sends, the order in which a token is masked,
 saved and returned, what it prints on a refusal, and its post-step revocation.
 Native tests exercise the broker (token verification, release policy,
-the one-shot lease, grants and the Odoo user read from a signed scope with real
-SSH signatures, and its Cloud KMS, Cloud Storage and GitHub requests against
+the one-shot lease, grants and stacks read from a signed scope with real SSH
+signatures, issued credentials through a stub issuer, a guard that keeps the
+core free of any specific issuer, each issuer module on its own, and its Cloud KMS, Cloud Storage and GitHub requests against
 a fake transport), the workflow's broker client and pinned broker location,
 brokered key derivation, the adapter contract (several stacks of stub tools
 through the real preview, approval and apply), state-repository

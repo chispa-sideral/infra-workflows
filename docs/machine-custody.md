@@ -22,8 +22,9 @@ receives only what its verified identity allows:
 - for `plans-preview` and `apply` of a consumer with a stack that uses
   `integrations/github`, a token of the Org Provider App for that one
   repository;
-- for `plans-preview` and `apply` with an `odoo` stack, an Odoo API key of the
-  user the signed scope names, minted for that job execution.
+- for `plans-preview` and `apply`, for each stack whose adapter has an
+  [issuer](broker.md#responsibilities-and-boundaries), a login issued for that
+  stack and job execution.
 
 The broker derives the tenant from the token's `repository_owner_id` and
 `repository_id`, so a caller cannot name another state repository or signer
@@ -39,9 +40,9 @@ the job's later steps as step outputs, which each step receives through its own
 identity is registered for log masking and failure-detail redaction as soon as
 it arrives; the state repository's name and the config commit are not secret
 and stay readable. The job's last step asks GitHub to revoke the tokens and the
-broker to revoke the Odoo key, as a best effort: a token whose revocation fails
-expires within an hour, and an Odoo key
-[as its cron allows](broker.md#odoo-keys-per-job).
+broker to revoke what it issued, as a best effort: a token whose revocation
+fails expires within an hour, and an issued login
+[as its issuer describes](broker.md#issued-credentials).
 
 The tokens are short-lived. The age identities are not: a job holds its
 identities for its own duration, but the same identity is released to later
@@ -109,14 +110,17 @@ OpenTofu one token for one audience and never the request capability. Reviewed
 source and trusted runners remain assumptions: environment filtering is not an
 operating-system boundary between processes of the same user.
 
-**Odoo.** The long-lived Odoo login is the broker's service account. Its
-password is wrapped by the tenant's KMS key in the broker's configuration,
-unwrapped only inside the broker and sent only to the host it was wrapped for.
-A job receives a key of the user its signed scope names and can revoke only that
-key. The action in Odoo refuses every caller but the service account and never
-mints for that account, so a job's key cannot be used to mint another. The key
-goes to `odoo` stacks alone. What it does not protect against is listed under
-[Odoo keys per job](broker.md#odoo-keys-per-job).
+**Issued logins.** A target's long-lived login is an issuer's secret: wrapped by
+the tenant's KMS key in the broker's configuration, for one issuer, and
+unwrapped only inside the broker. A job receives credentials for the stacks of
+its own signed scope and can have only those revoked, and each stack's process
+receives only its own. For Odoo the password is sent only to the host it was
+wrapped for, the action in Odoo refuses every caller but the service account and
+never mints for that account, so a job's key cannot be used to mint another.
+Issuer modules share the broker's process and are
+[not isolated](broker.md#responsibilities-and-boundaries) from each other. What
+a key does not protect against is listed under
+[the Odoo issuer](broker.md#the-odoo-issuer).
 
 **Several stacks in one job.** Each [stack](adapters.md)'s process receives the
 logins of its own providers, its own project inputs and, for `opentofu`, a plan

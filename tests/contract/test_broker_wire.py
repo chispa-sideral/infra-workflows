@@ -41,8 +41,9 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 import yaml
 
-from infra_broker import auth, cloud, grants, odoo, service
-from infra_workflow import broker_client, providers, runtime, signed_scope
+from infra_broker import auth, cloud, grants, service
+from infra_broker.issuers import odoo
+from infra_workflow import broker_client, issued as issued_logins, providers, runtime, signed_scope
 from infra_workflow.contracts import Rejected
 
 prepare = import_module("jobs.github-provider.scripts.prepare")
@@ -70,15 +71,10 @@ TARGET_COMMIT, TARGET_INFRA = "a" * 40, "b" * 40
 CALLER_WORKFLOW = REPOSITORY + "/.github/workflows/release.yml@refs/heads/main"
 ROOT = Path(__file__).resolve().parents[2]
 ACTION = ROOT / ".github/actions/github-token"
-# The caller's own Odoo: the broker's service user, the user its signed scope names, and another one.
-ODOO_URL, ODOO_ACTION, SERVICE, ERP = (
-    "https://odoo.example.invalid",
-    89,
-    "broker@example.invalid",
-    "erp@example.invalid",
-)
-ODOO_USERS = {6: SERVICE, 7: ERP, 8: "other@example.invalid"}
-ODOO_STACK = {"id": "erp", "adapter": "odoo", "path": "infra/erp", "odoo_user": ERP}
+# The caller's own Odoo: the broker's service user, and two users its signed scope names.
+ODOO_URL, ODOO_ACTION = "https://odoo.example.invalid", 89
+ODOO_USERS = {6: "broker", 7: "erp", 8: "crm"}
+ODOO_STACK = {"id": "erp", "adapter": "odoo", "path": "infra/erp", "odoo_user": 7}
 MERGE, HEAD, HEAD_INFRA = "1" * 40, "2" * 40, "3" * 40
 # Read before any test replaces it: the broker locations this release really trusts.
 RELEASE_TRUST = frozenset().union(*broker_client.TRUSTED_BROKERS.values())
@@ -162,6 +158,11 @@ class OdooRows(list):
         (row,) = self
         return row["id"]
 
+    @property
+    def login(self):
+        (row,) = self
+        return row["login"]
+
     def unlink(self):
         for row in list(self):
             self.table.remove(row)
@@ -218,7 +219,13 @@ class Odoo:
         )
         vars(env).update(uid=user, context=context, registry=SimpleNamespace(clear_cache=clear_cache))
         scope = {"env": env, "datetime": datetime, "UserError": RuntimeError}
-        exec(code, scope)
+        before = list(self.keys)
+        try:
+            exec(code, scope)
+        except RuntimeError:
+            # A failed call is rolled back as a whole.
+            self.keys[:] = before
+            raise
         return scope.get("action", False)
 
     def answer(self, body):
@@ -280,7 +287,12 @@ class World:
         self.wrapped = {
             "wrapped-config": {"purpose": "config", "age_key": self.config_identity},
             "wrapped-state": {"purpose": "state", "repository_id": REPOSITORY_ID, "age_key": self.state_identity},
-            "wrappedOdoo": {"purpose": "odoo", "url": ODOO_URL, "password": "service-password"},
+            "wrappedOdoo": {
+                "purpose": "issuer",
+                "adapter": "odoo",
+                "url": ODOO_URL,
+                "password": "service-password",
+            },
         }
         registry = {"config": "wrapped-config", "repositories": {REPOSITORY_ID: "wrapped-state"}}
         self.registry = json.dumps(registry).encode()
@@ -291,12 +303,14 @@ class World:
             "kms_key": KMS_KEY,
             "state_app": {"client_id": "IvState", "kms_key_version": KMS_KEY + "/cryptoKeyVersions/1"},
             "provider_app": {"client_id": "IvProvider", "kms_key_version": KMS_KEY + "/cryptoKeyVersions/2"},
-            "odoo": {
-                "url": ODOO_URL,
-                "database": "example",
-                "login": SERVICE,
-                "password": "wrappedOdoo",
-                "action_id": ODOO_ACTION,
+            "issuers": {
+                "odoo": {
+                    "secret": "wrappedOdoo",
+                    "url": ODOO_URL,
+                    "database": "example",
+                    "login": "broker",
+                    "action_id": ODOO_ACTION,
+                }
             },
         }
         configuration = {
@@ -532,7 +546,7 @@ class BrokerWireTests(unittest.TestCase):
             "INFRA_BROKER": LOCATION,
             "INFRA_WORKFLOW_REF": WORKFLOW_REF,
             "INFRA_ALLOW_PROVIDER": "true",
-            "INFRA_STACKS": '[{"id":"default","providers":["integrations/github"]}]',
+            "INFRA_STACKS": '[{"id":"default","adapter":"opentofu","providers":["integrations/github"]}]',
             "GITHUB_OUTPUT": str(outputs),
             "GITHUB_REPOSITORY": REPOSITORY,
         }
@@ -587,17 +601,22 @@ class BrokerWireTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
 class OdooKeyTests(unittest.TestCase):
-    """One job's Odoo key, from the reviewed stack through the broker to the shipped action and back."""
+    """One job's Odoo keys, from the reviewed stacks through the broker to the shipped action and back."""
 
     def setUp(self):
         self.world = World()
         self.world.odoo = self.odoo = Odoo()
         self.outputs = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outputs"
-        signers, sign = signer(self.outputs.parent)
-        own = {"repository": REPOSITORY, "repository_id": REPOSITORY_ID, "owner_id": OWNER}
-        raw = scope_document(**own, grants=None, stacks=[ODOO_STACK])
-        self.world.propose(raw, sign(raw), signers)
+        self.signers, self.sign = signer(self.outputs.parent)
+        self.propose(ODOO_STACK, ODOO_STACK | {"id": "crm", "path": "infra/crm", "odoo_user": 8})
         connect(self, self.world)
+
+    def propose(self, *stacks):
+        """Sign a scope with these stacks onto the pull request's head."""
+        own = {"repository": REPOSITORY, "repository_id": REPOSITORY_ID, "owner_id": OWNER}
+        self.stacks = list(stacks)
+        raw = scope_document(**own, grants=None, stacks=self.stacks)
+        self.world.propose(raw, self.sign(raw), self.signers)
 
     def step(self, operation, check="9001", **env):
         """Run the job's bootstrap or cleanup step as the workflow does; returns its outputs."""
@@ -615,7 +634,7 @@ class OdooKeyTests(unittest.TestCase):
             "INFRA_BROKER": LOCATION,
             "INFRA_WORKFLOW_REF": WORKFLOW_REF,
             "INFRA_ALLOW_PROVIDER": "true",
-            "INFRA_STACKS": json.dumps([ODOO_STACK | {"providers": []}]),
+            "INFRA_STACKS": json.dumps([stack | {"providers": []} for stack in self.stacks]),
             "INFRA_SOURCE_SHA": HEAD,
             "GITHUB_OUTPUT": str(self.outputs),
         }
@@ -626,14 +645,19 @@ class OdooKeyTests(unittest.TestCase):
     def names(self):
         return [row["name"] for row in self.odoo.keys]
 
-    def test_a_job_receives_a_key_of_the_signed_user_and_its_cleanup_ends_that_key_alone(self):
-        login = json.loads(self.step(prepare.prepare_bootstrap)["odoo-login"])
-        (key,) = self.odoo.keys
+    def test_each_stack_receives_a_key_of_its_signed_user_and_the_cleanup_ends_the_jobs_keys_alone(self):
+        issued = json.loads(self.step(prepare.prepare_bootstrap)["issued"])
+        environments = {name: issued_logins.ISSUED["odoo"].environment(login) for name, login in issued.items()}
         self.assertEqual(
-            login, {"ODOO_URL": ODOO_URL, "ODOO_DB": "example", "ODOO_USERNAME": ERP, "ODOO_PASSWORD": key["key"]}
+            environments,
+            {
+                login: {"ODOO_URL": ODOO_URL, "ODOO_DB": "example", "ODOO_USER": login, "ODOO_PASSWORD": key["key"]}
+                for login, key in zip(("erp", "crm"), self.odoo.keys, strict=True)
+            },
         )
-        self.assertEqual((key["user_id"], key["scope"]), (7, None))
-        self.assertTrue(key["name"].endswith(" 9001"))
+        self.assertEqual([(key["user_id"], key["scope"]) for key in self.odoo.keys], [(7, None), (8, None)])
+        self.assertEqual({key["name"].split()[-1] for key in self.odoo.keys}, {"9001"})
+        key = self.odoo.keys[0]
         remaining = key["expiration_date"] - datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
         # Longer than the longest managed job. With the cron's interval, and what Odoo's scheduler may
         # be late (it polls every 60 to 69 seconds), at most an hour.
@@ -643,10 +667,26 @@ class OdooKeyTests(unittest.TestCase):
         self.assertLessEqual(remaining + late, datetime.timedelta(hours=1))
         self.step(prepare.prepare_bootstrap, check="90010")
         self.step(prepare.revoke_tokens)
-        self.assertEqual([name.split()[-1] for name in self.names()], ["90010"])
+        self.assertEqual([name.split()[-1] for name in self.names()], ["90010"] * 2)
         self.assertEqual(self.odoo.cleared, 1)
         # A second cleanup finds nothing and is no failure.
         self.step(prepare.revoke_tokens)
+
+    def test_sixteen_stacks_of_one_user_get_a_key_each_in_two_calls_and_one_bad_id_leaves_none(self):
+        stacks = [ODOO_STACK | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(16)]
+        self.propose(*stacks)
+        with patch.object(self.odoo, "answer", side_effect=self.odoo.answer) as answer:
+            issued = json.loads(self.step(prepare.prepare_bootstrap)["issued"])
+        self.assertEqual(answer.call_count, 2)
+        self.assertEqual(len({login["api_key"] for login in issued.values()}), 16)
+        self.step(prepare.revoke_tokens)
+        self.assertEqual(self.odoo.keys, [])
+        # An unknown user, and the broker's own: with its key a job could mint more.
+        for user in (99, 6):
+            self.propose(*stacks[:3], stacks[3] | {"odoo_user": user})
+            with self.subTest(user=user), self.assertRaisesRegex(Rejected, "HTTP 502: odoo"):
+                self.step(prepare.prepare_bootstrap, check=f"90{user}")
+            self.assertEqual(self.odoo.keys, [])
 
     def test_a_key_whose_answer_was_lost_is_revoked_and_one_minted_after_the_cleanup_is_left_to_the_cron(self):
         deliver = self.world.open
@@ -659,10 +699,11 @@ class OdooKeyTests(unittest.TestCase):
 
         with patch.object(self.world, "open", lose), self.assertRaisesRegex(Rejected, "broker login failed"):
             self.step(prepare.prepare_bootstrap)
-        self.assertEqual(len(self.odoo.keys), 1)
+        self.assertEqual(len(self.odoo.keys), 2)
         self.step(prepare.revoke_tokens)
         self.assertEqual(self.odoo.keys, [])
 
+        self.propose(ODOO_STACK)
         self.step(prepare.revoke_tokens, check="9002")
         self.step(prepare.prepare_bootstrap, check="9002")
         self.step(prepare.prepare_bootstrap, check="9003")
@@ -678,21 +719,18 @@ class OdooKeyTests(unittest.TestCase):
         # Every run, because Odoo's own cleanup may have deleted the row without clearing its cache.
         self.assertEqual(self.odoo.cleared, cleared + 2)
 
-    def test_the_action_serves_the_broker_alone_and_never_mints_for_the_broker_itself(self):
-        settings = self.world.broker.config["tenants"][OWNER]["odoo"]
-        key = odoo.mint(settings, "service-password", "1", ERP)
-        for name, (login, secret, user) in {
-            "a job with its key": (ERP, key, "other@example.invalid"),
-            "the broker's own user": (SERVICE, "service-password", SERVICE),
-            "an unknown user": (SERVICE, "service-password", "nobody"),
-        }.items():
-            with self.subTest(name), self.assertRaises(odoo.Denied) as denied:
-                odoo.mint(settings | {"login": login}, secret, "2", user)
-            self.assertEqual(denied.exception.category, "odoo")
+    def test_the_action_serves_the_broker_alone_and_only_its_own_kind_of_job_name(self):
+        settings = dict(self.world.broker.config["tenants"][OWNER]["issuers"]["odoo"])
+        del settings["secret"]
+        secret = {"url": ODOO_URL, "password": "service-password"}
+        (key,) = odoo.issue(settings, secret, "1", [{"odoo_user": 7}])
+        with self.subTest("a job with its key"), self.assertRaises(odoo.Denied) as denied:
+            odoo.issue(settings | {"login": "erp"}, secret | {"password": key["api_key"]}, "2", [{"odoo_user": 8}])
+        self.assertEqual(denied.exception.category, "odoo")
         for check in ("", "1%", "1' or", "٣"):
             with self.subTest(check=check), self.assertRaises(odoo.Denied):
-                odoo.revoke(settings, "service-password", check)
-        self.assertEqual([row["key"] for row in self.odoo.keys], [key])
+                odoo.revoke(settings, secret, check)
+        self.assertEqual([row["key"] for row in self.odoo.keys], [key["api_key"]])
 
 
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
@@ -796,10 +834,14 @@ class SharedRuleTests(unittest.TestCase):
                     {"id": "erp-2", "adapter": "vendor.tool-x", "path": "infra/erp/prod.eu"},
                 ]
             },
-            "odoo stacks of one user": {
-                "stacks": [stack, ODOO_STACK, ODOO_STACK | {"id": "erp-2", "path": "infra/erp-2", "providers": ["a/b"]}]
+            "odoo stacks of one user and of two": {
+                "stacks": [
+                    stack,
+                    ODOO_STACK,
+                    ODOO_STACK | {"id": "erp-2", "path": "infra/erp-2", "providers": ["a/b"]},
+                    ODOO_STACK | {"id": "crm", "path": "infra/crm", "odoo_user": 2147483647},
+                ]
             },
-            "a plain odoo login": {"stacks": [ODOO_STACK | {"odoo_user": "Admin"}]},
             "sixteen stacks": {"stacks": [stack | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(16)]},
         }
         refused = {
@@ -852,13 +894,12 @@ class SharedRuleTests(unittest.TestCase):
             "unknown stack field": {"stacks": [stack | {"command": "make"}]},
             "missing stack field": {"stacks": [{name: value for name, value in stack.items() if name != "adapter"}]},
             "odoo stack without a user": {"stacks": [stack | {"adapter": "odoo"}]},
-            "another adapter with a user": {"stacks": [stack | {"odoo_user": ERP}]},
-            "odoo stacks of two users": {
-                "stacks": [ODOO_STACK, ODOO_STACK | {"id": "erp-2", "path": "infra/erp-2", "odoo_user": "Admin"}]
-            },
+            "odoo stack with another field": {"stacks": [ODOO_STACK | {"odoo_login": "erp"}]},
+            "another adapter with a user": {"stacks": [stack | {"odoo_user": 7}]},
+            "an adapter no module serves with a user": {"stacks": [stack | {"adapter": "odoo.next", "odoo_user": 7}]},
             **{
                 f"odoo user {value!r}": {"stacks": [ODOO_STACK | {"odoo_user": value}]}
-                for value in ["", " admin", "a b", "admin\n", "%", "a" * 129, 7, None, [ERP]]
+                for value in [0, -7, 1 << 31, 7.0, "7", "erp@example.invalid", True, None, [7]]
             },
             "repeated stack id": {"stacks": [stack, stack | {"path": "infra/other"}]},
             "repeated stack path": {"stacks": [stack, stack | {"id": "other"}]},
@@ -896,6 +937,28 @@ class SharedRuleTests(unittest.TestCase):
             "no frontmatter": (b"Shared configuration.\n", False),
             "not UTF-8": (valid + b"\xff", False),
             "not YAML": (valid.replace(b"---\n", b"---\n{\n", 1), False),
+            **{
+                # As a signer would write it. YAML 1.1 reads several of these as a number that differs from the text.
+                f"odoo user spelled {text}": (
+                    scope_document(stacks=[ODOO_STACK]).replace(b"odoo_user: 7\n", f"odoo_user: {text}\n".encode()),
+                    accepted,
+                )
+                for text, accepted in {
+                    "34": True,
+                    "34  # admin@example.com": True,
+                    "034": False,
+                    "0x22": False,
+                    "0b11": False,
+                    "3_4": False,
+                    "1:30": False,
+                    "+34": False,
+                    "'34'": False,
+                    "true": False,
+                    "34.0": False,
+                }.items()
+            },
+            "a schema version spelled another way": (valid.replace(b"schema_version: 3", b"schema_version: 0x3"), True),
+            "a boolean schema version": (valid.replace(b"schema_version: 3", b"schema_version: true"), False),
             "a date for a ref": (valid.replace(b"- refs/heads/main", b"- 2001-01-01"), False),
             "an impossible date": (valid.replace(b"- refs/heads/main", b"- 2001-99-99"), False),
             "oversized": (valid + b"x" * 16384, False),

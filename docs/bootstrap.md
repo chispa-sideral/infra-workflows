@@ -224,8 +224,8 @@ Use native OIDC when the provider needs to request fresh tokens itself.
 ### Odoo job keys
 
 A repository with an `odoo` [stack](usage.md#the-odoo-user-of-a-stack) needs no
-`ODOO_*` login in the provider files. The broker mints an Odoo API key for each
-job; [Odoo keys per job](broker.md#odoo-keys-per-job) describes how. The setup
+`ODOO_*` login in the provider files. The broker issues an Odoo API key for each
+such stack of a job; [the Odoo issuer](broker.md#the-odoo-issuer) describes how. The setup
 is one server action and one cron in the tenant's Odoo 18, and nothing else.
 They ship with this project as a `@godoo-dev/stateman` module,
 [`job-keys.mjs`](../components/odoo/job-keys.mjs).
@@ -275,14 +275,16 @@ They ship with this project as a `@godoo-dev/stateman` module,
    of the server action "infra-workflows: job keys". Delete `plan.json`, and
    keep `recovery.json`.
 4. **Broker.** Give the operator the origin, database, service login, action ID
-   and the [wrapped password](broker.md#wrap-the-odoo-password) for the tenant's
-   `odoo` settings.
+   and the [wrapped password](broker.md#wrap-an-issuers-secret) for the tenant's
+   `issuers.odoo` [settings](broker.md#configuration). The broker must be of a
+   release that has the issuer before anyone signs a scope with `odoo_user`: an
+   older one refuses the whole scope, its grants included.
 5. **Org Provider App.** Install it with `Contents: Read` on each consumer with
    an `odoo` stack; the broker reads the signed scope with it. The state
    repository needs nothing more.
 6. **Maintenance.** Once a release has the `odoo` adapter, declare the directory
    as an ordinary `odoo` stack of `OWNER/infra-state`, which maintains both
-   records from then on. Its `odoo_user` must be an Odoo administrator, because
+   records from then on. Its `odoo_user` must be the ID of an Odoo administrator, because
    only administrators can edit server actions. To update, copy the module from
    the new release tag in a reviewed pull request.
 

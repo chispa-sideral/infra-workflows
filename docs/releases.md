@@ -48,15 +48,15 @@ What a consumer changes:
 What a tenant administrator checks: a provider profile may no longer set a
 variable that starts with `NODE_`, `NPM_` or `ANSIBLE_`.
 
-**Odoo keys per job.** The broker can mint an
-[Odoo API key for one job](broker.md#odoo-keys-per-job) and revoke it when the
-job ends, for the `odoo_user` a signed scope names on an `odoo` stack. The
-adapter that runs such a stack follows in a later release, and until then the
-trust gate refuses the stack. Existing scopes, callers and tenants change
-nothing. For a tenant that will use it, the order is: deploy the broker
-(`broker-v0.2.0` accepts `odoo_user`; an older one refuses the whole scope and
-its grants), set up [Odoo job keys](bootstrap.md#odoo-job-keys), and only then
-sign a scope with an `odoo` stack.
+**Issued logins.** The broker can [issue a login](broker.md#issued-credentials)
+for one stack and job and revoke it when the job ends. Odoo is the first target:
+an `odoo` stack names a user ID in `odoo_user`. The adapter that runs such a
+stack follows in a later release, and until then the trust gate refuses it.
+Existing scopes, callers and tenants change nothing. For a tenant that will use
+it, the order is: deploy the broker (`broker-v0.2.0` accepts `odoo_user`; an
+older one refuses the whole scope and its grants), set up
+[Odoo job keys](bootstrap.md#odoo-job-keys), and only then sign a scope with an
+`odoo` stack.
 
 `read-state` takes an optional `stack`, and `age-key` is optional for a job that
 needs only `commit` or `blob`. Finish running applies before `v2` moves: a saved
