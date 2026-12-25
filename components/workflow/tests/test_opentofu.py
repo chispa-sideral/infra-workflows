@@ -37,6 +37,7 @@ class PlanEncryptionTests(unittest.TestCase):
         for expected in [
             'key_provider "pbkdf2" "saved_plans"',
             'passphrase = "' + PLAN_KEY + '"',
+            "iterations = 200000",
             'method "aes_gcm" "saved_plans"',
             "enforced = true",
         ]:
