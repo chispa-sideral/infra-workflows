@@ -82,11 +82,13 @@ def plan_encryption(key):
     """`TF_ENCRYPTION` that encrypts saved plans with AES-GCM under `key`.
 
     OpenTofu 1.12 has no `static` key provider outside its tests, so the base64
-    256-bit key is the PBKDF2 passphrase. `enforced` requires plan encryption.
+    256-bit key is the PBKDF2 passphrase. Iterations slow the guessing of weak
+    passphrases, which a 256-bit key does not need, so they are the fewest OpenTofu
+    accepts. `enforced` requires plan encryption.
     """
     key_bytes(key)
     return (
-        'key_provider "pbkdf2" "saved_plans" {\n  passphrase = "' + key + '"\n}\n'
+        'key_provider "pbkdf2" "saved_plans" {\n  passphrase = "' + key + '"\n  iterations = 200000\n}\n'
         'method "aes_gcm" "saved_plans" {\n  keys = key_provider.pbkdf2.saved_plans\n}\n'
         "plan {\n  method = method.aes_gcm.saved_plans\n  enforced = true\n}\n"
     )
@@ -261,8 +263,8 @@ class OpenTofu:
 
     def run(self, *args, allowed=(0,)):
         env = self.env
-        # Only commands that write or read the saved plan get its key: OpenTofu derives the
-        # encryption key, about half a CPU second, in every command that loads state or a plan.
+        # Only commands that write or read the saved plan get its key: OpenTofu spends CPU
+        # deriving the encryption key in every command that loads state or a plan.
         if args[0] in {"plan", "apply"} or str(self.plan) in args:
             env = env | self.encryption
         if self.tokens and args[0] in {"plan", "apply"}:
