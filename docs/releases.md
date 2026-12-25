@@ -40,6 +40,14 @@ broker operator prepare the tenant first.
   [ordered reviewers](bootstrap.md#ordered-reviewers) for fallback.
 - A run in progress while the state repository's `main` changes stops and
   needs **Re-run all jobs**.
+- A signed scope may have at most 6144 bytes of prose after its frontmatter,
+  and the scope gate reads that prose as limits instead of an inventory. `v1`
+  accepts longer scopes; the `v2` trust gate refuses them. A consumer over the
+  limit shortens its scope as
+  [Write and sign the scope](../CONSUMERS.md#3-write-and-sign-the-scope)
+  describes, has it signed and merges it before moving to `v2`. The same
+  section requires an opening "Editing this file" section in every scope. Add
+  it the next time the scope is signed; no check looks for it.
 
 **New in `v2`: tokens for another repository.** A repository can let named
 jobs of other repositories, in any organization the broker serves, obtain a
@@ -65,10 +73,10 @@ deploy key or additional GitHub App.
   installation token works against the container registry across
   organizations is untested; do not rely on `packages` for that yet.
 
-**What does not change:** signed scopes without `grants`, the `.enc.tfstate` format, the
-saved-plan key derivation, exports, `project-age-recipient` and each project's
-own `INFRA_STATE_AGE_KEY`, Tailscale settings, and the tenant's off-host
-`recovery_recipient`.
+**What does not change:** the scope signature and frontmatter fields apart from
+`grants`, the `.enc.tfstate` format, the saved-plan key derivation, exports,
+`project-age-recipient` and each project's own `INFRA_STATE_AGE_KEY`, Tailscale
+settings, and the tenant's off-host `recovery_recipient`.
 
 **What the administrator needs first.** GitHub never returns a secret's value,
 so `INFRA_BOOTSTRAP` itself is not a source of the old keys.
@@ -127,9 +135,10 @@ moved in step 5.
    repository's planner and executor still hold an identity that decrypts its
    siblings' not-yet-migrated state. Complete steps 5 and 6 for every
    repository without delay.
-5. Move each caller to `@v2`: change the `uses:` refs, replace
-   `secrets.bootstrap` with the `broker` input, update the `read-state` inputs
-   and add `id-token: write` to the jobs that call it. Update exact-match OIDC
+5. First, still on `v1`, shorten, sign and merge any scope with more than 6144
+   bytes of prose. Then move each caller to `@v2`: change the `uses:` refs,
+   replace `secrets.bootstrap` with the `broker` input, update the `read-state`
+   inputs and add `id-token: write` to the jobs that call it. Update exact-match OIDC
    trust rules and runner-group `selected_workflows` that name
    `@refs/tags/stable` or `@refs/tags/v1`. Finish or cancel `v1` runs of a
    repository before its first `v2` run: a saved plan from one cannot be applied

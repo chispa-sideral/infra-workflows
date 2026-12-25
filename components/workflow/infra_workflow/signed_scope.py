@@ -20,6 +20,8 @@ EXPORT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
 REVIEWER_ADAPTERS = {"claude", "codex"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 SCOPE_PATH = "infra/scope.md"
+SCOPE_DOCUMENT = re.compile(r"---\r?\n(.*?)\r?\n---\r?\n(.+)", re.DOTALL)
+PROSE_LIMIT = 6144
 # `grants` lets named jobs of other repositories ask the broker for a token of this one. The
 # workflow only validates the field; the broker reads and enforces it (docs/broker.md).
 GRANT_FIELDS = {
@@ -165,7 +167,7 @@ def document(raw, expected, required=JOB_CONTEXT):
         text = raw.decode("utf-8")
     except UnicodeError as error:
         raise Rejected("scope must be UTF-8") from error
-    match = re.fullmatch(r"---\r?\n(.*?)\r?\n---\r?\n(.+)", text, re.DOTALL)
+    match = SCOPE_DOCUMENT.fullmatch(text)
     if match is None:
         raise Rejected("scope requires YAML frontmatter and a permission document")
     try:
@@ -313,6 +315,22 @@ def from_commit(consumer, source_sha, allowed_signers, expected):
     return verify(*committed(consumer, source_sha, SCOPE_PATH), allowed_signers, expected)
 
 
+def limit_prose(scope):
+    """Refuse a verified scope whose prose, in bytes after the frontmatter, exceeds the limit.
+
+    Only for the submitted commit. A base branch over the limit must still verify, or the PR that
+    shortens its scope could never pass, and the broker accepts every document `document()` does.
+    """
+    match = SCOPE_DOCUMENT.fullmatch(scope)
+    size = len(match[2].encode()) if match else 0
+    require(
+        size <= PROSE_LIMIT,
+        f"infra/scope.md has {size} bytes of prose after the frontmatter; the limit is {PROSE_LIMIT}. "
+        "Remove inventory, explanations, history and finished work. Keep limits and prohibitions. See "
+        "https://github.com/chispa-sideral/infra-workflows/blob/main/CONSUMERS.md#3-write-and-sign-the-scope",
+    )
+
+
 def load(allowed_signers, repository, consumer=None, source_sha=None, repository_id=None, owner_id=None):
     """Admit a repository by its signed scope alone; the signed ref is the allowed ref."""
     require(
@@ -328,6 +346,7 @@ def load(allowed_signers, repository, consumer=None, source_sha=None, repository
         parse_signers(allowed_signers),
         {"repository": repository, "repository_id": repository_id, "owner_id": owner_id},
     )
+    limit_prose(signed["scope"])
     return {
         "github": {"repository": repository, "allowed_ref": signed["context"]["ref"]},
         "scope": signed["scope"],

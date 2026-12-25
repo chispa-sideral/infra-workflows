@@ -564,6 +564,8 @@ class SharedRuleTests(unittest.TestCase):
             "level list": {"grants": [grant | {"permissions": {"contents": ["read"]}}]},
         }
         documents = {name: (scope_document(**changes), True) for name, changes in accepted.items()}
+        # The workflow's prose limit belongs to run admission, never to the document rules both sides share.
+        documents["prose over the workflow's limit"] = (scope_document() + b"x" * signed_scope.PROSE_LIMIT, True)
         documents |= {name: (scope_document(**changes), False) for name, changes in refused.items()}
         valid = scope_document()
         documents |= {

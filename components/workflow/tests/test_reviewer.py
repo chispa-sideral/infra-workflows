@@ -15,6 +15,8 @@ from infra_workflow.contracts import Rejected, encoded, sha256
 from infra_workflow.opentofu import BASE_ENVIRONMENT
 from infra_workflow.review import adapter_result, packet
 from infra_workflow.runtime import Bootstrap
+from infra_workflow.signed_scope import PROSE_LIMIT, limit_prose
+from jobs.report.scripts.report import decision_rows
 
 IDENTITY = dict(
     repository_id="123",
@@ -256,6 +258,28 @@ class ReviewerCustodyTests(unittest.TestCase):
             self.assertRaisesRegex(Rejected, "keyless auth"),
         ):
             reviewer.prepare_review()
+
+    def test_scope_refused_while_preparing_the_review_reaches_the_report(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(
+                os.environ,
+                {"INFRA_REVIEW_PHASE": "source", "RUNNER_TEMP": root, "GITHUB_OUTPUT": str(Path(root) / "output")},
+            ),
+            patch.object(
+                reviewer,
+                "context",
+                side_effect=lambda **_: limit_prose("---\nref: main\n---\n" + "x" * (PROSE_LIMIT + 1)),
+            ),
+        ):
+            with self.assertRaisesRegex(Rejected, "6145 bytes"):
+                reviewer.prepare_review()
+            name, _, area = (Path(root) / "output").read_text().strip().partition("=")
+            self.assertEqual(name, "area")
+            record = json.loads((Path(area) / "failure.json").read_bytes())
+        report = " ".join(decision_rows("source-decision", "Trust gate", record, False))
+        for expected in ["**Trust gate failed:**", "6145 bytes", "limit is 6144", "Keep limits", "CONSUMERS.md#3-"]:
+            self.assertIn(expected, report)
 
     def test_prepare_review_requires_explicit_effective_reviewer_and_rejects_unauthorized_before_secrets(self):
         cfg = make_config(

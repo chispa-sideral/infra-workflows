@@ -79,7 +79,14 @@ def prepare_review():
     env = os.environ
     phase = env["INFRA_REVIEW_PHASE"]
     require(phase in {"source", "effects"}, "invalid security review phase")
-    env, review_packet, area, authorization, boot, config = context(require_config_pin=(phase == "effects"))
+    try:
+        env, review_packet, area, authorization, boot, config = context(require_config_pin=(phase == "effects"))
+    except Rejected as error:
+        # No operation area exists yet. The report reads the reason, such as a refused scope, from this record.
+        area = Path(tempfile.mkdtemp(dir=env["RUNNER_TEMP"], prefix="infra-rejected-"))
+        private_write(area / "failure.json", encoded({"failure": str(error), "attempts": []}))
+        output("area", str(area))
+        raise
     approved_scope = review_packet.get("approved_scope")
     require(
         isinstance(approved_scope, dict) and "effective_reviewer" in approved_scope,

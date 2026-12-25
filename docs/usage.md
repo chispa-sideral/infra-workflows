@@ -6,8 +6,11 @@
 
 Keep `scope.md` and its detached SSH signature `scope.md.sig` in `infra/`.
 The signed UTF-8 document names the repository, repository ID, owner ID and
-admitted branch. It describes allowed effects for the whole root, including
-imports, privileged resource changes, access grants and sensitive outputs. A
+admitted branch. Its prose sets limits for the whole root, such as which kinds
+of resource may be imported or destroyed, who holds privileges and who receives
+credentials. It is not an inventory of `infra/`: a routine change within the
+limits needs no new signature. [Write and sign the scope](../CONSUMERS.md#3-write-and-sign-the-scope)
+has the required opening section and says what to write and leave out. A
 signer listed in the tenant's `<state-repo>` `config/allowed_signers` signs the
 exact file with the `infra-workflows-scope` namespace:
 
@@ -36,9 +39,13 @@ Put the YAML between `---` delimiters and append the scope prose. The
 frontmatter also accepts `exports`, one of `reviewer` or `reviewers`, and
 [`grants`](#grants-to-other-repositories).
 `infrastructure_path` is always `infra`. `environment` is required for schema
-compatibility and otherwise unused; model environments in the root. Imports,
-access grants and sensitive outputs are described in the prose, which the gates
-review.
+compatibility and otherwise unused; model environments in the root.
+
+The prose after the frontmatter may be at most 6144 bytes. The trust gate
+refuses a longer one on PR and push runs, and the report gives its size. Only
+the submitted commit's scope is measured, so a PR can shorten a scope that is
+over the limit on the admitted branch. The frontmatter does not count, but the
+whole file may be at most 16384 bytes.
 
 For automatic fallback, replace the single `reviewer` mapping with an
 ordered list and sign the updated scope.
