@@ -31,10 +31,29 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - name: Install pinned workflow linter
-        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-      - name: Install age for state tests
-        run: sudo apt-get install -y age
+      # Release archives, each checked against its SHA-256 before anything in it is extracted or run.
+      - name: Install the workflow linter and age
+        env:
+          ACTIONLINT_URL: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          AGE_URL: https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-linux-amd64.tar.gz
+          AGE_SHA256: bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/check-tools"
+          mkdir "$tools"
+          cd "$tools"
+          curl --fail --silent --show-error --location --retry 3 --output actionlint.tar.gz "$ACTIONLINT_URL"
+          curl --fail --silent --show-error --location --retry 3 --output age.tar.gz "$AGE_URL"
+          sha256sum --check --strict <<< "$ACTIONLINT_SHA256  actionlint.tar.gz"
+          sha256sum --check --strict <<< "$AGE_SHA256  age.tar.gz"
+          tar --extract --file actionlint.tar.gz actionlint
+          tar --extract --file age.tar.gz --strip-components 1 age/age age/age-keygen
+          # Tests that need age are skipped when it is missing, so a missing tool must fail here.
+          ./actionlint -version
+          ./age --version
+          ./age-keygen --version
+          echo "$tools" >> "$GITHUB_PATH"
       - run: uv run --script scripts/verify.py
   # Builds the broker image from its own directory and starts it. Nothing is pushed, no registry is
   # logged in to and the job has no secret: a pull request can only build and run its own code here.

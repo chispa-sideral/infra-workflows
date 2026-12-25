@@ -41,14 +41,27 @@
     },
     {
       "customType": "regex",
-      "description": "actionlint installed by the checks workflow",
+      "description": "actionlint release archive and its SHA-256 in the checks workflow",
       "managerFilePatterns": [
         "/^\\.github/workflows/checks\\.yml$/"
       ],
       "matchStrings": [
-        "go install github\\.com/(?<depName>rhysd/actionlint)/cmd/actionlint@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+        "ACTIONLINT_URL: https://github\\.com/(?<depName>rhysd/actionlint)/releases/download/(?<currentValue>v[^/]+)/\\S+\\n\\s+ACTIONLINT_SHA256: (?<currentDigest>[a-f0-9]{64})"
       ],
-      "datasourceTemplate": "github-releases"
+      "datasourceTemplate": "github-release-attachments",
+      "autoReplaceStringTemplate": "ACTIONLINT_URL: https://github.com/{{{depName}}}/releases/download/{{{newValue}}}/actionlint_{{{replace '^v' '' newValue}}}_linux_amd64.tar.gz\n          ACTIONLINT_SHA256: {{{newDigest}}}"
+    },
+    {
+      "customType": "regex",
+      "description": "age release archive and its SHA-256 in the checks workflow",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/checks\\.yml$/"
+      ],
+      "matchStrings": [
+        "AGE_URL: https://github\\.com/(?<depName>FiloSottile/age)/releases/download/(?<currentValue>v[^/]+)/\\S+\\n\\s+AGE_SHA256: (?<currentDigest>[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "autoReplaceStringTemplate": "AGE_URL: https://github.com/{{{depName}}}/releases/download/{{{newValue}}}/age-{{{newValue}}}-linux-amd64.tar.gz\n          AGE_SHA256: {{{newDigest}}}"
     },
     {
       "customType": "regex",
