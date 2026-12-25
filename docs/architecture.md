@@ -57,8 +57,10 @@ validates the saved plan when applying it.
 
 The merge concurrency group holds one execution per repository through
 publication; later runs wait and never cancel it. Each PR has its own group, in
-which a newer preview cancels the older one. A preview only reads state, and a
-PR run never applies, so a cancelled run cannot leave state half written. The
-publisher compares the consumer's blob and fast-forwards the
-`state` branch without touching `main`. If publication fails, the encrypted
+which a newer preview cancels the older one. A preview job that finds the PR's
+head moved before that cancellation arrives fails and sets its `superseded`
+output, which keeps `report` and `failure-diagnostics` from running. A preview
+only reads state, and a PR run never applies, so a cancelled run cannot leave
+state half written. The publisher compares the consumer's blob and fast-forwards
+the `state` branch without touching `main`. If publication fails, the encrypted
 recovery file remains available in the run for 14 days.

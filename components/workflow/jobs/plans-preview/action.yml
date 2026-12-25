@@ -1,6 +1,9 @@
 name: plans-preview
 description: Reviewed native preview to a natively encrypted saved plan
 outputs:
+  superseded:
+    description: The pull request's head moved past this run's commit ('true'), so there is no result to report
+    value: ${{ steps.operation.outputs.superseded }}
   failure-detail:
     description: Failure detail with known secret values removed
     value: ${{ steps.operation.outputs.failure-detail }}

@@ -243,10 +243,10 @@ Notes on the example:
 Open a PR with the root, the lockfile and the signed scope. The infrastructure
 call runs the trust gate, the preview and the scope gate, and posts one report
 comment on the PR. When a later push calls it again, that PR's unfinished
-preview is cancelled. A PR never applies. After merge, the push run plans again
-on the admitted branch, applies the approved saved plan, publishes the new state
-and runs the release. [Usage](docs/usage.md) explains gates, outputs, failures
-and recovery.
+preview is cancelled, or fails as superseded, without a report. A PR never
+applies. After merge, the push run plans again on the admitted branch, applies
+the approved saved plan, publishes the new state and runs the release.
+[Usage](docs/usage.md) explains gates, outputs, failures and recovery.
 
 ## Optional examples
 

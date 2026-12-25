@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from .contracts import Rejected, encoded, require
+from .contracts import Rejected, Superseded, encoded, require
 from .github import GitHub, HTTPFailure
 
 
@@ -91,16 +91,19 @@ def guarded(function, *, diagnostics=False):
     except Exception as error:
         from .opentofu import ToolFailure
 
-        if diagnostics:
-            try:
+        try:
+            if isinstance(error, Superseded):
+                # The job still fails; this only tells the workflow that there is no result to report.
+                output("superseded", "true")
+            if diagnostics:
                 output("failure", encoded(failure_diagnostic(error)).decode())
                 if isinstance(error, ToolFailure) and error.detail:
                     # A separate output: if the runner drops it for containing a masked value,
                     # the stage and status above still reach the diagnostics job.
                     output("failure-detail", error.detail)
-            except Exception:
-                # The original failure still determines the job outcome.
-                pass
+        except Exception:
+            # The original failure still determines the job outcome.
+            pass
         message = (
             str(error)
             if isinstance(error, (Rejected, HTTPFailure, ToolFailure))

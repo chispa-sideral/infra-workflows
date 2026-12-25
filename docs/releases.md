@@ -1,5 +1,14 @@
 # Releases and migration
 
+## v2.0.1 — superseded previews stop quietly
+
+A push to a PR while its older preview was still running could make that preview
+fail as untrusted before the newer run cancelled it, which raised a failure
+diagnostic. A preview job that finds the PR's head moved now stops the run
+without a report or a failure diagnostic. The old commit's run still fails, and no
+later job of it runs. Every other refusal is unchanged. Callers change nothing;
+see [gates, apply and report](usage.md#gates-apply-and-report).
+
 ## v2.0.0 — brokered credentials
 
 `v2` removes the static bootstrap credential and the GitHub App private keys a

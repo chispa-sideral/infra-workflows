@@ -7,7 +7,7 @@ import subprocess
 import urllib.error
 import urllib.request
 
-from .contracts import digest, require
+from .contracts import Superseded, digest, require
 
 
 class HTTPFailure(RuntimeError):
@@ -76,6 +76,7 @@ class GitHub:
             "unsupported execution event",
         )
         require(run["head_sha"] == env["INFRA_SOURCE_SHA"], "run source identity differs")
+        superseded = False
         if run["event"] == "pull_request":
             event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
             number = event["number"]
@@ -86,11 +87,12 @@ class GitHub:
                 and pr["state"] == "open"
                 and str(pr["head"]["repo"]["id"]) == env["GITHUB_REPOSITORY_ID"]
                 and str(pr["base"]["repo"]["id"]) == env["GITHUB_REPOSITORY_ID"]
-                and pr["head"]["sha"] == env["INFRA_SOURCE_SHA"]
+                and re.fullmatch(r"[a-f0-9]{40}", pr["head"]["sha"] or "")
                 and pr["base"]["ref"] == env["GITHUB_BASE_REF"]
                 and env["GITHUB_REF"] == f"refs/pull/{number}/merge",
                 "only current same-repository pull requests may preview; apply requires the authorized branch",
             )
+            superseded = pr["head"]["sha"] != env["INFRA_SOURCE_SHA"]
             self.pull_request_context = {key: pr.get(key, "") for key in ["title", "body"]}
         else:
             require(
@@ -115,6 +117,9 @@ class GitHub:
         )
         require(implementation_sha == workflow_sha, "stage product differs from resolved shared workflow")
         require(operation in {"apply", "preview"}, "invalid infrastructure operation")
+        # Last, so that a run with any other mismatch stays an ordinary rejection.
+        if superseded:
+            raise Superseded("the pull request head moved past this run's commit; this preview is superseded")
         identity = dict(
             repository_id=env["GITHUB_REPOSITORY_ID"],
             source_sha=env["INFRA_SOURCE_SHA"],

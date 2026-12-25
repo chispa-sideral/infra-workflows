@@ -8,6 +8,9 @@ outputs:
   decision:
     description: Validated reviewer decision
     value: ${{ steps.decision.outputs.decision }}
+  superseded:
+    description: The pull request's head moved past this run's commit ('true'), so there is no result to report
+    value: ${{ steps.prepare.outputs.superseded }}
   binding:
     description: Exact reviewed source packet binding (source phase)
     value: ${{ steps.decision.outputs.binding }}
