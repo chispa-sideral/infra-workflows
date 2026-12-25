@@ -13,24 +13,69 @@
 
 `test.py components/workflow components/workflow` runs a component against itself;
 `test.py tests/contract components/workflow components/broker` is the one suite that sees both.
+Tests run in one process per CPU, one test at a time in each.
 """
 
+from concurrent.futures import ProcessPoolExecutor
+import inspect
+from io import StringIO
+import multiprocessing
+import os
 from pathlib import Path
 import sys
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+# Filled before the workers fork, so each of them holds the same discovered tests.
+TESTS = []
+
+
+def flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from flatten(item)
+        else:
+            yield item
+
+
+def size(index):
+    """Code size of the test method: a long scenario that starts last would leave the other CPUs idle."""
+    test = TESTS[index]
+    return len(inspect.unwrap(getattr(test, test._testMethodName)).__code__.co_code)
+
+
+def run_test(index):
+    output = StringIO()
+    try:
+        result = unittest.TextTestRunner(stream=output, verbosity=2).run(unittest.TestSuite([TESTS[index]]))
+    except SystemExit as exc:
+        # Raised by a class or module fixture; the parent would exit with its code.
+        raise RuntimeError(f"{TESTS[index].id()} exited with {exc.code!r}") from exc
+    passed = result.wasSuccessful() and result.testsRun == 1
+    report = output.getvalue()
+    # A passing test's own line; its one-test summary adds nothing.
+    return passed, len(result.skipped), report.partition(result.separator2)[0].strip() if passed else report
 
 
 def main():
     base, *roots = sys.argv[1:]
     directories = sorted({p.parent for p in (ROOT / base).rglob("test_*.py")})
     sys.path[:0] = [*(str(ROOT / root) for root in roots), *map(str, directories)]
-    suite = unittest.TestSuite()
     for directory in directories:
-        suite.addTests(unittest.TestLoader().discover(str(directory)))
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
+        TESTS.extend(flatten(unittest.TestLoader().discover(str(directory))))
+    order = sorted(range(len(TESTS)), key=size, reverse=True)
+    started = time.monotonic()
+    failed = skipped = 0
+    # Forked workers inherit TESTS. A worker that dies raises BrokenProcessPool here.
+    with ProcessPoolExecutor(os.cpu_count(), mp_context=multiprocessing.get_context("fork")) as pool:
+        for passed, skips, report in pool.map(run_test, order):
+            print(report, flush=True)
+            failed += not passed
+            skipped += skips
+    print(f"\nRan {len(TESTS)} tests in {time.monotonic() - started:.3f}s")
+    print(f"{'FAILED' if failed else 'OK'} (failed={failed}, skipped={skipped})")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
