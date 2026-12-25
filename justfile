@@ -23,3 +23,9 @@ lint:
 # Start Claude Code with the project's language server and interpreter on PATH.
 claude *args:
     PATH="{{justfile_directory()}}/.venv/bin:$PATH" command claude {{args}}
+
+# Apply the formatting and safe lint fixes `check` asks for, with the Ruff that scripts/verify.py pins.
+fmt:
+    uv sync --quiet --script scripts/verify.py
+    "$(uv python find --script scripts/verify.py)" -m ruff check --fix --exit-zero .
+    "$(uv python find --script scripts/verify.py)" -m ruff format .
