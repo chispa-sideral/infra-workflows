@@ -240,8 +240,20 @@ On a PR the base branch must match the signed ref, and the run stops after the
 scope gate. A PR plan is never applied. A push to the admitted branch starts a
 fresh preview and review against the current state, then applies the approved
 saved plan. Runs on `push`, `workflow_dispatch` and `schedule` events can
-apply. Previews and applies for one repository queue separately, so a preview
-never displaces a pending apply.
+apply.
+
+When a newer run for the same PR, such as after another push, starts its
+infrastructure call, it cancels that PR's preview in progress. A newer run that
+skips the call cancels nothing. A cancelled preview posts no report. If the
+preview of the PR's current head was itself cancelled, for example because an
+older run started its call later, re-run it. Previews of different PRs run
+independently.
+
+Runs that can apply share one queue per repository: they run one at a time, and
+`infra.yml` never cancels one for a preview or a newer push. A caller's own
+`concurrency` still applies to its whole run, so do not set
+`cancel-in-progress` there for runs that can apply, and do not reuse the
+`infra-<repository-id>-` group names.
 
 The report writes the run summary and keeps one comment on the PR, or on the
 merged PR for a push run.

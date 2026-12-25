@@ -39,7 +39,7 @@ def main():
             and error["message"].startswith('property "workflow_')
         )
         concurrency_queue = (
-            line == "queue: max"
+            line == "queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}"
             and path.name == "infra.yml"
             and error["kind"] == "syntax-check"
             and error["message"].startswith('unexpected key "queue" for "concurrency" section')

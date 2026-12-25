@@ -46,11 +46,13 @@ on:
         description: Exact Git state blob returned by apply
         value: ${{ jobs.apply.outputs.state-blob }}
 permissions: {}
-# Pull requests and the admitted branch queue apart, so a preview never displaces a pending apply.
+# A newer run for a pull request cancels that pull request's older preview. Every other run can apply:
+# those share one group per repository, are never cancelled here and wait their turn.
+# GitHub rejects `queue: max` together with `cancel-in-progress: true`, so both follow the event.
 concurrency:
-  group: infra-${{ github.repository_id }}-${{ github.event_name == 'pull_request' && 'preview' || 'main' }}
-  cancel-in-progress: false
-  queue: max
+  group: infra-${{ github.repository_id }}-${{ github.event_name == 'pull_request' && format('preview-{0}', github.event.pull_request.number) || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
 env:
   INFRA_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   INFRA_OPERATION: ${{ github.event_name == 'pull_request' && 'preview' || 'apply' }}
@@ -274,7 +276,8 @@ jobs:
           INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
   report:
     needs: [trust-gate, plans-preview, scope-gate, apply]
-    if: always()
+    # A cancelled preview has no result to report; reporting it would raise a false failure diagnostic.
+    if: github.event_name != 'pull_request' || !cancelled()
     # The caller's runner, like every other job: a caller without GitHub-hosted runners must
     # still be able to finish a run. This job holds the workflow token only, no brokered custody.
     runs-on: ${{ fromJSON(inputs.runs-on) }}

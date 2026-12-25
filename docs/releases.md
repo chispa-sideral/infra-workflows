@@ -40,6 +40,12 @@ broker operator prepare the tenant first.
   [ordered reviewers](bootstrap.md#ordered-reviewers) for fallback.
 - A run in progress while the state repository's `main` changes stops and
   needs **Re-run all jobs**.
+- A newer infrastructure call for a PR cancels that PR's preview in progress
+  instead of waiting for it, and the cancelled preview posts no report.
+  Previews of different PRs no longer wait for each other. Runs that can apply
+  still queue one at a time, and `infra.yml` never cancels them. Callers change
+  nothing; see [gates, apply and report](usage.md#gates-apply-and-report) for
+  callers that set their own `concurrency`.
 - A signed scope may have at most 6144 bytes of prose after its frontmatter,
   and the scope gate reads that prose as limits instead of an inventory. `v1`
   accepts longer scopes; the `v2` trust gate refuses them. A consumer over the

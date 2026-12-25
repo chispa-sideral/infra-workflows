@@ -39,16 +39,6 @@ class SchedulingTests(unittest.TestCase):
             )
         self.assertNotIn("INFRA_ENVIRONMENT", workflow["env"])
         self.assertNotIn("INFRA_TOOLSET", workflow["env"])
-        # Pull requests and the admitted branch queue apart; neither cancels the other.
-        self.assertEqual(
-            workflow["concurrency"],
-            {
-                "group": "infra-${{ github.repository_id }}-${{ github.event_name == 'pull_request'"
-                " && 'preview' || 'main' }}",
-                "cancel-in-progress": False,
-                "queue": "max",
-            },
-        )
 
     def setUp(self):
         path = Path(__file__).resolve().parents[5] / ".github/workflows/infra.yml"
@@ -75,6 +65,54 @@ class SchedulingTests(unittest.TestCase):
         expression = re.sub(r"needs\.([a-z-]+)\.(outputs\.)?([a-z_]+)", value, job["if"])
         expression = expression.replace("github.event_name", repr(event)).replace("&&", " and ").replace("||", " or ")
         return bool(eval(expression, {"__builtins__": {}}, {}))
+
+    def event_expression(self, expression, event, *, number=None, cancelled=False):
+        """Evaluate a workflow expression that depends only on the triggering event and cancellation."""
+        for name, value in {
+            "github.event.pull_request.number": number,
+            "github.repository_id": "123",
+            "github.event_name": event,
+        }.items():
+            expression = expression.replace(name, repr(value))
+        expression = re.sub(r"!(?!=)", " not ", expression).replace("&&", " and ").replace("||", " or ")
+        functions = {"format": str.format, "cancelled": lambda: cancelled}
+        return eval(expression.strip(), {"__builtins__": {}}, functions)
+
+    def concurrency(self, event, number=None):
+        path = Path(__file__).resolve().parents[5] / ".github/workflows/infra.yml"
+        settings = yaml.load(path.read_text(), Loader=UniqueLoader)["concurrency"]
+        self.assertEqual(set(settings), {"group", "cancel-in-progress", "queue"})
+        group = re.sub(
+            r"\$\{\{(.+?)\}\}",
+            lambda match: str(self.event_expression(match[1], event, number=number)),
+            settings["group"],
+        )
+        for key in ("cancel-in-progress", "queue"):
+            self.assertRegex(settings[key], r"^\$\{\{ .+ \}\}$")
+        cancel = self.event_expression(settings["cancel-in-progress"][3:-2], event, number=number)
+        queue = self.event_expression(settings["queue"][3:-2], event, number=number)
+        return group, cancel, queue
+
+    def test_new_preview_cancels_only_the_same_pull_request(self):
+        # `queue: max` with `cancel-in-progress: true` is a workflow validation error on GitHub.
+        self.assertEqual(self.concurrency("pull_request", 7), ("infra-123-preview-7", True, "single"))
+        self.assertEqual(self.concurrency("pull_request", 8), ("infra-123-preview-8", True, "single"))
+
+    def test_runs_that_can_apply_share_one_queue_and_are_never_cancelled(self):
+        for event in ["push", "workflow_dispatch", "schedule"]:
+            with self.subTest(event=event):
+                self.assertTrue(self.scheduled("apply", self.needs, event))
+                self.assertEqual(self.concurrency(event), ("infra-123-main", False, "max"))
+        # The runs that can be cancelled never contain an apply.
+        self.assertFalse(self.scheduled("apply", self.needs, "pull_request"))
+
+    def test_only_a_cancelled_preview_goes_unreported(self):
+        for event, cancelled in product(["pull_request", "push", "workflow_dispatch", "schedule"], [True, False]):
+            with self.subTest(event=event, cancelled=cancelled):
+                self.assertIs(
+                    self.event_expression(self.jobs["report"]["if"], event, cancelled=cancelled),
+                    not (event == "pull_request" and cancelled),
+                )
 
     def test_source_refusal_never_schedules_preview(self):
         self.assertTrue(self.scheduled("plans-preview", self.needs))
