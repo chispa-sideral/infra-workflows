@@ -13,7 +13,9 @@ YAML/JSON/TOML validation, workflow linting, and, for each component under
 `components/` on its own import path, `ty` type checking and the native test
 suite. `components/workflow` and `components/broker` cannot import each other:
 each is type-checked and tested with only its own directory as an import root,
-so an import of the other fails both. The one exception is
+so an import of the other fails both. A suite's tests run in parallel, one
+process per CPU, so a test cannot rely on another one having run. The one
+exception is
 [`tests/contract`](../tests/contract/test_broker_wire.py), which runs with both
 roots and drives the workflow's real broker client into the real broker
 application, so a change to the wire contract on either side fails there. The
