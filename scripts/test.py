@@ -14,8 +14,11 @@
 `test.py components/workflow components/workflow` runs a component against itself;
 `test.py tests/contract components/workflow components/broker` is the one suite that sees both.
 Tests run in one process per CPU, one test at a time in each.
+Without roots, a suite gets the ones it has in the full check; `-k` keeps the tests whose name matches.
+A run that finds no test fails.
 """
 
+import argparse
 from concurrent.futures import ProcessPoolExecutor
 import inspect
 from io import StringIO
@@ -58,12 +61,32 @@ def run_test(index):
     return passed, len(result.skipped), report.partition(result.separator2)[0].strip() if passed else report
 
 
+def default_roots(base):
+    if base == "tests/contract":
+        return sorted(str(path.relative_to(ROOT)) for path in (ROOT / "components").iterdir() if path.is_dir())
+    return [base]
+
+
 def main():
-    base, *roots = sys.argv[1:]
+    parser = argparse.ArgumentParser(description="Run one directory's tests.")
+    parser.add_argument("suite")
+    parser.add_argument("roots", nargs="*")
+    parser.add_argument("-k", dest="patterns", action="append", help="substring or glob of the test name")
+    args = parser.parse_args()
+    base = args.suite.rstrip("/")
+    roots = args.roots or default_roots(base)
+    patterns = [pattern if "*" in pattern else f"*{pattern}*" for pattern in args.patterns or []]
     directories = sorted({p.parent for p in (ROOT / base).rglob("test_*.py")})
     sys.path[:0] = [*(str(ROOT / root) for root in roots), *map(str, directories)]
     for directory in directories:
-        TESTS.extend(flatten(unittest.TestLoader().discover(str(directory))))
+        # A loader each: before Python 3.14 one keeps the first directory as the top level of the later ones.
+        loader = unittest.TestLoader()
+        # Without `-k` it keeps its own default, which matches every test.
+        loader.testNamePatterns = patterns or loader.testNamePatterns
+        TESTS.extend(flatten(loader.discover(str(directory))))
+    if not TESTS:
+        print(f"No tests ran for {base}", file=sys.stderr)
+        return 1
     order = sorted(range(len(TESTS)), key=size, reverse=True)
     started = time.monotonic()
     failed = skipped = 0

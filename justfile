@@ -4,6 +4,11 @@
 check:
     uv run --script scripts/verify.py
 
+# One suite, optionally only the matching tests: `just test components/broker -k lease`.
+[positional-arguments]
+test suite *args:
+    env -u PYTHONPATH uv run --script scripts/test.py "$@"
+
 # Create .venv with the language server and the dependencies it resolves, and enable the Claude Code Python plugin.
 claude-setup:
     test -x .venv/bin/python || uv venv --python 3.12 .venv
