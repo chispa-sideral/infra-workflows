@@ -1,4 +1,4 @@
-# Tasks run on the editing host; CI runs the same check script.
+# CI runs the same check script. docs/verification.md says where agents run check, lint and test.
 
 # Format, lint, dead-code, type, workflow and test checks. Needs OpenTofu, actionlint, age, ssh-keygen and Node.js 24 on PATH.
 check:
