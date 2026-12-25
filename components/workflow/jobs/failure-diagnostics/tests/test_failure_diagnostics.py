@@ -3,16 +3,17 @@
 from contextlib import redirect_stderr, redirect_stdout
 from importlib import import_module
 from io import StringIO
+from itertools import product
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from sentry_sdk import Client, Transport
 
-from infra_workflow.contracts import Rejected
+from infra_workflow.contracts import Rejected, Superseded
 from infra_workflow.job import guarded
 from infra_workflow.opentofu import process_environment
 
@@ -96,6 +97,24 @@ class FailureDiagnosticsTests(unittest.TestCase):
             events[0]["tags"], {"job": "apply", "stage": "authorization", "run_id": "123", "run_attempt": "3"}
         )
         self.assertEqual(events[0]["message"], "Apply failed during run and review authorization")
+
+    def test_only_a_moved_head_marks_the_job_superseded_and_the_job_still_fails(self):
+        for error, diagnostics in product([Superseded("head moved"), Rejected("refused")], [True, False]):
+            expected = 'failure={"stage":"rejected"}\n' if diagnostics else ""
+            if isinstance(error, Superseded):
+                expected = "superseded=true\n" + expected
+            with self.subTest(error=error, diagnostics=diagnostics), TemporaryDirectory() as root:
+                output = Path(root) / "step-output"
+                output.touch()
+                with (
+                    patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+                    redirect_stderr(StringIO()) as stderr,
+                    self.assertRaises(SystemExit) as failed,
+                ):
+                    guarded(Mock(side_effect=error), diagnostics=diagnostics)
+                self.assertEqual(failed.exception.code, 1)
+                self.assertIn(str(error), stderr.getvalue())
+                self.assertEqual(output.read_text(), expected)
 
     def test_log_scrubber_drops_sdk_and_unrelated_attributes(self):
         log = {

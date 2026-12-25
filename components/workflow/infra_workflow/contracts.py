@@ -12,6 +12,10 @@ class Rejected(ValueError):
     pass
 
 
+class Superseded(Rejected):
+    """The open pull request's head moved past this run's commit: refused, but not a failure to report."""
+
+
 def require(condition, message):
     if not condition:
         raise Rejected(message)

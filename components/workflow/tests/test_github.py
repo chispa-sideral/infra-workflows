@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from infra_workflow.contracts import Rejected
+from infra_workflow.contracts import Rejected, Superseded
 from infra_workflow.github import GitHub, snapshot, source_modes
 
 WF_REPO = "chispa-sideral/infra-workflows"
@@ -129,16 +129,38 @@ class GitHubTests(unittest.TestCase):
                 identity = client.run_identity(env, "b" * 40, "preview", **kw)
                 self.assertEqual(identity["operation"], "preview")
                 self.assertEqual((client.pull_request_context or {})["body"], "Consumer context")
-            for changed in [
-                pr | {"state": "closed"},
-                pr | {"head": {"repo": {"id": 999}, "sha": "a" * 40}},
-                pr | {"head": {"repo": {"id": 123}, "sha": "d" * 40}},
-                pr | {"base": {"repo": {"id": 123}, "ref": "other"}},
-            ]:
-                with patch.object(client, "get", side_effect=[run, changed]), self.assertRaises(Rejected):
+            moved = {"head": {"repo": {"id": 123}, "sha": "d" * 40}}
+            with patch.object(client, "get", side_effect=[run, pr | moved]), self.assertRaises(Superseded):
+                client.run_identity(env, "b" * 40, "preview", **kw)
+            # A moved head excuses nothing else: any other mismatch is the same rejection with and without it.
+            pull_request = "only current same-repository pull requests may preview"
+            provenance = "shared workflow provenance missing or ambiguous"
+            for sha in ["a" * 40, "d" * 40]:
+                live = pr | {"head": {"repo": {"id": 123}, "sha": sha}}
+                for case, message, changed_run, changed_pr, changed_env, operation in [
+                    ("closed", pull_request, {}, {"state": "closed"}, {}, "preview"),
+                    ("fork", pull_request, {}, {"head": {"repo": {"id": 999}, "sha": sha}}, {}, "preview"),
+                    ("base", pull_request, {}, {"base": {"repo": {"id": 123}, "ref": "other"}}, {}, "preview"),
+                    ("ref", pull_request, {}, {}, {"GITHUB_REF": "refs/heads/main"}, "preview"),
+                    ("apply", pull_request, {}, {}, {}, "apply"),
+                    ("provenance", provenance, {"referenced_workflows": []}, {}, {}, "preview"),
+                ]:
+                    with (
+                        self.subTest(case=case, sha=sha),
+                        patch.object(client, "get", side_effect=[run | changed_run, live | changed_pr]),
+                        self.assertRaisesRegex(Rejected, message) as refused,
+                    ):
+                        client.run_identity(env | changed_env, "b" * 40, operation, **kw)
+                    self.assertNotIsInstance(refused.exception, Superseded)
+            for sha in ["", None, "d" * 39]:
+                unknown = pr | {"head": {"repo": {"id": 123}, "sha": sha}}
+                with (
+                    self.subTest(sha=sha),
+                    patch.object(client, "get", side_effect=[run, unknown]),
+                    self.assertRaisesRegex(Rejected, pull_request) as refused,
+                ):
                     client.run_identity(env, "b" * 40, "preview", **kw)
-            with patch.object(client, "get", side_effect=[run, pr]), self.assertRaises(Rejected):
-                client.run_identity(env, "b" * 40, "apply", **kw)
+                self.assertNotIsInstance(refused.exception, Superseded)
 
     def test_snapshot_refuses_ignored_untracked_changed_and_symlinked_source(self):
         with tempfile.TemporaryDirectory() as area:

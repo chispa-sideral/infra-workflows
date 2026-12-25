@@ -66,8 +66,13 @@ class SchedulingTests(unittest.TestCase):
         expression = expression.replace("github.event_name", repr(event)).replace("&&", " and ").replace("||", " or ")
         return bool(eval(expression, {"__builtins__": {}}, {}))
 
-    def event_expression(self, expression, event, *, number=None, cancelled=False):
-        """Evaluate a workflow expression that depends only on the triggering event and cancellation."""
+    def event_expression(self, expression, event, *, number=None, cancelled=False, outputs=None, results=()):
+        """Evaluate a workflow expression on the triggering event, cancellation and earlier jobs' results."""
+        expression = re.sub(
+            r"needs\.([a-z-]+)\.outputs\.([a-z_]+)",
+            lambda match: repr((outputs or {}).get(match[1], {}).get(match[2], "")),
+            expression,
+        ).replace("needs.*.result", repr(list(results)))
         for name, value in {
             "github.event.pull_request.number": number,
             "github.repository_id": "123",
@@ -75,7 +80,12 @@ class SchedulingTests(unittest.TestCase):
         }.items():
             expression = expression.replace(name, repr(value))
         expression = re.sub(r"!(?!=)", " not ", expression).replace("&&", " and ").replace("||", " or ")
-        functions = {"format": str.format, "cancelled": lambda: cancelled}
+        functions = {
+            "format": str.format,
+            "cancelled": lambda: cancelled,
+            "always": lambda: True,
+            "contains": lambda values, value: value in values,
+        }
         return eval(expression.strip(), {"__builtins__": {}}, functions)
 
     def concurrency(self, event, number=None):
@@ -113,6 +123,27 @@ class SchedulingTests(unittest.TestCase):
                     self.event_expression(self.jobs["report"]["if"], event, cancelled=cancelled),
                     not (event == "pull_request" and cancelled),
                 )
+
+    def test_a_superseded_preview_is_neither_reported_nor_diagnosed(self):
+        stages = ["trust-gate", "plans-preview", "scope-gate"]
+        for stage, superseded in product(stages, [True, False]):
+            # The stage that finds the moved head fails like any refused stage; only its output differs.
+            outputs = {stage: {"superseded": "true"}} if superseded else {}
+            with self.subTest(stage=stage, superseded=superseded):
+                for job in ["report", "failure-diagnostics"]:
+                    self.assertIs(
+                        self.event_expression(
+                            self.jobs[job]["if"], "pull_request", outputs=outputs, results=["failure"]
+                        ),
+                        not superseded,
+                    )
+        for stage in stages:
+            step = "preview" if stage == "plans-preview" else "gate"
+            self.assertEqual(self.jobs[stage]["outputs"]["superseded"], "${{ steps." + step + ".outputs.superseded }}")
+        jobs = Path(__file__).resolve().parents[2]
+        for name, step in [("review-gate", "prepare"), ("plans-preview", "operation")]:
+            action = yaml.load((jobs / name / "action.yml").read_text(), Loader=UniqueLoader)
+            self.assertEqual(action["outputs"]["superseded"]["value"], "${{ steps." + step + ".outputs.superseded }}")
 
     def test_source_refusal_never_schedules_preview(self):
         self.assertTrue(self.scheduled("plans-preview", self.needs))
@@ -281,7 +312,13 @@ class SchedulingTests(unittest.TestCase):
     def test_failure_diagnostics_observe_all_job_results_with_read_only_permissions(self):
         job = self.jobs["failure-diagnostics"]
         self.assertEqual(set(job["needs"]), self.jobs.keys() - {"failure-diagnostics"})
-        self.assertEqual(job["if"], "always() && contains(needs.*.result, 'failure')")
+        # Without a status function GitHub adds success(), and the job would skip every failure.
+        self.assertTrue(job["if"].startswith("always() && "))
+        for results in [["success", "failure"], ["success", "cancelled", "skipped"]]:
+            for event, cancelled in product(["pull_request", "push"], [True, False]):
+                self.assertIs(
+                    self.event_expression(job["if"], event, cancelled=cancelled, results=results), "failure" in results
+                )
         self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
         self.assertEqual(job["runs-on"], self.jobs["plans-preview"]["runs-on"])
         login, step, _ = job["steps"]

@@ -244,10 +244,20 @@ apply.
 
 When a newer run for the same PR, such as after another push, starts its
 infrastructure call, it cancels that PR's preview in progress. A newer run that
-skips the call cancels nothing. A cancelled preview posts no report. If the
-preview of the PR's current head was itself cancelled, for example because an
-older run started its call later, re-run it. Previews of different PRs run
-independently.
+skips the call cancels nothing. A cancelled preview posts no report.
+
+The cancellation can come late, because the newer run may still be in the
+caller's own earlier jobs. Each preview job therefore checks the PR's head when
+it starts. If the head has moved past the run's commit, the job fails with
+`the pull request head moved past this run's commit; this preview is superseded`
+and nothing runs after it: no preview or gate, no report and no failure
+diagnostic. The old commit keeps a failed run because it was never approved.
+Every other refusal, such as a fork, a closed PR or an invalid scope signature,
+is still reported as a failure.
+
+If the preview of the PR's current head was itself cancelled, for example
+because an older run started its call later, re-run it. Previews of different PRs
+run independently.
 
 Runs that can apply share one queue per repository: they run one at a time, and
 `infra.yml` never cancels one for a preview or a newer push. A caller's own

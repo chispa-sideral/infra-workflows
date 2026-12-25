@@ -72,6 +72,7 @@ jobs:
       authorization: ${{ steps.gate.outputs.authorization }}
       config_commit: ${{ steps.gate.outputs.config_commit }}
       decision: ${{ steps.gate.outputs.decision }}
+      superseded: ${{ steps.gate.outputs.superseded }}
       binding: ${{ steps.gate.outputs.binding }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -117,6 +118,7 @@ jobs:
       plan_artifact_id: ${{ steps.preview.outputs.plan_artifact_id }}
       plan_sha256: ${{ steps.preview.outputs.plan_sha256 }}
       review_sha256: ${{ steps.preview.outputs.review_sha256 }}
+      superseded: ${{ steps.preview.outputs.superseded }}
       failure-detail: ${{ steps.preview.outputs.failure-detail }}
       failure: >-
         ${{ steps.preview.outputs.failure
@@ -174,6 +176,7 @@ jobs:
       id-token: write
     outputs:
       decision: ${{ steps.gate.outputs.decision }}
+      superseded: ${{ steps.gate.outputs.superseded }}
       plan_sha256: ${{ steps.gate.outputs.plan_sha256 }}
       source_sha: ${{ steps.gate.outputs.source_sha }}
     env:
@@ -276,8 +279,11 @@ jobs:
           INFRA_GITHUB_PROVIDER_TOKEN: ${{ steps.github-provider.outputs.token }}
   report:
     needs: [trust-gate, plans-preview, scope-gate, apply]
-    # A cancelled preview has no result to report; reporting it would raise a false failure diagnostic.
-    if: github.event_name != 'pull_request' || !cancelled()
+    # A cancelled or superseded preview has no result to report; reporting it would raise a false failure
+    # diagnostic. The job that finds the pull request's head moved still fails, so nothing runs after it.
+    if: >-
+      github.event_name != 'pull_request' || (!cancelled() && needs.trust-gate.outputs.superseded != 'true'
+      && needs.plans-preview.outputs.superseded != 'true' && needs.scope-gate.outputs.superseded != 'true')
     # The caller's runner, like every other job: a caller without GitHub-hosted runners must
     # still be able to finish a run. This job holds the workflow token only, no brokered custody.
     runs-on: ${{ fromJSON(inputs.runs-on) }}
@@ -291,7 +297,9 @@ jobs:
           INFRA_STAGES: ${{ toJSON(needs) }}
   failure-diagnostics:
     needs: [trust-gate, plans-preview, scope-gate, apply, report]
-    if: always() && contains(needs.*.result, 'failure')
+    if: >-
+      always() && contains(needs.*.result, 'failure') && needs.trust-gate.outputs.superseded != 'true'
+      && needs.plans-preview.outputs.superseded != 'true' && needs.scope-gate.outputs.superseded != 'true'
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 5
     permissions:
