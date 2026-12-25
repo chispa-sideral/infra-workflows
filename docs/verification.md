@@ -66,3 +66,18 @@ just test tests/contract
 
 A run that finds no test fails, so a mistyped suite or pattern cannot pass.
 `just check` remains the check to run before pushing.
+
+## Where the check runs
+
+Agents working in this project run `just check`, `just lint` and `just test` in
+a compute sandbox through `mafe-si:use-compute`, never on the editing host.
+
+The sandbox supplies `uv`, `just`, Git and Node.js. Put OpenTofu, `actionlint`,
+`age` and `ssh-keygen` on its `PATH`, the first three at the versions
+[the checks workflow](../.github/workflows/checks.yml) installs, and set
+`UV_PYTHON=3.12`, the Python that workflow selects. Tests that need OpenTofu
+or `age` are skipped when it is missing, so a run without them passes having
+tested less; tests that sign with `ssh-keygen` fail. The check reads Git (the
+file list and `git diff HEAD`), so the synced copy needs a repository of its
+own: a `HEAD` snapshot with the working tree laid over it uncommitted, so that
+`git diff HEAD` still sees the change.
