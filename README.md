@@ -1,6 +1,6 @@
 # infra-workflows
 
-Run ordinary OpenTofu, and Ansible for on-premises Active Directory, for the stacks in a repository's `infra/` directory, one after another, behind two signed-scope review gates (`trust-gate` and `scope-gate`), with SOPS/age-encrypted state stored in a private Git repository. No bootstrap credential is stored in GitHub secrets: each job that needs custody exchanges its GitHub OIDC identity at the operator's [token broker](docs/broker.md) for short-lived tokens and the age identities it may hold.
+Run ordinary OpenTofu, Ansible for on-premises Active Directory and stateman for Odoo, for the stacks in a repository's `infra/` directory, one after another, behind two signed-scope review gates (`trust-gate` and `scope-gate`), with SOPS/age-encrypted state stored in a private Git repository. No bootstrap credential is stored in GitHub secrets: each job that needs custody exchanges its GitHub OIDC identity at the operator's [token broker](docs/broker.md) for short-lived tokens and the age identities it may hold.
 
 **Moving from `v1`?** `v2` replaces the stored bootstrap credential with the broker, so callers and tenants change together. Follow [migrating to `v2`](docs/releases.md#v200--brokered-credentials): [tenant administrators](docs/releases.md#migrate-a-tenant) first, then [each consumer repository](docs/releases.md#migrate-a-consumer-repository).
 

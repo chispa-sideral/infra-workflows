@@ -43,7 +43,10 @@ brokered key derivation, the adapter contract (several stacks of stub tools
 through the real preview, approval and apply), the `ansible.microsoft.ad`
 adapter (its pinned Ansible and collections, installed as a job installs them,
 run playbooks of stub modules on the local machine; no test reaches a Windows
-host or a directory), state-repository
+host or a directory), the `odoo` adapter (its pinned stateman and the workflow's
+connection, installed as a job installs them, plan and apply records of a
+loopback JSON-RPC stand-in; stateman's own project tests it against Odoo 18),
+state-repository
 `config/` loading and pinning, `run_identity` provenance, the encrypted saved
 plan, the state writer's read/publication/recovery behavior (with 1, 2, and 3
 recipients, including self-managed state repositories), Tailscale OIDC
@@ -88,7 +91,8 @@ The sandbox supplies `uv`, `just`, Git and Node.js. Put OpenTofu, `actionlint`,
 `UV_PYTHON=3.12`, the Python that workflow selects. Tests that need OpenTofu
 or `age` are skipped when it is missing, so a run without them passes having
 tested less; tests that sign with `ssh-keygen` fail. The Ansible tests download
-their tool from PyPI and Ansible Galaxy, so they need the internet. The check reads Git (the
+their tool from PyPI and Ansible Galaxy, and the Odoo tests theirs from npm, so
+they need the internet. The check reads Git (the
 file list and `git diff HEAD`), so the synced copy needs a repository of its
 own: a `HEAD` snapshot with the working tree laid over it uncommitted, so that
 `git diff HEAD` still sees the change.

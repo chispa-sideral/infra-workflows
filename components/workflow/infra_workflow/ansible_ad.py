@@ -15,7 +15,7 @@ from infra_workflow import redaction
 from infra_workflow.adapter import Adapter
 from infra_workflow.contracts import encoded, require, sha256
 from infra_workflow.git_state import private_write
-from infra_workflow.opentofu import ToolFailure, command, process_environment, shorten
+from infra_workflow.opentofu import ToolFailure, command, process_environment, run_failure, shorten
 
 TOOL = Path(__file__).resolve().parents[1] / "ansible-tool"
 COLLECTION_URL = "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/"
@@ -117,18 +117,6 @@ def literal(value):
     return value
 
 
-def scrubbed(value):
-    """`value` without any registered secret, in keys, strings and numbers alike."""
-    if isinstance(value, dict):
-        return {redaction.redacted(key): scrubbed(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [scrubbed(item) for item in value]
-    if isinstance(value, str):
-        return redaction.redacted(value)
-    text = json.dumps(value)
-    return value if redaction.redacted(text) == text else redaction.REDACTED
-
-
 def loop_items(result):
     """The results of a loop's items, empty for a task without a loop. Under `no_log` they keep only their flags."""
     items = result.get("results")
@@ -187,7 +175,7 @@ class Run:
             # The callback drops a failed item's flag, but not its exception.
             parts = [
                 (
-                    f"{address} [{scrubbed(item.get('_ansible_item_label', index))}]",
+                    f"{address} [{redaction.scrubbed(item.get('_ansible_item_label', index))}]",
                     item,
                     failed and "exception" in item,
                 )
@@ -201,26 +189,15 @@ class Run:
                 entry["skipped"] = True
             if changed and part.get("diff"):
                 entry["diff"] = part["diff"]
-            self.entries.append(scrubbed(entry))
+            self.entries.append(redaction.scrubbed(entry))
             if part_failed:
                 self._fail(name, part)
         if failed and not any(part_failed for *_, part_failed in parts):
             self._fail(address, result)
 
     def _fail(self, address, result):
-        message = scrubbed(result.get("msg", "hidden by no_log"))
+        message = redaction.scrubbed(result.get("msg", "hidden by no_log"))
         self.failures.append(redaction.redacted(f"{address}: {message}"))
-
-
-def run_failure(exit_code, details):
-    """The scrubbed, shortened form of `details`; known secrets go before anything is cut."""
-    details = [shorten(" ".join(redaction.redacted(detail).split()), 500) for detail in details[:3]]
-    failure = ToolFailure(
-        "; ".join([f"ansible-playbook failed (exit {exit_code}); effects require inspection", *details]),
-        {"stage": "ansible", "exit_code": exit_code},
-    )
-    failure.detail = shorten(" | ".join(details), 1000) or None
-    return failure
 
 
 class MicrosoftAD(Adapter):
@@ -305,9 +282,9 @@ class MicrosoftAD(Adapter):
                 for line in ran.stderr.decode("utf-8", "replace").splitlines()
                 if line.startswith("[ERROR]: ")
             ]
-            raise run_failure(ran.returncode, errors or ["no readable result"]) from None
+            raise run_failure("ansible-playbook", "ansible", ran.returncode, errors or ["no readable result"]) from None
         if ran.returncode:
-            raise run_failure(ran.returncode, run.failures)
+            raise run_failure("ansible-playbook", "ansible", ran.returncode, run.failures)
         require(run.entries, "the playbook ran no task on any host")
         return run
 

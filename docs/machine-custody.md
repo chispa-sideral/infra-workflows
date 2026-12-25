@@ -186,6 +186,10 @@ Git stores state on the orphan `state` branch: the `opentofu` stack with ID
 sensitive values and opaque provider state with age and authenticates the
 digest of the readable portion.
 
+An `odoo` stack keeps its [recovery journal](adapters.md#the-recovery-journal) in
+`state/<repository-id>/<stack-id>.sops.json`, encrypted whole: the state branch
+shows the stack's ID and nothing of its content.
+
 Each state file is encrypted to:
 - the repository's own `state_age_recipient` (derived from its `state_age_key`),
 - the project's `project-age-recipient` (optional for a [self-managed state repository](bootstrap.md#self-managed-infra-in-state-repo)), and
@@ -206,8 +210,9 @@ to read tenant data [without the broker](broker.md#break-glass-recovery).
 When a repository's state identity is lost, or replaced without
 `previous_age_key`, an administrator moves its snapshot to new recipients with
 `python -m infra_workflow.reencrypt`. It runs offline with any identity that
-still decrypts the snapshot and keeps the format and the set of encrypted
-values; see [re-encrypt a state snapshot](broker.md#re-encrypt-a-state-snapshot)
+still decrypts the snapshot and keeps the format: an `.enc.tfstate` with the
+same set of encrypted values, a `.sops.json` encrypted whole. See
+[re-encrypt a state snapshot](broker.md#re-encrypt-a-state-snapshot)
 for the exact command.
 
 **Saved plans.** OpenTofu encrypts its own plan with a key derived from the

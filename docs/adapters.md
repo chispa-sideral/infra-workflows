@@ -176,6 +176,113 @@ The report counts the task results that are changes and those that failed, whose
 effect is unknown. The stack has no outputs and
 no `exports`.
 
+## The `odoo` adapter
+
+Applies declared Odoo 18 records with
+[`@godoo-dev/stateman`](https://github.com/godoo-dev/godoo-stateman).
+
+| Part | `odoo` |
+| --- | --- |
+| Required in the stack directory | At least one `.ts` or `.mjs` resource definition, also after the last record is removed. It lies directly in the directory or, instead, directly in its `odoo-resources/`. |
+| Usual beside them | `options.json`, helper modules in subdirectories, static content |
+| Refused at any depth | `node_modules/`, `package.json`, `recovery.json*`, `connection.*`, symlinks |
+| Tool | Node.js 24 and `@godoo-dev/stateman` 0.4.3, installed from [a lockfile](../components/workflow/odoo-tool/package-lock.json) that pins every package it needs. Preview runs `stateman plan`, apply runs `stateman apply` on the saved plan. |
+| Providers | None; a `providers` list is refused. The broker issues [the stack's login](#issued-logins). |
+| State | `.sops.json`: stateman's recovery journal, encrypted whole |
+
+A stack directory such as `infra/erp`:
+
+```text
+infra/erp/
+  partners.ts
+  options.json
+  lib/
+  content/
+```
+
+```ts
+// infra/erp/partners.ts
+import { mdFile, resource } from '@godoo-dev/stateman';
+
+export const supplier = resource('res.partner', 'example.supplier', {
+  name: 'Example Supplier',
+  comment: mdFile('content/supplier.md'),
+});
+```
+
+`options.json` holds stateman's plan options, such as `requiredAddons`,
+`context` and explicitly owned `removals`.
+
+Everything the definitions import must lie in the stack directory, because
+stateman runs on a copy of it. It loads the modules of every subdirectory too,
+so do not put another stack's directory inside one of an `odoo` stack. A
+`tsconfig.json` is allowed for your editor and has no effect here. The
+workflow supplies the connection and the journal. To run stateman yourself,
+keep yours outside the stack directory.
+
+**Records that leave the source stay in Odoo.** Removing a definition only stops
+managing its record. To archive or delete it, list it under `owned` and
+`removals` in `options.json`.
+
+### Preview and apply
+
+Preview evaluates the definitions beside the issued key, and the workflow's
+[connection](../components/workflow/odoo-tool/connection.mjs) then sends no
+model call but `fields_get` and `search_read`. This keeps stateman from writing. It
+does not contain the definitions themselves, which are reviewed code with a key
+that can write.
+
+Apply does not evaluate the definitions again. It writes the values in the saved
+plan, and stateman refuses the plan when the user, the journal or anything it
+read has changed since. The records are saved one at a time, so an apply that
+fails keeps those it had already saved. Scheduled actions of the stack are paused
+while its records change, and a failed apply leaves them inactive until one
+succeeds.
+
+A failed creation blocks the stack while a definition keeps that XML ID, even when
+Odoo plainly refused the record. If Odoo refused it, correct the definition
+and give it another XML ID. Otherwise the tenant administrator
+[repairs the journal](bootstrap.md#repair-an-odoo-recovery-journal).
+
+[Project inputs](#project-exclusive-secret-inputs) reach the definitions as
+`process.env.PROJECT_INPUT_<name>`, during preview only. The values they end up
+in are part of the encrypted plan.
+
+### What leaves the job
+
+The scope gate sees each operation as one entry of `effects.resources`:
+
+| Field | Content |
+| --- | --- |
+| `address`, `type`, `id` | The record's XML ID, model and, once it exists, its ID |
+| `operation` | Stateman's own name of the operation, which includes a translation's language or a company |
+| `actions` | `create`, `update`, `archive`, `delete`, `activate` or `deactivate`. Relation changes are updates. |
+| `importing` | Set, with the action `no-op`, when the stack adopts an existing record |
+| `after` | The values to write |
+| `before` | The values they replace, only where stateman reports them. A preview with an update that lacks them says so. |
+
+A value is shown as redacted when its field name contains `password`, `pass`,
+`secret`, `token`, `key` or `private`, and so is the value of every system
+parameter. The parts of the issued login and project inputs of 8 characters or
+more are removed wherever they occur. Any other value is shown as it is written:
+pass a secret for a field with an ordinary name as a project input.
+
+The receipt lists the managed records with their IDs, as read again after apply.
+The stack has no outputs and no `exports`.
+
+### The recovery journal
+
+Odoo holds the records, found by their XML IDs. The journal records each
+creation before and after it happens, so that no later run repeats one whose
+outcome is unknown. It is published after every apply that changed it, a failed
+one included, and any of the [state identities](machine-custody.md#state-encryption)
+can decrypt it.
+
+The journal belongs to one Odoo URL, database and user. After a change of
+`odoo_user` or of the database's address, stateman refuses it with
+`RECOVERY_TARGET` until the tenant administrator
+[retires it](bootstrap.md#repair-an-odoo-recovery-journal).
+
 ## Issued logins
 
 For some adapters the [token broker](broker.md#issued-credentials) issues a login
@@ -187,9 +294,8 @@ reads.
 | --- | --- | --- |
 | `odoo` | [`odoo_user`](usage.md#the-odoo-user-of-a-stack) | `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_PASSWORD`; the password is the issued API key |
 
-The tool part of the `odoo` adapter is not in this release. A stack receives only
-the login issued for it. A provider profile of such a stack that sets one of
-these variables fails the job.
+A stack receives only the login issued for it. A provider profile of such a
+stack that sets one of these variables fails the job.
 
 An adapter must not write a login into its preview, outputs or resources: those
 become artifacts, and masking covers only logs and failure detail.
@@ -237,7 +343,7 @@ stack ID.
 
 A stack receives only its own object. For `opentofu` each entry becomes
 `TF_VAR_<name>`; an `ansible.microsoft.ad` stack reads them from
-`project_inputs`. A key that is not a declared stack ID, or a value that is not
+`project_inputs`, and an `odoo` stack from `process.env.PROJECT_INPUT_<name>`. A key that is not a declared stack ID, or a value that is not
 an object, fails the job before any tool runs. Use `project-inputs` only for
 secrets exclusive to that project. In OpenTofu, declare login secrets as native
 ephemeral variables:

@@ -244,6 +244,20 @@ def shorten(text, limit):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def run_failure(tool, stage, exit_code, details):
+    """The failure of another adapter's tool, with `details` scrubbed; known secrets go before anything is cut."""
+    lines = []
+    for detail in details[:3]:
+        text = "".join(character if character.isprintable() else " " for character in redaction.redacted(detail))
+        lines.append(shorten(" ".join(text.split()), 500))
+    failure = ToolFailure(
+        "; ".join([f"{tool} failed (exit {exit_code}); effects require inspection", *lines]),
+        {"stage": stage, "exit_code": exit_code},
+    )
+    failure.detail = shorten(" | ".join(lines), 1000) or None
+    return failure
+
+
 def error_detail(error):
     """`Error: <summary>: <address>: <detail>` on one line, known secrets removed before shortening."""
     parts = [error.get(key) for key in ("summary", "address", "detail")]

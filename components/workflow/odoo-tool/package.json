@@ -1,0 +1,8 @@
+{
+  "name": "infra-workflows-odoo",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@godoo-dev/stateman": "0.4.3"
+  }
+}

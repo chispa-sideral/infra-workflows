@@ -29,6 +29,7 @@ STAGES = {
     "broker_bootstrap": "the broker bootstrap",
     "checkout": "checkout",
     "github_api": "a GitHub API request",
+    "odoo": "Odoo execution",
     "oidc_request": "the GitHub OIDC token request",
     "opentofu": "OpenTofu execution",
     "operation": "workflow execution",

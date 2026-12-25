@@ -8,7 +8,7 @@ outputs:
     description: Sanitized failure metadata for the terminal diagnostics job
     value: >-
       ${{ steps.operation.outputs.failure
-          || ((steps.uv.outcome == 'failure' || steps.tofu.outcome == 'failure') && '{"stage":"setup"}')
+          || ((steps.uv.outcome == 'failure' || steps.tofu.outcome == 'failure' || steps.node.outcome == 'failure') && '{"stage":"setup"}')
           || (steps.plan.outcome == 'failure' && '{"stage":"artifact_download"}')
           || ((steps.receipt.outcome == 'failure' || steps.recovery.outcome == 'failure') && '{"stage":"artifact_upload"}')
           || '' }}
@@ -34,6 +34,18 @@ runs:
       with:
         tofu_version: 1.12.5
         tofu_wrapper: false
+    - id: node
+      if: contains(fromJSON(env.INFRA_STACKS).*.adapter, 'odoo')
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      env:
+        GH_TOKEN: ''
+        INFRA_BOOTSTRAP: ''
+        INFRA_STATE_TOKEN: ''
+        INFRA_GITHUB_PROVIDER_TOKEN: ''
+        INFRA_ISSUED: ''
+        INFRA_PROJECT_INPUTS: ''
+      with:
+        node-version: '24'
     # The saved plans and their redacted review from this run's preview, by exact artifact ID.
     - id: plan
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

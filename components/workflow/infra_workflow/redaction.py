@@ -137,3 +137,15 @@ def redacted(text):
             result.append(REDACTED)
         position = max(position, end)
     return "".join(result) + text[position:]
+
+
+def scrubbed(value):
+    """`value` without any registered secret, in keys, strings and numbers alike."""
+    if isinstance(value, dict):
+        return {redacted(key): scrubbed(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [scrubbed(item) for item in value]
+    if isinstance(value, str):
+        return redacted(value)
+    text = json.dumps(value)
+    return value if redacted(text) == text else REDACTED
