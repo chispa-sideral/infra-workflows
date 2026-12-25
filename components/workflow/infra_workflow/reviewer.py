@@ -104,10 +104,12 @@ def prepare_review():
         entries = [(f"{adapter}:{model}" if model else adapter, adapter, model, "")]
     if phase == "effects":
         review = preview_review(env["INFRA_REVIEW_FILE"], env["INFRA_REVIEW_SHA256"])
-        review_packet = effects_packet(review_packet, review, env["INFRA_PLAN_SHA256"])
+        review_packet = effects_packet(review_packet, review, env["INFRA_REVIEW_SHA256"])
     else:
         output("authorization", authorization)
         output("config_commit", config.config_commit)
+        # What the later jobs install and which logins they ask for.
+        output("stacks", encoded(review_packet["specification"]["stacks"]).decode())
     packet_data = encoded(review_packet)
     review_file = area / "review-packet.json"
     review_file.write_bytes(packet_data)
@@ -145,8 +147,8 @@ def publish_decision(decision, review_packet):
     if review_packet["phase"] == "source":
         output("binding", review_packet["binding"])
     else:
-        # Apply runs only the saved plan with this digest, of this source.
-        output("plan_sha256", review_packet["preview"]["plan_sha256"])
+        # Apply runs only the saved plans named in the review with this digest, of this source.
+        output("review_sha256", review_packet["preview"]["review_sha256"])
         output("source_sha", review_packet["identity"]["source_sha"])
 
 

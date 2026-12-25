@@ -296,7 +296,8 @@ class SchedulingTests(unittest.TestCase):
     def test_consumer_state_read_asks_the_broker_for_a_read_token(self):
         root = Path(__file__).resolve().parents[5]
         action = yaml.load((root / ".github/actions/read-state/action.yml").read_text(), Loader=UniqueLoader)
-        self.assertEqual(set(action["inputs"]), {"broker", "age-key", "commit"})
+        self.assertEqual(set(action["inputs"]), {"broker", "age-key", "commit", "stack"})
+        self.assertFalse(action["inputs"]["age-key"].get("required", False))
         self.assertTrue(action["inputs"]["broker"]["required"])
         setup, state = action["runs"]["steps"]
         self.assertTrue(setup["uses"].startswith("astral-sh/setup-uv@"))
@@ -306,8 +307,25 @@ class SchedulingTests(unittest.TestCase):
                 "INFRA_BROKER": "${{ inputs.broker }}",
                 "INFRA_PROJECT_AGE_KEY": "${{ inputs.age-key }}",
                 "INFRA_STATE_COMMIT": "${{ inputs.commit }}",
+                "INFRA_STACK": "${{ inputs.stack }}",
             },
         )
+
+    def test_apply_takes_the_review_digest_the_scope_gate_approved(self):
+        self.assertEqual(self.jobs["scope-gate"]["outputs"]["review_sha256"], "${{ steps.gate.outputs.review_sha256 }}")
+        self.assertEqual(
+            self.jobs["apply"]["env"]["INFRA_REVIEW_SHA256"], "${{ needs.scope-gate.outputs.review_sha256 }}"
+        )
+
+    def test_operations_install_tools_and_ask_for_logins_by_the_stacks_the_trust_gate_verified(self):
+        self.assertEqual(self.jobs["trust-gate"]["outputs"]["stacks"], "${{ steps.gate.outputs.stacks }}")
+        jobs = Path(__file__).resolve().parents[2]
+        for name in ("plans-preview", "apply"):
+            with self.subTest(job=name):
+                self.assertEqual(self.jobs[name]["env"]["INFRA_STACKS"], "${{ needs.trust-gate.outputs.stacks }}")
+                action = yaml.load((jobs / name / "action.yml").read_text(), Loader=UniqueLoader)
+                tofu = next(step for step in action["runs"]["steps"] if step.get("id") == "tofu")
+                self.assertEqual(tofu["if"], "contains(fromJSON(env.INFRA_STACKS).*.adapter, 'opentofu')")
 
     def test_failure_diagnostics_observe_all_job_results_with_read_only_permissions(self):
         job = self.jobs["failure-diagnostics"]

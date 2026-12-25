@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -29,8 +30,7 @@ class VerificationTests(unittest.TestCase):
         self.token = "provider-token-sentinel"
         self.executor = object.__new__(apply.Apply)
         self.executor.prepared = {"specification": {"verification": {"tool": "python", "file": "infra/verify.py"}}}
-        self.executor.root = root / "apply-source"
-        (self.executor.root / "infra").mkdir(parents=True)
+        self.executor.stacks = [{"id": "default"}]
         self.executor.scratch = root
         self.executor.identity = {"operation": "apply", "repository_id": "123"}
         self.executor.env = dict(
@@ -41,8 +41,10 @@ class VerificationTests(unittest.TestCase):
             GH_TOKEN="unselected-token-sentinel",
             ACTIONS_ID_TOKEN_REQUEST_TOKEN="unselected-oidc-bearer",
         )
-        self.executor.provider_credentials = {"EXAMPLE_API_TOKEN": self.token}
-        self.receipt = {
+        login = {"EXAMPLE_API_TOKEN": self.token}
+        self.executor.provider_credentials = {"default": login}
+        self.executor.private_values = [{"default": {"api": {"key": "project-input-sentinel"}}}, login]
+        self.receipt: dict[str, Any] = {
             "stacks": [{"apply": "succeeded", "readback": "succeeded", "state": {"after": "acknowledged-generation"}}],
             "verification": {"status": "not_run"},
         }
@@ -93,6 +95,13 @@ class VerificationTests(unittest.TestCase):
                 Rejected,
                 "private_evidence_rejected",
             ),
+            ('print(\'{"passed": true, "leak": "project-input-sentinel"}\')\n', Rejected, "private_evidence_rejected"),
+            # Escaped, so only the evidence as the receipt would store it shows the value.
+            (
+                'print(\'{"passed": true, "leak": "\\\\u0070roject-input-sentinel"}\')\n',
+                Rejected,
+                "private_evidence_rejected",
+            ),
         ]
         for source, exception, category in cases:
             with self.subTest(category=category, source=source):
@@ -120,8 +129,6 @@ class VerificationTests(unittest.TestCase):
         command.assert_not_called()
 
     def test_success_uses_private_input_and_only_selected_capabilities(self):
-        (self.executor.root / "infra/verify.py").write_text("raise SystemExit(19)\n")
-        (self.executor.root / "infra/terraform.tfstate").touch()
         self.verifier.write_text(
             "import json, os, pathlib, stat, sys\n"
             'assert pathlib.Path("infra/verify.py").resolve() == pathlib.Path(__file__).resolve()\n'
@@ -142,8 +149,24 @@ class VerificationTests(unittest.TestCase):
         with patch.object(apply, "command", wraps=apply.command) as command:
             self.invoke()
         _, cwd, environment = command.call_args.args
-        self.assertNotEqual(cwd, self.executor.root)
-        self.assertEqual(environment, process_environment(self.executor.env) | self.executor.provider_credentials)
+        self.assertTrue(cwd.is_relative_to(self.executor.scratch))
+        self.assertEqual(
+            environment, process_environment(self.executor.env) | self.executor.provider_credentials["default"]
+        )
         self.assertEqual(
             self.receipt["verification"], {"status": "succeeded", "evidence": {"passed": True, "readback": "confirmed"}}
         )
+
+    def test_with_several_stacks_the_verifier_gets_no_login_and_may_disclose_none(self):
+        self.executor.stacks = [{"id": "one"}, {"id": "two"}]
+        logins = [{"EXAMPLE_API_TOKEN": "first-token-sentinel"}, {"EXAMPLE_API_TOKEN": "second-token-sentinel"}]
+        self.executor.provider_credentials = dict(zip(["one", "two"], logins, strict=True))
+        self.executor.private_values = [{}, *logins]
+        self.verifier.write_text(
+            'import json, os\nprint(json.dumps({"passed": "EXAMPLE_API_TOKEN" not in os.environ}))\n'
+        )
+        self.invoke()
+        self.assertEqual(self.receipt["verification"]["status"], "succeeded")
+        for login in logins:
+            self.verifier.write_text(f'print(\'{{"passed": true, "leak": "{login["EXAMPLE_API_TOKEN"]}"}}\')\n')
+            self.assert_failure(Rejected, "private_evidence_rejected")

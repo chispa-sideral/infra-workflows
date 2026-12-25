@@ -1,6 +1,6 @@
 # infra-workflows
 
-Run ordinary OpenTofu for a repository's `infra/` root behind two signed-scope review gates (`trust-gate` and `scope-gate`), with SOPS/age-encrypted state stored in a private Git repository. No bootstrap credential is stored in GitHub secrets: each job that needs custody exchanges its GitHub OIDC identity at the operator's [token broker](docs/broker.md) for short-lived tokens and the age identities it may hold.
+Run ordinary OpenTofu for the stacks in a repository's `infra/` directory, one after another, behind two signed-scope review gates (`trust-gate` and `scope-gate`), with SOPS/age-encrypted state stored in a private Git repository. No bootstrap credential is stored in GitHub secrets: each job that needs custody exchanges its GitHub OIDC identity at the operator's [token broker](docs/broker.md) for short-lived tokens and the age identities it may hold.
 
 **Moving from `v1`?** `v2` replaces the stored bootstrap credential with the broker, so callers and tenants change together. Follow [migrating to `v2`](docs/releases.md#v200--brokered-credentials): [tenant administrators](docs/releases.md#migrate-a-tenant) first, then [each consumer repository](docs/releases.md#migrate-a-consumer-repository).
 
@@ -8,7 +8,7 @@ Works out of the box on GitHub-hosted runners (`ubuntu-24.04`) across organizati
 
 **Providers and SOPS are cleanly split by ownership:**
 - **Providers:** `infra-workflows` is provider-agnostic. Providers listed in `<state-repo>` `config/providers-{preview,apply}.sops.json` receive shared logins automatically (`infra-state` level); any other provider is skipped without error so consumers can use keyless providers or supply their own logins via `secrets.project-inputs` (consumer repo level). The one exception is `integrations/github`, for which the broker mints a per-repo token of the tenant's Org Provider App.
-- **SOPS:** `infra-state` SOPS (internal to `infra-workflows`, encrypting `config/*.sops.json` and `state/*.enc.tfstate`) is completely separate from any consumer-repo SOPS (app secrets, `.sops.yaml`, and keys owned by the consumer).
+- **SOPS:** `infra-state` SOPS (internal to `infra-workflows`, encrypting `config/*.sops.json` and everything under `state/`) is completely separate from any consumer-repo SOPS (app secrets, `.sops.yaml`, and keys owned by the consumer).
 
 ## Quickstart (agent-friendly)
 
@@ -55,7 +55,7 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
 ### 2. Onboard a consumer repository
 
 1. Put your OpenTofu root in `infra/` (local backend) and commit `infra/.terraform.lock.hcl` (`tofu -chdir=infra providers lock -platform=linux_amd64`).
-2. Create `infra/scope.md` with the repo's IDs (`gh api repos/OWNER/REPO --jq '{repository_id: .id, owner_id: .owner.id}'`) and have an admitted signer sign it (`ssh-keygen -Y sign -f <key> -n infra-workflows-scope infra/scope.md`), committing `infra/scope.md` and `infra/scope.md.sig`.
+2. Create `infra/scope.md` with the [stacks](docs/usage.md#stacks) to run and the repo's IDs (`gh api repos/OWNER/REPO --jq '{repository_id: .id, owner_id: .owner.id}'`) and have an admitted signer sign it (`ssh-keygen -Y sign -f <key> -n infra-workflows-scope infra/scope.md`), committing `infra/scope.md` and `infra/scope.md.sig`.
 3. Have the tenant administrator add the repository's ID to `config/keys.json`, then create the project's age identity:
    ```sh
    umask 077
@@ -85,6 +85,6 @@ The token is for that one repository and lasts at most an hour; the action revok
 - [Token broker](docs/broker.md) — the service that releases each job's credentials: configuration, deployment, key registry, rotation and break-glass recovery.
 - [Architecture](docs/architecture.md) and [Usage](docs/usage.md) — gates, bindings, state, and recovery.
 - [Credentials and state encryption](docs/machine-custody.md) — trust boundaries for hosted and custom runners.
-- [OpenTofu execution](docs/adapters.md) — provider logins, `project-inputs`, verification, and Sentry.
+- [Stacks and adapters](docs/adapters.md) — what a stack contains and receives, provider logins, `project-inputs`, verification, and Sentry.
 - [Releases and migration](docs/releases.md) — versioning (`@v2`), [migrating a tenant](docs/releases.md#migrate-a-tenant) and [a consumer repository](docs/releases.md#migrate-a-consumer-repository) from `v1` static credentials to the broker, and upgrading from pre-v1.
 - [Documentation index](docs/README.md) — full index and contributor guide.

@@ -12,16 +12,21 @@ import yaml
 from .contracts import Rejected, UniqueLoader, digest, require
 
 NAMESPACE = "infra-workflows-scope"
-# `environment` is ignored and `infrastructure_path` is always `infra`: a consumer has
-# one root. Already-signed scopes carry both, so both stay required fields.
+# `environment` is ignored and `infrastructure_path` is always `infra`: every stack lies in that
+# directory. Already-signed scopes carry both, so both stay required fields.
 FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
-OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers", "grants"}
+OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers", "grants", "stacks"}
 EXPORT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
 REVIEWER_ADAPTERS = {"claude", "codex"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 SCOPE_PATH = "infra/scope.md"
 SCOPE_DOCUMENT = re.compile(r"---\r?\n(.*?)\r?\n---\r?\n(.+)", re.DOTALL)
 PROSE_LIMIT = 6144
+# `stacks` names what a run executes, in order. A stack's ID also names its state, inputs and outputs.
+STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
+STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
+STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
+PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
 # `grants` lets named jobs of other repositories ask the broker for a token of this one. The
 # workflow only validates the field; the broker reads and enforces it (docs/broker.md).
 GRANT_FIELDS = {
@@ -86,6 +91,26 @@ def parse_exports(raw_exports):
     return exports
 
 
+def parse_stacks(stacks):
+    """Validate `stacks` frontmatter. Whether an adapter exists is decided at discovery, not here."""
+    require(isinstance(stacks, list) and 1 <= len(stacks) <= 16, "expected 1 to 16 scope stacks")
+    for stack in stacks:
+        require(
+            isinstance(stack, dict)
+            and {"id", "adapter", "path"} <= set(stack) <= {"id", "adapter", "path", "providers"},
+            "invalid scope stack fields",
+        )
+        for name, pattern in (("id", STACK_ID), ("adapter", STACK_ADAPTER), ("path", STACK_PATH)):
+            require(isinstance(stack[name], str) and pattern.fullmatch(stack[name]), f"invalid scope stack {name}")
+        require(
+            "providers" not in stack or _distinct_strings(stack["providers"], PROVIDER_KEY.fullmatch),
+            "invalid scope stack providers; list distinct lowercase namespace/name keys",
+        )
+    for name in ("id", "path"):
+        require(len({stack[name] for stack in stacks}) == len(stacks), f"duplicate scope stack {name}")
+    return stacks
+
+
 def parse_reviewer(raw_reviewer):
     """Validate optional `reviewer` frontmatter mapping with required `adapter` and `model`."""
     require(
@@ -122,7 +147,7 @@ def _grant_workflow(workflow):
     return match is not None and _grant_ref(match[1])
 
 
-def _grant_list(value, valid):
+def _distinct_strings(value, valid):
     return (
         isinstance(value, list)
         and 1 <= len(value) <= 32
@@ -143,9 +168,11 @@ def parse_grants(grants):
             ),
             "numeric grant caller owner and repository IDs required",
         )
-        require(_grant_list(grant["refs"], _grant_ref), "invalid grant refs; list exact refs")
-        require(_grant_list(grant["events"], GRANT_EVENT.fullmatch), "invalid grant events")
-        require(_grant_list(grant["workflows"], _grant_workflow), "invalid grant workflows; list exact workflow refs")
+        require(_distinct_strings(grant["refs"], _grant_ref), "invalid grant refs; list exact refs")
+        require(_distinct_strings(grant["events"], GRANT_EVENT.fullmatch), "invalid grant events")
+        require(
+            _distinct_strings(grant["workflows"], _grant_workflow), "invalid grant workflows; list exact workflow refs"
+        )
         runner = grant["runner_environment"]
         require(isinstance(runner, str) and runner in GRANT_RUNNER_ENVIRONMENTS, "invalid grant runner_environment")
         permissions = grant["permissions"]
@@ -217,6 +244,8 @@ def document(raw, expected, required=JOB_CONTEXT):
         header["reviewers"] = parse_reviewers(header["reviewers"])
     if "grants" in header:
         header["grants"] = parse_grants(header["grants"])
+    if "stacks" in header:
+        header["stacks"] = parse_stacks(header["stacks"])
     require(bool(match[2].strip()), "scope permission document is empty")
     return header, text
 
@@ -274,6 +303,7 @@ def verify(raw, signature, allowed_signers, expected, required=JOB_CONTEXT):
         "scope": text,
         "context": {key: header[key] for key in FIELDS},
         "exports": header.get("exports", {}),
+        "stacks": header.get("stacks"),
         "reviewer": header.get("reviewer", header.get("reviewers")),
         "scope_sha256": hashlib.sha256(raw).hexdigest(),
         "signature_sha256": hashlib.sha256(signature).hexdigest(),
@@ -347,10 +377,18 @@ def load(allowed_signers, repository, consumer=None, source_sha=None, repository
         {"repository": repository, "repository_id": repository_id, "owner_id": owner_id},
     )
     limit_prose(signed["scope"])
+    # Like the prose limit, required of the submitted commit only: the admitted base may predate
+    # `stacks`, and the broker reads scopes of repositories that only declare grants.
+    require(
+        signed["stacks"] is not None,
+        "infra/scope.md must declare `stacks`; see "
+        "https://github.com/chispa-sideral/infra-workflows/blob/main/docs/usage.md#stacks",
+    )
     return {
         "github": {"repository": repository, "allowed_ref": signed["context"]["ref"]},
         "scope": signed["scope"],
         "exports": signed["exports"],
+        "stacks": signed["stacks"],
         "reviewer": signed["reviewer"],
         "signed_scope": {key: item for key, item in signed.items() if key != "scope"},
     }

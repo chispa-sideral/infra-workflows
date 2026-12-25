@@ -54,6 +54,15 @@ def changed(change):
     return change["actions"] != ["no-op"] or change.get("importing") or "previous_address" in change
 
 
+def stack_changes(stacks):
+    """Every proposed change; with several stacks each address starts with its stack's ID."""
+    for stack in stacks:
+        prefix = stack["id"] + ": " if len(stacks) > 1 else ""
+        for change in stack["preview"]["effects"]["resources"]:
+            if changed(change):
+                yield change | {"address": prefix + change["address"]}
+
+
 def change_rows(changes):
     lines = ["", "### Proposed infrastructure", "", "Resource | Action", "--- | ---"]
     for change in changes[:40]:
@@ -132,6 +141,9 @@ def result_rows(actual):
     if actual.get("stacks"):
         lines.append("")
     for stack in actual.get("stacks", []):
+        if stack["apply"] == "not_run":
+            lines.append(f"- {text(stack['id'])}: not applied.")
+            continue
         lines.append(
             f"- {text(stack['id'])}: apply {text(stack['apply'])}, readback {text(stack['readback'])}; "
             f"{len(stack.get('resources', []))} managed resources remain."
@@ -152,8 +164,9 @@ def render(env, stages, records):
     ]
     rows, passed = stage_rows(stages, preview_only)
     lines += rows
-    previews = [entry["preview"] for entry in records.get("review", {}).get("stacks", [])]
-    changes = [change for preview in previews for change in preview["effects"]["resources"] if changed(change)]
+    stacks = records.get("review", {}).get("stacks", [])
+    previews = [entry["preview"] for entry in stacks]
+    changes = list(stack_changes(stacks))
     no_changes = (
         bool(previews)
         and not changes

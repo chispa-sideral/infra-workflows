@@ -22,18 +22,14 @@ class PrepareTests(unittest.TestCase):
     }
     location = Broker("https://broker.example.invalid", "broker-audience", "projects/1/example", "invoker@example")
 
-    def bootstrap_outputs(self, grant, *, allow_provider, lockfile):
+    def bootstrap_outputs(self, grant, *, allow_provider, stacks=()):
         with tempfile.TemporaryDirectory() as area:
-            if lockfile is not None:
-                lock = Path(area) / "infra/.terraform.lock.hcl"
-                lock.parent.mkdir()
-                lock.write_text(lockfile)
             outputs, job_env = Path(area) / "outputs", Path(area) / "env"
             job_env.touch()
             env = {
                 "INFRA_BROKER": "broker-location",
                 "INFRA_WORKFLOW_REF": "product/infra-workflows/.github/workflows/infra.yml@refs/tags/v2",
-                "INFRA_CONSUMER": area,
+                "INFRA_STACKS": json.dumps([{"id": str(n), "providers": keys} for n, keys in enumerate(stacks)]),
                 "INFRA_ALLOW_PROVIDER": allow_provider,
                 "GITHUB_OUTPUT": str(outputs),
                 "GITHUB_ENV": str(job_env),
@@ -59,23 +55,23 @@ class PrepareTests(unittest.TestCase):
             self.assertEqual(job_env.read_text(), "")
             return call.call_args.args[3], dict(line.split("=", 1) for line in outputs.read_text().splitlines())
 
-    def test_bootstrap_asks_for_the_provider_token_only_for_a_reviewed_root_that_uses_it(self):
-        github = 'provider "registry.opentofu.org/Integrations/GitHub" {}\n'
-        other = 'provider "registry.opentofu.org/example/dns" {}\n'
-        for allow, lockfile, wanted in [
-            ("true", github, True),
-            ("true", other, False),
-            ("true", None, False),
-            ("false", github, False),
-            ("", github, False),
+    def test_bootstrap_asks_for_the_provider_token_only_when_a_reviewed_stack_uses_it(self):
+        github, other = "integrations/github", "example/dns"
+        for allow, stacks, wanted in [
+            ("true", [[github]], True),
+            ("true", [[other], [other, github]], True),
+            ("true", [[other], []], False),
+            ("true", [], False),
+            ("false", [[github]], False),
+            ("", [[github]], False),
         ]:
-            with self.subTest(allow=allow, lockfile=lockfile):
-                body, _ = self.bootstrap_outputs(self.grant, allow_provider=allow, lockfile=lockfile)
+            with self.subTest(allow=allow, stacks=stacks):
+                body, _ = self.bootstrap_outputs(self.grant, allow_provider=allow, stacks=stacks)
                 self.assertEqual(body, {"github_provider": wanted})
 
     def test_bootstrap_hands_on_the_released_credentials_and_the_reserved_audiences(self):
         state_key, previous = "AGE-SECRET-KEY-1" + "P" * 58, "AGE-SECRET-KEY-1" + "Z" * 58
-        gate = self.bootstrap_outputs(self.grant, allow_provider="false", lockfile=None)[1]
+        gate = self.bootstrap_outputs(self.grant, allow_provider="false")[1]
         self.assertEqual((gate["state-token"], gate["token"]), ("state-token-value", ""))
         self.assertEqual(
             json.loads(gate["bootstrap"]),
@@ -91,7 +87,7 @@ class PrepareTests(unittest.TestCase):
             "previous_state_age_key": previous,
             "github_provider_token": "provider-token-value",
         }
-        executor = self.bootstrap_outputs(released, allow_provider="true", lockfile=None)[1]
+        executor = self.bootstrap_outputs(released, allow_provider="true")[1]
         self.assertEqual(executor["token"], "provider-token-value")
         handed = json.loads(executor["bootstrap"])
         self.assertEqual((handed["state_age_key"], handed["previous_state_age_key"]), (state_key, previous))

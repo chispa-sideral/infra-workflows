@@ -57,11 +57,11 @@ class PlanEncryptionTests(unittest.TestCase):
             OpenTofu(area, Path(area) / "private", {"TF_ENCRYPTION": "ambient"})
 
     def test_run_passphrase_is_hkdf_of_the_key_bound_to_repository_run_and_source(self):
-        identity = ("123", "7", "a" * 40)
+        identity = ("123", "7", "a" * 40, "default")
         passphrase = run_plan_key(PLAN_KEY, *identity)
         # RFC 5869 HKDF-SHA256 with a zero salt and one output block.
         pseudorandom = hmac.new(b"\0" * 32, bytes(range(32)), hashlib.sha256).digest()
-        info = ("infra-workflows saved plan\n123\n7\n" + "a" * 40).encode()
+        info = ("infra-workflows saved plan\n123\n7\n" + "a" * 40 + "\ndefault").encode()
         self.assertEqual(
             passphrase, base64.b64encode(hmac.new(pseudorandom, info + b"\x01", hashlib.sha256).digest()).decode()
         )
@@ -69,18 +69,19 @@ class PlanEncryptionTests(unittest.TestCase):
         self.assertNotEqual(passphrase, PLAN_KEY)
         plan_encryption(passphrase)
         others = {
-            run_plan_key(PLAN_KEY, "124", "7", "a" * 40),
-            run_plan_key(PLAN_KEY, "123", "8", "a" * 40),
-            run_plan_key(PLAN_KEY, "123", "7", "b" * 40),
+            run_plan_key(PLAN_KEY, "124", "7", "a" * 40, "default"),
+            run_plan_key(PLAN_KEY, "123", "8", "a" * 40, "default"),
+            run_plan_key(PLAN_KEY, "123", "7", "b" * 40, "default"),
+            run_plan_key(PLAN_KEY, "123", "7", "a" * 40, "other"),
             run_plan_key(base64.b64encode(b"o" * 32).decode(), *identity),
         }
-        self.assertEqual(len(others), 4)
+        self.assertEqual(len(others), 5)
         self.assertNotIn(passphrase, others)
         for key, values in [
             ("not-a-key", identity),
-            (PLAN_KEY, ("123", "", "a" * 40)),
-            (PLAN_KEY, ("123", "7\n8", "a" * 40)),
-            (PLAN_KEY, (None, "7", "a" * 40)),
+            (PLAN_KEY, ("123", "", "a" * 40, "default")),
+            (PLAN_KEY, ("123", "7\n8", "a" * 40, "default")),
+            (PLAN_KEY, (None, "7", "a" * 40, "default")),
         ]:
             with self.subTest(key=key, values=values), self.assertRaises(Rejected):
                 run_plan_key(key, *values)
@@ -102,7 +103,7 @@ class SavedPlanTests(unittest.TestCase):
             planner.initialize()
             preview = planner.preview()
             saved = planner.plan.read_bytes()
-            self.assertEqual(preview["plan_sha256"], hashlib.sha256(saved).hexdigest())
+            self.assertEqual(preview["status"], "changes")
             # OpenTofu writes ciphertext: no plan archive, no plaintext value.
             self.assertTrue(saved.startswith(b'{"meta":'))
             self.assertNotIn(b"private-fixture", saved)

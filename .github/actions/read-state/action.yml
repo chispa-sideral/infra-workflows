@@ -1,24 +1,27 @@
 name: Read infrastructure state
-description: Fetch and decrypt the caller repository's state into this job
+description: Fetch the caller repository's state, and decrypt one OpenTofu stack's into this job
 inputs:
   broker:
     description: Broker location (vars.INFRA_BROKER); the calling job needs id-token write permission
     required: true
   age-key:
-    description: Project age identity
-    required: true
+    description: Project age identity; without it only the commit and blob outputs are set and nothing is decrypted
+    default: ''
+  stack:
+    description: ID of the opentofu stack to read
+    default: default
   commit:
     description: Exact state Git commit, or the current state branch when empty
     default: ''
 outputs:
   path:
-    description: Private native state path on this runner
+    description: Private native state path on this runner, empty without age-key
     value: ${{ steps.state.outputs.path }}
   commit:
     description: Git commit used to read the state file
     value: ${{ steps.state.outputs.commit }}
   blob:
-    description: State blob SHA, empty when absent
+    description: The stack's state blob SHA, empty when absent
     value: ${{ steps.state.outputs.blob }}
 runs:
   using: composite
@@ -33,4 +36,5 @@ runs:
         INFRA_BROKER: ${{ inputs.broker }}
         INFRA_PROJECT_AGE_KEY: ${{ inputs.age-key }}
         INFRA_STATE_COMMIT: ${{ inputs.commit }}
+        INFRA_STACK: ${{ inputs.stack }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../../../components/workflow" uv run --no-config --script "$GITHUB_ACTION_PATH/read.py"

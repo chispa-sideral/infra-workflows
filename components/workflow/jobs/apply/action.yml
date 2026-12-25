@@ -1,5 +1,5 @@
 name: apply
-description: Native apply of the approved, natively encrypted saved plan
+description: Apply of the approved, encrypted saved plan of every declared stack
 outputs:
   failure-detail:
     description: Failure detail with known secret values removed
@@ -27,12 +27,14 @@ runs:
       with:
         python-version: '3.12'
         enable-cache: false
+    # Each adapter's tool is installed only when a declared stack uses it.
     - id: tofu
+      if: contains(fromJSON(env.INFRA_STACKS).*.adapter, 'opentofu')
       uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
       with:
         tofu_version: 1.12.5
         tofu_wrapper: false
-    # The saved plan and its redacted review from this run's preview, by exact artifact ID.
+    # The saved plans and their redacted review from this run's preview, by exact artifact ID.
     - id: plan
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
@@ -57,6 +59,6 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: infra-state-recovery-${{ github.run_id }}-${{ github.run_attempt }}
-        path: ${{ steps.operation.outputs.area }}/recovery.sops.json
+        path: ${{ steps.operation.outputs.area }}/recovery/
         if-no-files-found: ignore
         retention-days: 14

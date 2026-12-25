@@ -2,7 +2,7 @@ name: Broker bootstrap
 description: Exchange this job's GitHub OIDC identity at the broker for its state, key and provider credentials
 inputs:
   allow-provider:
-    description: Whether this job asks for a consumer-repo integrations/github token when its lockfile uses one
+    description: Whether this job asks for a consumer-repo integrations/github token when a reviewed stack uses one
     default: 'false'
   prepare-tailscale:
     description: Load pinned Tailscale settings for preview or apply

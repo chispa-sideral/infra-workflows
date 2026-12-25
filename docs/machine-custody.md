@@ -19,7 +19,7 @@ receives only what its verified identity allows:
 - for `plans-preview` and `apply` only, the repository's own `state_age_key`.
   `state_age_recipient` and the saved-plan master key are derived from it in
   memory;
-- for `plans-preview` and `apply` of a consumer whose lockfile uses
+- for `plans-preview` and `apply` of a consumer with a stack that uses
   `integrations/github`, a token of the Org Provider App for that one
   repository.
 
@@ -105,6 +105,13 @@ OpenTofu one token for one audience and never the request capability. Reviewed
 source and trusted runners remain assumptions: environment filtering is not an
 operating-system boundary between processes of the same user.
 
+**Several stacks in one job.** Each [stack](adapters.md)'s process receives the
+logins of its own providers, its own project inputs and, for `opentofu`, a plan
+key derived for that stack alone. Its source copy, decrypted state and plan are
+deleted before the next stack starts. The same-user limit above still applies
+between stacks of one repository, so put work that must not be able to reach
+another stack's credentials in another repository.
+
 **Reviewers.** Every reviewer, single or ordered, runs as a child process of
 the trusted preparation step with an allowlisted environment. No reviewer runs
 as a JavaScript action, because the runner gives those the job's OIDC request
@@ -149,8 +156,9 @@ the operation that needs it.
 
 ## State encryption
 
-Git stores `state/<repository-id>-<owner>-<repo>.enc.tfstate` on the orphan
-`state` branch. OpenTofu's JSON view supplies sensitivity marks; SOPS encrypts
+Git stores state on the orphan `state` branch: the `opentofu` stack with ID
+`default` in `state/<repository-id>-<owner>-<repo>.enc.tfstate`, any other in
+`state/<repository-id>/<stack-id>.enc.tfstate`. OpenTofu's JSON view supplies sensitivity marks; SOPS encrypts
 sensitive values and opaque provider state with age and authenticates the
 digest of the readable portion.
 
@@ -178,8 +186,16 @@ still decrypts the snapshot and keeps the format and the set of encrypted
 values; see [re-encrypt a state snapshot](broker.md#re-encrypt-a-state-snapshot)
 for the exact command.
 
+**Saved plans.** OpenTofu encrypts its own plan with a key derived from the
+state identity, the run, the source commit and the stack. A tool without plan
+encryption has its plan encrypted whole with SOPS for the repository's
+`state_age_recipient` alone. Anyone can encrypt to a public recipient, so what
+authorizes a plan is its digest: the scope gate approves the digest of the
+review document, which names each stack's plan by digest, and `apply` checks
+all of them before the first stack runs.
+
 This SOPS layer is strictly internal to `infra-workflows` (`<state-repo>`
-`config/*.sops.json`, `state/*.enc.tfstate`, and
+`config/*.sops.json`, everything under `state/`, and
 `outputs/<repository-id>/*.sops.json`). When a consumer's signed scope declares
 `exports`, `apply` also writes `outputs/<repository-id>/<output>.sops.json` on
 the `state` branch encrypted with SOPS binary mode to the configured age

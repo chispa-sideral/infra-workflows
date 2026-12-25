@@ -42,7 +42,9 @@ project.
 
 ## 2. Prepare the OpenTofu root
 
-Put infrastructure in one root at `infra/` and keep the default local backend.
+Put infrastructure in a root at `infra/` and keep the default local backend. A
+repository can declare several roots as separate [stacks](docs/usage.md#stacks);
+one is enough for most.
 The workflow supplies `terraform.tfstate`. Place local modules and other files
 whose changes should trigger infrastructure review under `infra/`. With
 OpenTofu 1.12.5 installed:
@@ -56,7 +58,7 @@ tofu -chdir=infra validate
 Commit `infra/.terraform.lock.hcl`. The managed init reads it with
 `-lockfile=readonly`, so a provider change updates the declared pin and the
 lockfile in the same PR. Shared tenant providers receive phase logins from the
-state repository's SOPS config; see [OpenTofu execution](docs/adapters.md).
+state repository's SOPS config; see [stacks and adapters](docs/adapters.md).
 
 ## 3. Write and sign the scope
 
@@ -71,6 +73,10 @@ owner_id: '987654321'
 ref: refs/heads/main
 environment: default
 infrastructure_path: infra
+stacks:
+  - id: default
+    adapter: opentofu
+    path: infra
 ---
 ## Editing this file
 This file sets limits; the HCL is the inventory. Edit it only when a
@@ -86,6 +92,9 @@ Never remove a prohibition to save space.
 ## Limits
 State this project's limits here.
 ```
+
+`stacks` names what runs, in order; a run is refused without it. Keep a stack's
+`id` once it has state.
 
 The "Editing this file" section is required in every scope. Copy it as it is,
 so that whoever edits the file next sees the rules. No check looks for it; the
@@ -162,7 +171,6 @@ jobs:
         uses: chispa-sideral/infra-workflows/.github/actions/read-state@v2
         with:
           broker: ${{ vars.INFRA_BROKER }}
-          age-key: ${{ secrets.INFRA_STATE_AGE_KEY }}
       - uses: actions/checkout@v7
         with: {fetch-depth: 0, persist-credentials: false}
       - id: diff
@@ -234,7 +242,8 @@ Notes on the example:
 - Set `with.tailscale-exit-node: true` to join and require the tenant’s configured exit node for both jobs; `tailscale: true` is not needed as well. The default is `false`. See [Tailscale connectivity](docs/bootstrap.md#tailscale-connectivity).
 - Grant `id-token: write` on the calling job, as in the example. Joining also needs a runner that can start `tailscaled`.
 - `runs-on` defaults to `["ubuntu-24.04"]`. Pass a JSON runner label array or `{group, labels}` object when a tenant uses custom self-hosted runners.
-- `INFRA_PROJECT_INPUTS` is optional and only for project-exclusive secret input variables. Omit `secrets.project-inputs` when the root needs none; see [OpenTofu execution](docs/adapters.md).
+- `prepare` passes no `age-key`: it needs only the state commit. A job that reads outputs passes it, and `stack` when the stack's ID is not `default`.
+- `INFRA_PROJECT_INPUTS` is optional and only for project-exclusive secret inputs: a JSON object with one object of inputs per stack ID, such as `{"default": {"name": "value"}}`. Omit `secrets.project-inputs` when no stack needs any; see [project inputs](docs/adapters.md#project-exclusive-secret-inputs).
 - Call the workflow as `@v2`. The broker refuses managed jobs called by any other ref, including `@stable`, an exact version tag, a branch or a commit SHA.
 - Moving from `v1`: follow [migrate a consumer repository](docs/releases.md#migrate-a-consumer-repository), after the tenant administrator has [migrated the tenant](docs/releases.md#migrate-a-tenant).
 

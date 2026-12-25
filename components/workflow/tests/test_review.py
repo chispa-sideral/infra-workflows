@@ -20,7 +20,7 @@ IDENTITY = dict(
     operation="apply",
     operation_id="operation",
 )
-PLAN = "b" * 64
+PLAN, REVIEW = "b" * 64, "9" * 64
 
 
 def source():
@@ -33,8 +33,7 @@ def review(status="changes"):
     return {
         "source_sha": "a" * 40,
         "state_commit": "f" * 40,
-        "state_blob": "d" * 40,
-        "plan_sha256": PLAN,
+        "state_blobs": {"default": "d" * 40},
         "stacks": [
             {
                 "id": "default",
@@ -60,7 +59,7 @@ class ReviewTests(unittest.TestCase):
             {"main.tf": "reviewed source"},
             dict(
                 status="changes",
-                plan_sha256="plan",
+                review_sha256="review",
                 effects={"resources": [dict(address="cloudflare_record.owned", actions=["create"])]},
             ),
         )
@@ -77,7 +76,7 @@ class ReviewTests(unittest.TestCase):
             ("approved_scope", {"resource_types": ["anything"]}),
             ("specification", {"stacks": [{"id": "substituted"}]}),
             ("sources", {"main.tf": "substituted"}),
-            ("preview", reviewed["preview"] | {"plan_sha256": "substituted"}),
+            ("preview", reviewed["preview"] | {"review_sha256": "substituted"}),
             ("identity", IDENTITY | {"operation": "preview"}),
             ("identity", IDENTITY | {"run_attempt": "2"}),
             ("identity", IDENTITY | {"workflow_sha": "substituted"}),
@@ -89,26 +88,30 @@ class ReviewTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(Rejected, "reviewed inputs"):
                 validate(approval, changed)
 
-    def test_effects_packet_binds_the_reviewed_plan_digest_and_source(self):
-        reviewed = effects_packet(source(), review(), PLAN)
-        self.assertEqual((reviewed["phase"], reviewed["preview"]["plan_sha256"]), ("effects", PLAN))
+    def test_effects_packet_binds_the_review_digest_the_source_and_every_stacks_plan(self):
+        reviewed = effects_packet(source(), review(), REVIEW)
+        self.assertEqual((reviewed["phase"], reviewed["preview"]["review_sha256"]), ("effects", REVIEW))
+        self.assertEqual(reviewed["preview"]["state_blobs"], {"default": "d" * 40})
         self.assertEqual(
             reviewed["preview"]["effects"]["default"]["resources"], [{"address": "r.x", "actions": ["create"]}]
         )
-        self.assertNotEqual(
-            reviewed["binding"], effects_packet(source(), review() | {"plan_sha256": "c" * 64}, "c" * 64)["binding"]
-        )
-        for changed, digest in [
-            (review() | {"source_sha": "d" * 40}, PLAN),
-            (review(), "c" * 64),
-            (review(), "not-a-digest"),
-            (review() | {"plan_sha256": "c" * 64}, PLAN),
-            (review() | {"stacks": []}, PLAN),
-            (review() | {"extra": True}, PLAN),
-            (review("incomplete"), PLAN),
+        self.assertNotEqual(reviewed["binding"], effects_packet(source(), review(), "c" * 64)["binding"])
+        (entry,) = review()["stacks"]
+        for changed in [
+            review() | {"source_sha": "d" * 40},
+            review() | {"stacks": []},
+            review() | {"stacks": [entry, entry]},
+            review() | {"stacks": [entry | {"id": "other"}]},
+            review() | {"stacks": [entry | {"preview": entry["preview"] | {"plan_sha256": "not-a-digest"}}]},
+            review()
+            | {"stacks": [entry | {"preview": {k: v for k, v in entry["preview"].items() if k != "plan_sha256"}}]},
+            review() | {"state_blobs": {"undeclared": "d" * 40}},
+            review() | {"state_blobs": {"default": "short"}},
+            review() | {"extra": True},
+            review("incomplete"),
         ]:
-            with self.subTest(changed=changed, digest=digest), self.assertRaises(Rejected):
-                effects_packet(source(), changed, digest)
+            with self.subTest(changed=changed), self.assertRaises(Rejected):
+                effects_packet(source(), changed, REVIEW)
 
     def test_review_document_is_accepted_only_with_the_planner_digest(self):
         data = encoded(review())
@@ -139,7 +142,7 @@ class ReviewTests(unittest.TestCase):
             {"stacks": [{"id": "default"}]},
             {"scope": "approved"},
             {"main.tf": "source"},
-            dict(status="incomplete", plan_sha256="plan", effects={"resources": []}),
+            dict(status="incomplete", review_sha256="review", effects={"resources": []}),
         )
         with self.assertRaisesRegex(Rejected, "incomplete"):
             validate(
@@ -154,7 +157,7 @@ class ReviewTests(unittest.TestCase):
             )
 
     def test_effect_reviewer_result_must_carry_exactly_the_effects_fields(self):
-        reviewed = effects_packet(source(), review("no_changes"), PLAN)
+        reviewed = effects_packet(source(), review("no_changes"), REVIEW)
         result = dict(
             decision="approve", scope_assessment="Covered", effects_assessment="No changes", reasons=["No effects"]
         )

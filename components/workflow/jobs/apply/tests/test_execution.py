@@ -14,7 +14,7 @@ from unittest.mock import patch
 from infra_workflow import execution, redaction, runtime, sops, state_codec
 from infra_workflow.config import TenantConfig
 from infra_workflow.contracts import Rejected, encoded, sha256
-from infra_workflow.git_state import GitState
+from infra_workflow.git_state import DEFAULT_STATE, GitState
 from infra_workflow.opentofu import ToolFailure, command
 
 apply = import_module("jobs.apply.scripts.apply")
@@ -93,7 +93,7 @@ class ExecutionTests(unittest.TestCase):
             "INFRA_STATE_TOKEN": "fake-installation-token",
         }
         self.exe = exe
-        self.stack = {"id": "default", "directory": "infra"}
+        self.stack = {"id": "default", "adapter": "opentofu", "path": "infra", "providers": []}
 
     def make_config(self, recovery_recipient=None):
         cfg = TenantConfig(
@@ -132,26 +132,17 @@ class ExecutionTests(unittest.TestCase):
             executor = execution.Executor(
                 prepared, self.env, self.root / scratch_name, "preview", bootstrap=self.boot, config=cfg
             )
-            native = executor.stack(self.stack)
-            plan = native.preview(exports=executor.export_recipients)
-        folder = self.root / f"review-{scratch_name}"
-        folder.mkdir(exist_ok=True)
-        source_sha = prepared["identity"]["source_sha"]
-        review = encoded(
-            {
-                "source_sha": source_sha,
-                "state_blob": executor.snapshot.blob,
-                "state_commit": executor.snapshot.commit,
-                "plan_sha256": plan["plan_sha256"],
-            }
-        )
-        (folder / "plan.tfplan").write_bytes(native.plan.read_bytes())
-        (folder / "review.json").write_bytes(review)
-        return apply.reviewed_plan(folder, prepared, plan["plan_sha256"], source_sha, sha256(review))
+            folder = self.root / f"review-{scratch_name}"
+            folder.mkdir()
+            document = encoded(executor.preview(folder))
+        for plan in (folder / "plans").iterdir():
+            plan.rename(folder / plan.name)
+        (folder / "review.json").write_bytes(document)
+        return apply.reviewed_plans(folder, prepared, prepared["identity"]["source_sha"], sha256(document))
 
     def test_executor_loads_only_its_phase_login(self):
         prepared = self.packet('resource "terraform_data" "keep" { input = "planned" }')
-        prepared["specification"]["providers"] = ["example/service", "example/unknown"]
+        self.stack["providers"] = ["example/service", "example/unknown"]
         oidc = {
             "ACTIONS_ID_TOKEN_REQUEST_URL": "https://run.actions.githubusercontent.com/oidc",
             "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "fixture-oidc-bearer",
@@ -172,7 +163,7 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual(
                     [(call.args[0], call.args[2]) for call in read.call_args_list], [(phase, "config-identity")]
                 )
-                self.assertEqual(executor.provider_credentials, credentials)
+                self.assertEqual(executor.provider_credentials, {"default": credentials})
                 self.assertEqual({name: instance.env[name] for name in credentials}, credentials)
                 self.assertEqual(oidc.keys() & instance.env.keys(), oidc.keys() if phase == "apply" else set())
                 if phase == "apply":
@@ -188,7 +179,7 @@ class ExecutionTests(unittest.TestCase):
 
     def test_file_login_is_private_to_each_plan_or_apply(self):
         prepared = self.packet('resource "terraform_data" "keep" {}')
-        prepared["specification"]["providers"] = ["example/service"]
+        self.stack["providers"] = ["example/service"]
         config = encoded(
             {
                 "example/service": {
@@ -216,7 +207,7 @@ class ExecutionTests(unittest.TestCase):
                 return
             path = Path(environment["SERVICE_FILE"])
             paths.append(path)
-            self.assertTrue(path.is_relative_to(executor.scratch) and not path.is_relative_to(executor.root))
+            self.assertTrue(path.is_relative_to(executor.scratch) and "source" not in path.parts)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(path.read_text(), "sample.subject.token")
             self.assertEqual(json.loads(environment["CREDENTIALS"]), {"file": str(path), "other": "${HOME}"})
@@ -228,7 +219,7 @@ class ExecutionTests(unittest.TestCase):
             patch("infra_workflow.providers.build_opener") as opener,
         ):
             instance = executor.stack(self.stack)
-            self.assertEqual(executor.provider_credentials, {})
+            self.assertEqual(executor.provider_credentials, {"default": {}})
             opener.assert_not_called()
             opener.return_value.open.side_effect = lambda *_a, **_kw: BytesIO(b'{"value":"sample.subject.token"}')
             with patch("infra_workflow.opentofu.command", side_effect=inspect):
@@ -276,23 +267,28 @@ class ExecutionTests(unittest.TestCase):
             "operation_id": "fixture",
         }
         prepared = execution.source_packet(
-            consumer, {"INFRA_PATHS": "config/settings.txt"}, identity, {"github": {"repository": "org/project"}}
+            consumer,
+            {"INFRA_PATHS": "config/settings.txt"},
+            identity,
+            {
+                "github": {"repository": "org/project"},
+                "stacks": [{"id": "default", "adapter": "opentofu", "path": "infra"}],
+            },
         )
         self.assertEqual(prepared["sources"], sources)
         plan, review = self.plan(prepared)
         executor = apply.Apply(
             prepared, self.env, self.root / "executor", "apply", bootstrap=self.boot, config=self.config
         )
-        copy = {
-            path.relative_to(executor.root).as_posix(): path.read_text()
-            for path in executor.root.rglob("*")
-            if path.is_file()
-        }
+        root = executor.stack(self.stack).directory.parent
+        copy = {path.relative_to(root).as_posix(): path.read_text() for path in root.rglob("*") if path.is_file()}
         self.assertEqual(copy, sources)
+        executor.discard(self.stack)
+        self.assertFalse(root.exists())
         with patch("infra_workflow.opentofu.command", wraps=command) as run:
             outputs, published = executor.apply(plan, review, {"stacks": []}, self.root / "recovery.sops.json")
         shows = [call.args[0][1:] for call in run.call_args_list if call.args[0][1] == "show"]
-        self.assertEqual(shows, [["show", "-json", str(executor.state_file)]])
+        self.assertEqual(shows, [["show", "-json", str(root / "infra/terraform.tfstate")]])
         self.assertEqual(outputs, {"default": {"setting": sources["config/settings.txt"]}})
         # Recovery key decrypts published state when recovery_recipient is configured.
         committed = executor.store.read(published)
@@ -363,7 +359,13 @@ import {
             "operation_id": "import",
         }
         prepared = execution.source_packet(
-            consumer, {}, identity, {"github": {"repository": self.boot.state_repository}}
+            consumer,
+            {},
+            identity,
+            {
+                "github": {"repository": self.boot.state_repository},
+                "stacks": [{"id": "default", "adapter": "opentofu", "path": "infra"}],
+            },
         )
         self.assertEqual(set(prepared["sources"]), {"infra/main.tf"})
         del self.env["INFRA_PROJECT_AGE_RECIPIENT"]
@@ -411,7 +413,7 @@ import {
         committed = executor.store.read(snapshot)
         state = state_codec.load(state_codec.decrypt_state(self.exe, committed, self.secrets[2]))
         self.assertIn("keep", {resource["name"] for resource in state["resources"]})
-        self.assertFalse((self.root / "recovery.sops.json").exists())
+        self.assertEqual(list((self.root / "recovery.sops.json").iterdir()), [])
 
     def test_publish_failure_retains_emergency_recovery_decryptable_by_recovery_key(self):
         prepared = self.packet('resource "terraform_data" "keep" { input = "recover-me" }')
@@ -419,12 +421,13 @@ import {
         executor = apply.Apply(
             prepared, self.env, self.root / "executor-recovery", "apply", bootstrap=self.boot, config=self.config
         )
-        recovery_path = self.root / "emergency-recovery.sops.json"
+        recovery_path = self.root / "emergency-recovery"
         with (
             patch.object(executor.store, "publish", side_effect=Rejected("could not publish encrypted state")),
             self.assertRaisesRegex(Rejected, "could not publish"),
         ):
             executor.apply(plan, review, {"stacks": []}, recovery_path)
+        recovery_path = recovery_path / "default.sops.json"
         self.assertTrue(recovery_path.is_file())
         decrypted = subprocess.check_output(
             [
@@ -447,15 +450,81 @@ import {
     def test_consumer_blob_change_refuses_the_old_plan(self):
         prepared = self.packet('resource "terraform_data" "keep" { input = "planned" }')
         plan, review = self.plan(prepared)
-        git_state = GitState(
-            self.root / "other", "123", "org/project", state_repository="org/infra-state", remote=str(self.remote)
-        )
-        git_state.publish(git_state.snapshot(), b"changed")
+        other = self.packet('resource "terraform_data" "keep" { input = "applied first" }')
+        executor = apply.Apply(other, self.env, self.root / "first", "apply", bootstrap=self.boot, config=self.config)
+        executor.apply(*self.plan(other, scratch_name="planner-first"), {}, self.root / "recovery-first")
         executor = apply.Apply(
             prepared, self.env, self.root / "executor", "apply", bootstrap=self.boot, config=self.config
         )
         with self.assertRaisesRegex(Rejected, "differs from the reviewed snapshot"):
             executor.apply(plan, review, {"stacks": []}, self.root / "recovery.sops.json")
+
+    def several(self, exports=(), **roots):
+        """A packet with one opentofu stack per keyword, applied in that order."""
+        stacks = [self.stack | {"id": name, "path": f"infra/{name}"} for name in roots]
+        return self.packet("", exports=dict.fromkeys(exports, [])) | {
+            "sources": {f"infra/{name}/main.tf": body for name, body in roots.items()},
+            "specification": {"stacks": stacks},
+        }
+
+    def run_stacks(self, prepared, name):
+        plans, review = self.plan(prepared, scratch_name="planner-" + name)
+        executor = apply.Apply(prepared, self.env, self.root / name, "apply", bootstrap=self.boot, config=self.config)
+        result = {}
+        try:
+            executor.apply(plans, review, result, self.root / ("recovery-" + name))
+        except ToolFailure:
+            result["failed"] = True
+        snapshot = executor.store.snapshot()
+        exports = {
+            path.removeprefix("outputs/123/").removesuffix(".sops.json"): state_codec.load(
+                self.decrypt_binary(executor.store.read_blob(blob), self.secrets[1])
+            )
+            for path, blob in snapshot.outputs
+        }
+        return result, snapshot, exports
+
+    def test_exports_of_several_stacks_survive_each_other_and_are_removed_only_after_the_last(self):
+        def secret(name, value, fails=False):
+            broken = 'resource "terraform_data" "no" {\n provisioner "local-exec" { command = "exit 1" }\n}\n'
+            return (
+                f'resource "terraform_data" "keep" {{ input = "{value}" }}\n'
+                f'output "{name}" {{\n sensitive = true\n value = "{value}"\n}}\n' + (broken if fails else "")
+            )
+
+        plain = 'resource "terraform_data" "keep" {}\n'
+        names = ["a_key", "b_key", "moved"]
+        moved = 'output "moved" {\n sensitive = true\n value = "moving"\n}\n'
+        with self.subTest("first apply"):
+            _, snapshot, exports = self.run_stacks(
+                self.several(names, a=secret("a_key", "a-one") + moved, b=secret("b_key", "b-one")), "one"
+            )
+            self.assertEqual(exports, {"a_key": "a-one", "b_key": "b-one", "moved": "moving"})
+            self.assertEqual({name for name, _ in snapshot.states}, {"a.enc.tfstate", "b.enc.tfstate"})
+        with self.subTest("the second stack fails: its export keeps the old value and stays pending"):
+            result, snapshot, exports = self.run_stacks(
+                self.several(names, a=secret("a_key", "a-two"), b=secret("b_key", "b-two", fails=True) + moved), "two"
+            )
+            self.assertTrue(result["failed"])
+            self.assertEqual(exports, {"a_key": "a-two", "b_key": "b-one", "moved": "moving"})
+            self.assertTrue(snapshot.exports_pending)
+        with self.subTest("the retry refreshes it, and an output that changed stacks was never missing"):
+            _, snapshot, exports = self.run_stacks(
+                self.several(names, a=secret("a_key", "a-two"), b=secret("b_key", "b-two") + moved), "three"
+            )
+            self.assertEqual(exports, {"a_key": "a-two", "b_key": "b-two", "moved": "moving"})
+            self.assertFalse(snapshot.exports_pending)
+        with self.subTest("an export the scope revokes is removed although its stack still has the output"):
+            _, _, exports = self.run_stacks(
+                self.several(["b_key"], a=secret("a_key", "a-two"), b=secret("b_key", "b-two") + moved), "four"
+            )
+            self.assertEqual(exports, {"b_key": "b-two"})
+        with self.subTest("two producers of one export"), self.assertRaisesRegex(Rejected, "same exported output"):
+            self.plan(
+                self.several(["b_key"], a=secret("b_key", "a"), b=secret("b_key", "b")), scratch_name="planner-dup"
+            )
+        with self.subTest("a stack the scope dropped"), self.assertRaisesRegex(Rejected, r"no stack .*: b\.enc"):
+            self.plan(self.several(a=plain), scratch_name="planner-dropped")
 
     def decrypt_binary(self, ciphertext, secret):
         return subprocess.check_output(
@@ -610,7 +679,7 @@ import {
         self.assertTrue(snapshot.blob)
         self.assertEqual(snapshot.outputs, ())
         self.assertTrue(snapshot.exports_pending)
-        self.assertFalse((self.root / "rec-partial-export.sops.json").exists())
+        self.assertEqual(list((self.root / "rec-partial-export.sops.json").iterdir()), [])
 
         # Follow-up successful retry refreshes the rotated export even when state itself is unchanged,
         # and clears the pending export marker.
@@ -680,7 +749,7 @@ import {
         stale_export = state_codec.encrypt_output(self.exe, "stale-val", [self.recipients[1], host_rec])
         snap_pending = exec_ro.store.publish(
             pub_ro,
-            None,
+            {},
             outputs={"outputs/123/existing_secret.sops.json": stale_export},
             exports_pending=True,
         )
@@ -770,17 +839,52 @@ import {
         exec_apply = apply.Apply(
             prepared, self.env, self.root / "exec-bypass", "apply", bootstrap=self.boot, config=self.config
         )
-        recovery_path = self.root / "bypass-recovery.sops.json"
+        recovery_path = self.root / "bypass-recovery"
         receipt = {"stacks": []}
         with self.assertRaisesRegex(Rejected, "exported output must be marked sensitive"):
             exec_apply.apply(plan_ok, review_ok, receipt, recovery_path)
-        self.assertTrue(recovery_path.is_file())
-        recovered = state_codec.load(self.decrypt_binary(recovery_path.read_bytes(), self.secrets[1]))
+        recovered = state_codec.load(
+            self.decrypt_binary((recovery_path / "default.sops.json").read_bytes(), self.secrets[1])
+        )
         self.assertIn("keep", {resource["name"] for resource in recovered["resources"]})
         self.assertEqual(receipt["stacks"][0]["outputs"], {})
 
 
 class GitPublicationTests(unittest.TestCase):
+    def test_states_of_several_stacks_share_one_compare_and_swap_and_a_rename_moves_only_the_default(self):
+        with tempfile.TemporaryDirectory() as area:
+            root = Path(area)
+            remote = root / "remote"
+            empty_branch(remote)
+            store = lambda name, repository="org/one.app", owner="1": GitState(  # noqa: E731
+                root / name, owner, repository, state_repository="org/infra-state", remote=str(remote)
+            )
+            one, sibling = store("one"), store("sibling")
+            base = one.snapshot()
+            first = one.publish(base, {DEFAULT_STATE: b"default", "app.enc.tfstate": b"app"})
+            second = one.publish(first, {"erp.sops.json": b"journal"})
+            paths = ["state/1-org-one.app.enc.tfstate", "state/1/app.enc.tfstate", "state/1/erp.sops.json"]
+            self.assertEqual(git(remote, "ls-tree", "-r", "--name-only", "state").splitlines(), paths)
+            self.assertEqual((second.blob, one.read(second, "app.enc.tfstate")), (first.blob, b"app"))
+            # A write to one stack's state refuses a writer that did not see it, whatever stack it writes.
+            with self.assertRaisesRegex(Rejected, "state changed while publishing"):
+                sibling.publish(first, {"app.enc.tfstate": b"stale"})
+            # Another repository's stack directory is not this repository's.
+            other = store("other", owner="2")
+            other.publish(other.snapshot(), {"app.enc.tfstate": b"foreign"})
+            self.assertEqual(one.snapshot().states, second.states)
+            renamed = store("renamed", "org/two")
+            third = renamed.publish(renamed.snapshot(), {"app.enc.tfstate": b"app-2"})
+            self.assertEqual(third.default_path, paths[0])
+            renamed.publish(third, {DEFAULT_STATE: b"default-2"})
+            self.assertEqual(
+                git(remote, "ls-tree", "-r", "--name-only", "state").splitlines(),
+                ["state/1-org-two.enc.tfstate", *paths[1:], "state/2/app.enc.tfstate"],
+            )
+            for name in ["../x.enc.tfstate", "app.tfstate", "App.enc.tfstate", "a/b.sops.json"]:
+                with self.subTest(name=name), self.assertRaisesRegex(Rejected, "invalid Git state name"):
+                    one.publish(one.snapshot(), {name: b"x"})
+
     def test_other_file_advances_and_historical_state_refs(self):
         with tempfile.TemporaryDirectory() as area:
             root = Path(area)
@@ -789,13 +893,13 @@ class GitPublicationTests(unittest.TestCase):
             one = GitState(root / "one", "1", "org/one", state_repository="org/infra-state", remote=str(remote))
             two = GitState(root / "two", "2", "org/two", state_repository="org/infra-state", remote=str(remote))
             base = one.snapshot()
-            advance = two.publish(two.snapshot(), b"second consumer")
-            first = one.publish(base, b"first consumer")
+            advance = two.publish(two.snapshot(), {DEFAULT_STATE: b"second consumer"})
+            first = one.publish(base, {DEFAULT_STATE: b"first consumer"})
             self.assertEqual(two.read(two.snapshot()), b"second consumer")
             self.assertEqual(one.snapshot(advance.commit).blob, "")
             self.assertEqual(one.read(one.snapshot(first.commit)), b"first consumer")
             with self.assertRaisesRegex(Rejected, "state changed while publishing"):
-                one.publish(base, b"stale consumer write")
+                one.publish(base, {DEFAULT_STATE: b"stale consumer write"})
             orphan = git(
                 remote,
                 "-c",
@@ -818,28 +922,30 @@ class GitPublicationTests(unittest.TestCase):
             empty_branch(remote)
             one = GitState(root / "one", "1", "org/one", state_repository="org/infra-state", remote=str(remote))
             two = GitState(root / "two", "2", "org/two", state_repository="org/infra-state", remote=str(remote))
-            first = one.publish(one.snapshot(), b"state-v1", outputs={"outputs/1/a.sops.json": b"enc-a"})
+            first = one.publish(
+                one.snapshot(), {DEFAULT_STATE: b"state-v1"}, outputs={"outputs/1/a.sops.json": b"enc-a"}
+            )
             self.assertEqual(len(first.outputs), 1)
             # Unrelated consumer advance does not block output-only publish.
-            two.publish(two.snapshot(), b"other-consumer")
+            two.publish(two.snapshot(), {DEFAULT_STATE: b"other-consumer"})
             second = one.publish(
                 first,
-                None,
+                {},
                 outputs={"outputs/1/b.sops.json": b"enc-b"},
                 remove_outputs=["outputs/1/a.sops.json"],
             )
             self.assertEqual(second.blob, first.blob)
-            self.assertEqual(second.path, first.path)
+            self.assertEqual(second.default_path, first.default_path)
             self.assertEqual(dict(second.outputs).keys(), {"outputs/1/b.sops.json"})
             self.assertEqual(one.read_blob(dict(second.outputs)["outputs/1/b.sops.json"]), b"enc-b")
             # Historical snapshot still sees old outputs.
             self.assertEqual(dict(one.snapshot(first.commit).outputs).keys(), {"outputs/1/a.sops.json"})
             # Competing output-only write against stale snapshot is rejected.
             with self.assertRaisesRegex(Rejected, "state changed while publishing"):
-                one.publish(first, None, outputs={"outputs/1/c.sops.json": b"enc-c"})
+                one.publish(first, {}, outputs={"outputs/1/c.sops.json": b"enc-c"})
             # Stale removal against a competing writer that already replaced A with B is rejected.
             with self.assertRaisesRegex(Rejected, "state changed while publishing"):
-                one.publish(first, None, remove_outputs=["outputs/1/a.sops.json"])
+                one.publish(first, {}, remove_outputs=["outputs/1/a.sops.json"])
             # Invalid output paths are rejected.
             for bad_path in (
                 "outputs/2/a.sops.json",
@@ -848,4 +954,4 @@ class GitPublicationTests(unittest.TestCase):
                 "state/1.sops.json",
             ):
                 with self.subTest(bad_path=bad_path), self.assertRaisesRegex(Rejected, "invalid Git output path"):
-                    one.publish(second, None, outputs={bad_path: b"x"})
+                    one.publish(second, {}, outputs={bad_path: b"x"})

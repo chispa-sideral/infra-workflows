@@ -1,6 +1,7 @@
 # Architecture
 
-Each project owns `infra/`, its signed scope, and its calling workflow. It
+Each project owns `infra/`, its signed scope, which declares the
+[stacks](adapters.md) in it, and its calling workflow. It
 reads its state before deciding whether to call the infrastructure workflow,
 and runs its own build, test and deploy jobs.
 
@@ -31,15 +32,16 @@ keeps one private state repository with two branches:
 - `main` (protected, admin-only): holds `config/` (admitted signers, settings,
   the key registry that admits each repository, and SOPS-encrypted
   provider/reviewer/Sentry config).
-- `state` (orphan branch): holds one encrypted snapshot per consumer under
-  `state/<repository-id>-<owner>-<repo>.enc.tfstate`.
+- `state` (orphan branch): holds the encrypted state of each consumer's stacks,
+  the default one in `state/<repository-id>-<owner>-<repo>.enc.tfstate` and any
+  other under `state/<repository-id>/`.
 
 | Job | Responsibility |
 | --- | --- |
 | `trust-gate` | Pin the state repository's `main` config commit the broker served, verify the signed scope against `config/allowed_signers`, and review the source packet before it runs with provider credentials. |
-| `plans-preview` | Read tenant config at the pinned `main` commit and the consumer's state snapshot from the `state` branch, save the encrypted plan and publish redacted changes for review. |
-| `scope-gate` | Review the whole plan against the signed scope at the pinned config commit, with its state commit and blob identified. |
-| `apply` | On the admitted branch, check the pinned config commit and state blob, reconstruct local state and apply the saved plan. Encrypt and publish changed state, including partial results. |
+| `plans-preview` | Read tenant config at the pinned `main` commit and the consumer's state snapshot from the `state` branch, preview each stack in order, save the encrypted plans and publish redacted changes for review. |
+| `scope-gate` | Review the plans of all stacks against the signed scope at the pinned config commit, with their state commit and blobs identified. |
+| `apply` | On the admitted branch, check the pinned config commit, every saved plan and every state blob, then apply each stack's saved plan in order. Encrypt and publish each stack's changed state before the next starts, including partial results. |
 | `report` | Publish the result to the Actions summary and PR. It holds the workflow token only and never calls the broker. |
 | `failure-diagnostics` | Optionally send sanitized stage failures to Sentry when `config/sentry.sops.json` is configured. |
 
@@ -52,8 +54,9 @@ IPs, configure optional Tailscale OIDC (and optional `exit_node` routing) in
 tenant tailnet as ephemeral nodes when the consumer passes `tailscale: true` or
 `tailscale-exit-node: true`. Alternatively, pass a custom runner selector in
 `runs-on`. The approval binds the caller identity, `state_repository`,
-`config_commit`, `workflow_repository`, source, and saved-plan digest. OpenTofu
-validates the saved plan when applying it.
+`config_commit`, `workflow_repository`, source, and the digest of the review
+document, which names every saved plan by its own digest. OpenTofu also
+validates its saved plan when applying it.
 
 The merge concurrency group holds one execution per repository through
 publication; later runs wait and never cancel it. Each PR has its own group, in
@@ -61,6 +64,6 @@ which a newer preview cancels the older one. A preview job that finds the PR's
 head moved before that cancellation arrives fails and sets its `superseded`
 output, which keeps `report` and `failure-diagnostics` from running. A preview
 only reads state, and a PR run never applies, so a cancelled run cannot leave
-state half written. The publisher compares the consumer's blob and fast-forwards
+state half written. The publisher compares all of the consumer's state blobs and fast-forwards
 the `state` branch without touching `main`. If publication fails, the encrypted
 recovery file remains available in the run for 14 days.

@@ -3,14 +3,16 @@
 from functools import partial
 import json
 from pathlib import Path
+import shutil
 
 from . import redaction, sops
-from .contracts import require, source_path
-from infra_workflow.opentofu import OpenTofu, process_environment, run_plan_key
-from .git_state import GitState, Snapshot, private_write
+from .contracts import Rejected, require, sha256, source_path
+from .opentofu import process_environment, run_plan_key
+from .git_state import GitState, private_write
 from .review import packet
 from .providers import login, token_environment
 from .signed_scope import authorize
+from .source import ADAPTERS, closure, discover
 
 
 def prepare(consumer, env, github, config, *, require_binding=False):
@@ -21,11 +23,10 @@ def prepare(consumer, env, github, config, *, require_binding=False):
 def source_packet(consumer, env, identity, grant, github=None):
     """Common native discovery after the selected transport authorizes its caller."""
     from .github import snapshot, source_modes
-    from .source import closure, discover
 
-    selected = closure(consumer, identity["source_sha"], env.get("INFRA_PATHS", ""))
+    selected = closure(consumer, identity["source_sha"], grant["stacks"], env.get("INFRA_PATHS", ""))
     sources = snapshot(consumer, identity["source_sha"], selected)
-    spec = discover(consumer)
+    spec = discover(consumer, grant["stacks"])
     pull_request = getattr(github, "pull_request_context", None)
     if isinstance(pull_request, dict):
         spec["pull_request"] = pull_request
@@ -58,27 +59,40 @@ def execution_copy(prepared, destination):
     return destination
 
 
-def only_stack(prepared):
-    """The consumer's one native root; one saved plan covers it."""
-    stacks = prepared["specification"]["stacks"]
-    require(isinstance(stacks, list) and len(stacks) == 1, "exactly one native stack required")
-    return stacks[0]
+def project_inputs(env, stacks):
+    """The `project-inputs` secret: one map of inputs per declared stack ID."""
+    try:
+        values = json.loads(env.get("INFRA_PROJECT_INPUTS") or "{}")
+    except ValueError:
+        values = None
+    # The refusal names nothing it read: a secret in another shape may hold a value where an ID belongs.
+    if not (
+        isinstance(values, dict)
+        and set(values) <= {stack["id"] for stack in stacks}
+        and all(isinstance(inputs, dict) for inputs in values.values())
+    ):
+        raise Rejected("project-inputs must map declared stack IDs to their inputs; see docs/adapters.md")
+    return values
+
+
+def state_name(stack):
+    """The name of a stack's state on the state branch, None when its tool keeps none."""
+    suffix = ADAPTERS[stack["adapter"]].STATE
+    return None if suffix is None else stack["id"] + suffix
 
 
 class Executor:
-    # Set by stack(): the state snapshot read and the stack's local state file.
-    snapshot: Snapshot
-    state_file: Path
+    """Runs the declared stacks one after another, each with only its own source copy, logins and inputs."""
 
-    def __init__(self, prepared, env, scratch, phase, *, bootstrap, config, adapter=OpenTofu):
+    def __init__(self, prepared, env, scratch, phase, *, bootstrap, config):
         self.prepared, self.env = prepared, env
         self.bootstrap, self.config = bootstrap, config
         self.identity = prepared["identity"]
         self.phase = phase
         self.scratch = Path(scratch)
         self.scratch.mkdir(mode=0o700)
-        self.adapter = adapter
-        self.root = execution_copy(prepared, self.scratch / "source")
+        self.stacks = prepared["specification"]["stacks"]
+        self.inputs = project_inputs(env, self.stacks)
         self.repository = prepared["approved_scope"]["github"]["repository"]
         self.store = GitState(
             self.scratch / "git",
@@ -91,14 +105,21 @@ class Executor:
         # Decryption also accepts the identity a rotation is moving away from; encryption never does.
         self.identity_key = bootstrap.state_identities
         self.executable = sops.binary(self.scratch)
-        self.initial = None
+        self._select_recipients()
+        # Login variables by stack ID; the values of file profiles join them in `private_values` only.
+        self.provider_credentials: dict[str, dict[str, str]] = {}
+        self.private_values = [self.inputs]
+        self._load_states()
+
+    def _select_recipients(self):
         from . import state_codec
 
-        project = env.get("INFRA_PROJECT_AGE_RECIPIENT", "")
-        targets = [bootstrap.state_age_recipient]
+        config = self.config
+        project = self.env.get("INFRA_PROJECT_AGE_RECIPIENT", "")
+        targets = [self.bootstrap.state_age_recipient]
         if config.recovery_recipient:
             targets.insert(0, config.recovery_recipient)
-        if self.repository.lower() == bootstrap.state_repository.lower():
+        if self.repository.lower() == self.bootstrap.state_repository.lower():
             if project:
                 targets.append(project)
             targets = list(dict.fromkeys(targets))
@@ -107,7 +128,7 @@ class Executor:
             targets.append(project)
         self.recipients = state_codec.recipients(targets)
         sops.encrypt_recovery(self.executable, b"{}", self.recipients)
-        exports = prepared["approved_scope"].get("exports", {})
+        exports = self.prepared["approved_scope"].get("exports", {})
         self.export_recipients = {}
         extra_recipients = []
         for name, explicit in exports.items():
@@ -125,34 +146,54 @@ class Executor:
         if extra_recipients:
             sops.encrypt_recovery(self.executable, b"{}", extra_recipients)
 
-    def stack(self, specification, expected=None):
-        from . import state_codec
-
+    def _load_states(self):
+        """Read every stack's state from one snapshot, which publication then advances."""
         commit = self.env.get("INFRA_STATE_COMMIT", "") if self.identity["operation"] == "preview" else ""
         self.snapshot = self.store.snapshot(commit)
-        if expected is not None:
-            require(self.snapshot.blob == expected, "consumer state differs from the reviewed snapshot")
-        encrypted = self.store.read(self.snapshot)
-        directory = source_path(self.root, specification["directory"], directory=True)
-        self.state_file = directory / "terraform.tfstate"
-        require(not self.state_file.exists(), "infrastructure state is supplied by the workflow")
-        if encrypted is not None:
-            self.initial = state_codec.decrypt_state(self.executable, encrypted, self.identity_key)
-            private_write(self.state_file, self.initial)
-        providers = self.prepared["specification"].get("providers", [])
-        self.provider_credentials, use_oidc, files = {}, False, {}
-        if providers:
-            payload = self.config.provider_payload(self.phase, self.executable, self.bootstrap.config_age_key)
-            self.provider_credentials, use_oidc, files = login(
-                payload,
-                providers,
-                self.repository,
-                self.bootstrap.state_repository,
-                self.env,
-                self.bootstrap.reserved_audiences,
-            )
-        redaction.protect_credentials(self.provider_credentials)
-        environment = process_environment(self.env) | self.provider_credentials
+        names = {stack["id"]: name for stack in self.stacks if (name := state_name(stack)) is not None}
+        orphans = sorted({name for name, _ in self.snapshot.states} - set(names.values()))
+        # Otherwise a renamed or dropped stack would leave its resources unmanaged, or plan them anew.
+        require(not orphans, "infra/scope.md declares no stack for existing state: " + ", ".join(orphans))
+        self.states = {}
+        for stack in self.stacks:
+            if stack["id"] in names:
+                encrypted = self.store.read(self.snapshot, names[stack["id"]])
+                self.states[stack["id"]] = encrypted and ADAPTERS[stack["adapter"]].decrypt_state(
+                    self.executable, encrypted, self.identity_key
+                )
+
+    def state_blobs(self):
+        """The state blob of each stack that keeps state, empty before its first apply."""
+        names = {stack["id"]: state_name(stack) for stack in self.stacks}
+        return {stack_id: self.snapshot.state(name) for stack_id, name in names.items() if name is not None}
+
+    def _login(self, stack):
+        if not stack["providers"]:
+            return {}, False, {}
+        payload = self.config.provider_payload(self.phase, self.executable, self.bootstrap.config_age_key)
+        return login(
+            payload,
+            stack["providers"],
+            self.repository,
+            self.bootstrap.state_repository,
+            self.env,
+            self.bootstrap.reserved_audiences,
+        )
+
+    def _area(self, stack):
+        return self.scratch / "stacks" / stack["id"]
+
+    def stack(self, stack):
+        """Prepare one stack's tool; `discard` removes everything it held when its turn is over."""
+        area = self._area(stack)
+        area.parent.mkdir(mode=0o700, exist_ok=True)
+        area.mkdir(mode=0o700)
+        root = execution_copy(self.prepared, area / "source")
+        credentials, use_oidc, files = self._login(stack)
+        self.provider_credentials[stack["id"]] = credentials
+        self.private_values += [credentials, *(values for _, values in files.values())]
+        redaction.protect_credentials(credentials)
+        environment = process_environment(self.env) | credentials
         tokens = None
         if use_oidc or files:
             for name in ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
@@ -165,21 +206,60 @@ class Executor:
                     files,
                     self.env["ACTIONS_ID_TOKEN_REQUEST_URL"],
                     self.env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
-                    self.scratch,
+                    area,
                 )
         plan_key = run_plan_key(
             self.bootstrap.saved_plans_master,
             self.identity["repository_id"],
             self.identity["run_id"],
             self.identity["source_sha"],
+            stack["id"],
         )
         redaction.protect(plan_key)
-        instance = self.adapter(
-            directory, self.scratch / specification["id"], environment, plan_key=plan_key, tokens=tokens
+        instance = ADAPTERS[stack["adapter"]](
+            source_path(root, stack["path"], directory=True),
+            area / "work",
+            environment,
+            plan_key=plan_key,
+            tokens=tokens,
         )
-        instance.set_inputs(json.loads(self.env.get("INFRA_PROJECT_INPUTS") or "{}"))
+        state = self.states.get(stack["id"])
+        if state is not None:
+            assert instance.state_file is not None
+            private_write(instance.state_file, state)
+        instance.set_inputs(self.inputs.get(stack["id"], {}))
         instance.initialize()
         return instance
+
+    def discard(self, stack):
+        """Remove a finished stack's plaintext state, plan and tool files before the next one starts."""
+        shutil.rmtree(self._area(stack), ignore_errors=True)
+
+    def preview(self, area):
+        """Preview each stack against the same snapshot; write its sealed plan and return the review document."""
+        plans = Path(area) / "plans"
+        plans.mkdir(mode=0o700)
+        entries, exported = [], set()
+        for stack in self.stacks:
+            try:
+                instance = self.stack(stack)
+                preview = instance.preview(self.export_recipients) if instance.EXPORTS else instance.preview()
+                sealed = instance.seal_plan(self.executable, self.bootstrap.state_age_recipient)
+            finally:
+                self.discard(stack)
+            if instance.EXPORTS:
+                outputs = preview["effects"]["outputs"]
+                names = {n for n in self.export_recipients if n in outputs and outputs[n]["actions"] != ["delete"]}
+                require(names.isdisjoint(exported), "two stacks produce the same exported output")
+                exported |= names
+            private_write(plans / f"{stack['id']}.plan", sealed)
+            entries.append({"id": stack["id"], "preview": preview | {"plan_sha256": sha256(sealed)}})
+        return {
+            "source_sha": self.identity["source_sha"],
+            "state_commit": self.snapshot.commit,
+            "state_blobs": self.state_blobs(),
+            "stacks": entries,
+        }
 
 
 def reject_private_evidence(body, *private_values):

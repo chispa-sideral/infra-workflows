@@ -20,11 +20,14 @@ outputs:
   config_commit:
     description: Pinned state-repository config commit selected by trust-gate (source phase)
     value: ${{ steps.prepare.outputs.config_commit }}
-  plan_sha256:
-    description: SHA-256 of the reviewed saved plan (effects phase)
-    value: ${{ steps.decision.outputs.plan_sha256 }}
+  stacks:
+    description: JSON list of the verified stacks, each with its adapter and resolved providers (source phase)
+    value: ${{ steps.prepare.outputs.stacks }}
+  review_sha256:
+    description: SHA-256 of the reviewed preview document, which names each saved plan by digest (effects phase)
+    value: ${{ steps.decision.outputs.review_sha256 }}
   source_sha:
-    description: Source commit of the reviewed saved plan (effects phase)
+    description: Source commit of the reviewed saved plans (effects phase)
     value: ${{ steps.decision.outputs.source_sha }}
 runs:
   using: composite

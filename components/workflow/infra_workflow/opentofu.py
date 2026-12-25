@@ -1,4 +1,4 @@
-"""One saved-plan lifecycle for the admitted OpenTofu root."""
+"""The `opentofu` adapter: one saved-plan lifecycle per admitted OpenTofu root."""
 
 import base64
 import binascii
@@ -12,7 +12,15 @@ import re
 import subprocess
 
 from infra_workflow import redaction
-from infra_workflow.contracts import classify_plan, require
+from infra_workflow.adapter import Adapter
+from infra_workflow.contracts import classify_plan, require, sha256, source_path
+from infra_workflow.git_state import private_write
+
+PROVIDER = re.compile(
+    r'^provider "registry\.(?:opentofu\.org|terraform\.io)/'
+    r'([a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)"',
+    re.MULTILINE | re.IGNORECASE | re.ASCII,
+)
 
 
 BASE_ENVIRONMENT = {
@@ -60,19 +68,19 @@ def key_bytes(key):
     return decoded
 
 
-def run_plan_key(key, repository_id, run_id, source_sha):
-    """The run's plan passphrase: HKDF-SHA256 (RFC 5869) of the saved-plan key.
+def run_plan_key(key, repository_id, run_id, source_sha, stack_id):
+    """One stack's plan passphrase in one run: HKDF-SHA256 (RFC 5869) of the saved-plan key.
 
-    `info` binds the repository, the run and the source commit, not the attempt, so
-    a re-run apply in the same run decrypts the plan. OpenTofu and every process it
-    starts, such as providers and `local-exec`, see only this value: it decrypts
-    plans of this run, never the long-lived key or another run's plans.
+    `info` binds the repository, the run, the source commit and the stack, not the attempt,
+    so a re-run apply in the same run decrypts the plan. OpenTofu and every process it
+    starts, such as providers and `local-exec`, see only this value: it decrypts this
+    stack's plans of this run, never the long-lived key or another stack's or run's plans.
     """
     require(
-        all(isinstance(v, str) and v and "\n" not in v for v in [repository_id, run_id, source_sha]),
+        all(isinstance(v, str) and v and "\n" not in v for v in [repository_id, run_id, source_sha, stack_id]),
         "run identity required for the plan passphrase",
     )
-    info = "infra-workflows saved plan\n" + "\n".join([repository_id, run_id, source_sha])
+    info = "infra-workflows saved plan\n" + "\n".join([repository_id, run_id, source_sha, stack_id])
     pseudorandom = hmac.new(b"\0" * 32, key_bytes(key), hashlib.sha256).digest()
     derived = hmac.new(pseudorandom, info.encode() + b"\x01", hashlib.sha256).digest()
     return base64.b64encode(derived).decode()
@@ -245,21 +253,38 @@ def error_detail(error):
     return shorten("Error: " + ": ".join(parts), 500)
 
 
-class OpenTofu:
+class OpenTofu(Adapter):
+    STATE = ".enc.tfstate"
+    EXPORTS = True
+
+    @staticmethod
+    def discover(directory):
+        """A native root without OpenTofu's own working files; its lockfile names the providers."""
+        require(
+            any(p.is_file() for pattern in ("*.tf", "*.tf.json") for p in directory.glob(pattern)),
+            "an opentofu stack must retain a native OpenTofu root, including after resource removal",
+        )
+        require(
+            not any(p for pattern in ("terraform.tfstate*", ".terraform", "*.tfplan") for p in directory.glob(pattern)),
+            "an opentofu stack must not commit OpenTofu state, plans or its .terraform directory",
+        )
+        if not (directory / ".terraform.lock.hcl").is_file():
+            return []
+        locked = source_path(directory, ".terraform.lock.hcl").read_text()
+        return sorted({address.lower() for address in PROVIDER.findall(locked)})
+
     def __init__(self, directory, scratch, env, plan_key=None, tokens=None):
         """Use a private work area for the native saved plan."""
-        self.directory = Path(directory)
-        self.scratch = Path(scratch)
-        self.scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.tokens = tokens
-        self.env = dict(env)
+        super().__init__(directory, scratch, env, plan_key, tokens)
+        self.state_file = self.directory / "terraform.tfstate"
+        # The state view `encrypt_state` read, with the digest of the state it describes.
+        self.state_view = None
         for key in list(self.env):
             require(not key.startswith("TF_CLI_ARGS"), "ambient OpenTofu CLI arguments rejected")
             require(not key.startswith("TF_VAR_"), "ambient OpenTofu variables rejected")
             require(key != "TF_ENCRYPTION", "ambient OpenTofu encryption rejected")
         self.env.update(TF_IN_AUTOMATION="1", TF_INPUT="0", TF_DATA_DIR=str(self.scratch / "data"))
-        self.encryption = {} if plan_key is None else {"TF_ENCRYPTION": plan_encryption(plan_key)}
-        self.plan = self.scratch / "saved.tfplan"
+        self.encryption = {} if self.plan_key is None else {"TF_ENCRYPTION": plan_encryption(self.plan_key)}
 
     def run(self, *args, allowed=(0,)):
         env = self.env
@@ -330,7 +355,6 @@ class OpenTofu:
         )
         return {
             "status": status,
-            "plan_sha256": hashlib.sha256(self.plan.read_bytes()).hexdigest(),
             "drift_observed": bool(effects["drift"]),
             "effects": effects,
             "limitations": (["Unknown provider values are resolved during apply."] if unresolved else [])
@@ -351,12 +375,47 @@ class OpenTofu:
         )
         self.run("apply", "-input=false", "-no-color", "-json", str(self.plan))
 
+    # OpenTofu wrote the plan as ciphertext under `plan_key`, which also authenticates it.
+    def seal_plan(self, executable, recipient):
+        del executable, recipient
+        require(self.plan_key is not None, "a saved plan leaves the job only encrypted")
+        return self.plan.read_bytes()
+
+    def open_plan(self, sealed, executable, identity):
+        del executable, identity
+        private_write(self.plan, sealed)
+
+    # The state codec keeps the readable part of the state reviewable in Git.
+    @staticmethod
+    def decrypt_state(executable, ciphertext, identity):
+        from . import state_codec
+
+        return state_codec.decrypt_state(executable, ciphertext, identity)
+
+    def encrypt_state(self, executable, raw, recipients):
+        from . import state_codec
+
+        view = self.run("show", "-json", str(self.state_file)).stdout
+        self.state_view = (sha256(raw), view)
+        return state_codec.encrypt_state(executable, raw, state_codec.load(view), recipients)
+
+    @staticmethod
+    def state_changed(before, after):
+        from . import state_codec
+
+        old, new = ({k: v for k, v in state_codec.load(raw).items() if k != "serial"} for raw in (before, after))
+        return old != new
+
     def outputs(self):
         """Return only explicitly nonsensitive native outputs."""
         values = json.loads(self.run("output", "-json").stdout)
         return {k: v["value"] for k, v in values.items() if v.get("sensitive") is False}
 
-    def resources(self, view=None):
+    def resources(self):
+        view, state_file = None, self.directory / "terraform.tfstate"
+        if self.state_view is not None and state_file.is_file():
+            digest, candidate = self.state_view
+            view = candidate if sha256(state_file.read_bytes()) == digest else None
         state = json.loads(self.run("show", "-json").stdout if view is None else view)
         result = []
 

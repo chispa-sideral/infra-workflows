@@ -31,6 +31,9 @@ CONTROL_PREFIXES = (
     "PYTHON",
     "SSH_",
     "BASH",
+    "NODE_",
+    "NPM_",
+    "ANSIBLE_",
 )
 
 
