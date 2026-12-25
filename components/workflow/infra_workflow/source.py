@@ -8,12 +8,13 @@ import subprocess
 
 import hcl2
 
+from infra_workflow.ansible_ad import MicrosoftAD
 from infra_workflow.contracts import require, source_path
 from infra_workflow.opentofu import OpenTofu
 
 
 ROOT = "infra"
-ADAPTERS = {"opentofu": OpenTofu}
+ADAPTERS = {"opentofu": OpenTofu, "ansible.microsoft.ad": MicrosoftAD}
 
 
 def discover(root, stacks):

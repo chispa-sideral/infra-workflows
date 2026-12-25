@@ -1,0 +1,10 @@
+# The Ansible that infra_workflow/ansible_ad.py installs for `ansible.microsoft.ad` stacks; uv.lock pins every hash.
+[project]
+name = "infra-workflows-ansible"
+version = "0"
+requires-python = "==3.12.*"
+# ansible-core 2.22 and later need Python 3.13; the jobs run 3.12.
+dependencies = ["ansible-core==2.21.7", "pypsrp==0.10.0"]
+
+[tool.uv]
+package = false

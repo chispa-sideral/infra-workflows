@@ -130,6 +130,12 @@ deleted before the next stack starts. The same-user limit above still applies
 between stacks of one repository, so put work that must not be able to reach
 another stack's credentials in another repository.
 
+An `ansible.microsoft.ad` stack gets its login in the environment of
+`ansible-playbook` and its project inputs in a private file (0600), which is
+deleted with the stack's other files. The installer of its tool receives
+neither. Any task of the reviewed playbook can read them, as any provider of an
+OpenTofu root can.
+
 **Reviewers.** Every reviewer, single or ordered, runs as a child process of
 the trusted preparation step with an allowlisted environment. No reviewer runs
 as a JavaScript action, because the runner gives those the job's OIDC request
@@ -207,7 +213,9 @@ for the exact command.
 **Saved plans.** OpenTofu encrypts its own plan with a key derived from the
 state identity, the run, the source commit and the stack. A tool without plan
 encryption has its plan encrypted whole with SOPS for the repository's
-`state_age_recipient` alone. Anyone can encrypt to a public recipient, so what
+`state_age_recipient` alone. `ansible.microsoft.ad` has no plan: what is
+encrypted and approved in its place is the redacted preview record, which binds
+the approval to the reviewed source but does not fix what apply will do. Anyone can encrypt to a public recipient, so what
 authorizes a plan is its digest: the scope gate approves the digest of the
 review document, which names each stack's plan by digest, and `apply` checks
 all of them before the first stack runs.

@@ -107,6 +107,10 @@ def forms(secret):
     escaped = json.dumps(secret)[1:-1]
     return {
         secret,
+        # As Python prints a string inside a list or mapping, which is how Ansible's messages quote values:
+        # by itself, and in the single quotes that a double quote around it forces.
+        repr(secret)[1:-1],
+        repr('"' + secret)[2:-1],
         escaped,
         json.dumps(escaped)[1:-1],
         escaped.replace("/", "\\/"),

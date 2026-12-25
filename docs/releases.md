@@ -45,6 +45,19 @@ What a consumer changes:
 - **Committed `terraform.tfstate*`, `.terraform/` or `*.tfplan`** in a stack
   directory is refused.
 
+**Active Directory.** The new
+[`ansible.microsoft.ad`](adapters.md#the-ansiblemicrosoftad-adapter) adapter
+runs a reviewed Ansible playbook against on-premises Active Directory. It is
+optional, and stacks of other adapters install nothing for it. To use it, the
+tenant administrator adds a read-only and a write
+[login](bootstrap.md#active-directory-logins), and the consumer adds the stack
+to its signed scope. Its preview is
+[advisory](adapters.md#the-preview-is-advisory): there is no saved plan, and
+apply runs the approved playbook again. Kerberos is not supported. Before `v2`
+moves to this release, maintainers confirm on `v2-rc`, against a test
+organizational unit, that the preview account cannot write and that the apply
+account can write only there.
+
 What a tenant administrator checks: a provider profile may no longer set a
 variable that starts with `NODE_`, `NPM_` or `ANSIBLE_`.
 

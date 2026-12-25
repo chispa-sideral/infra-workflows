@@ -128,6 +128,20 @@ def decision_rows(name, label, record, no_changes):
     return lines
 
 
+def resource_result(stack, stateful):
+    """What a stack's readback counted; a tool without state knows only what its own run did."""
+    resources = stack.get("resources", [])
+    if stateful:
+        return f"{len(resources)} managed resources remain."
+    if stack["readback"] != "succeeded":
+        return "what it changed is unknown."
+    changes = sum(resource["actions"] == ["update"] for resource in resources)
+    failures = sum(resource["actions"] == ["failed"] for resource in resources)
+    return f"{changes} of {len(resources)} task results are changes" + (
+        f", {failures} failed with unknown effect." if failures else "."
+    )
+
+
 def result_rows(actual):
     if not actual:
         return []
@@ -140,13 +154,14 @@ def result_rows(actual):
     ]
     if actual.get("stacks"):
         lines.append("")
+    stateful = (actual.get("state_setup") or {}).get("blobs", {})
     for stack in actual.get("stacks", []):
         if stack["apply"] == "not_run":
             lines.append(f"- {text(stack['id'])}: not applied.")
             continue
         lines.append(
             f"- {text(stack['id'])}: apply {text(stack['apply'])}, readback {text(stack['readback'])}; "
-            f"{len(stack.get('resources', []))} managed resources remain."
+            + resource_result(stack, stack["id"] in stateful)
         )
     return lines
 

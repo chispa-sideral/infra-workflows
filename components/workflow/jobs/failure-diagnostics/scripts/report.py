@@ -22,6 +22,7 @@ from infra_workflow.git_state import GitState
 
 MANAGED_JOBS = {"trust-gate": "TRUST", "plans-preview": "PREVIEW", "scope-gate": "SCOPE", "apply": "APPLY"}
 STAGES = {
+    "ansible": "Ansible execution",
     "artifact_download": "artifact download",
     "artifact_upload": "artifact upload",
     "authorization": "run and review authorization",

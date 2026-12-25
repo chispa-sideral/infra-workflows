@@ -90,6 +90,7 @@ class ReportingTests(unittest.TestCase):
         self.records["review"]["stacks"] = [entry | {"id": "net"}, entry | {"id": "app"}]
         self.records["apply-receipt"] = {
             "status": "failed",
+            "state_setup": {"status": "succeeded", "blobs": {"net": "", "app": ""}},
             "stacks": [
                 {"id": "net", "apply": "unknown", "readback": "succeeded", "resources": ["owned"]},
                 {"id": "app", "apply": "not_run", "readback": "not_run", "resources": []},
@@ -101,6 +102,27 @@ class ReportingTests(unittest.TestCase):
             "app: google\\_storage\\_bucket.example | create",
             "- net: apply unknown, readback succeeded; 1 managed resources remain.",
             "- app: not applied.",
+        ]:
+            self.assertIn(expected, body)
+
+    def test_a_stack_without_state_reports_what_its_run_did(self):
+        results = [{"address": "dc: One", "actions": [action]} for action in ("update", "no-op", "failed")]
+        self.records["apply-receipt"] = {
+            "status": "failed",
+            "state_setup": {"status": "succeeded", "blobs": {"net": ""}},
+            "stacks": [
+                {"id": "net", "apply": "succeeded", "readback": "succeeded", "resources": []},
+                {"id": "ad", "apply": "unknown", "readback": "succeeded", "resources": results},
+                {"id": "same", "apply": "succeeded", "readback": "succeeded", "resources": results[:2]},
+                {"id": "late", "apply": "unknown", "readback": "failed", "resources": []},
+            ],
+        }
+        body, _ = render(self.env | {"GITHUB_EVENT_NAME": "push"}, self.stages, self.records)
+        for expected in [
+            "- net: apply succeeded, readback succeeded; 0 managed resources remain.",
+            "- ad: apply unknown, readback succeeded; 1 of 3 task results are changes, 1 failed with unknown effect.",
+            "- same: apply succeeded, readback succeeded; 1 of 2 task results are changes.",
+            "- late: apply unknown, readback failed; what it changed is unknown.",
         ]:
             self.assertIn(expected, body)
 
@@ -183,6 +205,7 @@ class ReportingTests(unittest.TestCase):
         actual = {
             "status": "failed",
             "verification": {"status": "failed"},
+            "state_setup": {"status": "succeeded", "blobs": {"default": ""}},
             "stacks": [{"id": "default", "apply": "succeeded", "readback": "succeeded", "resources": ["owned"]}],
         }
         stages = copy.deepcopy(self.stages)
