@@ -4,16 +4,16 @@
 check:
     uv run --script scripts/verify.py
 
-# The static checks of `check` alone, without the test suites.
-lint:
-    uv run --script scripts/verify.py --static
-
 # Create .venv with the language server and the dependencies it resolves, and enable the Claude Code Python plugin.
 claude-setup:
     test -x .venv/bin/python || uv venv --python 3.12 .venv
     uv pip install --quiet --python .venv --requirements scripts/test.py 'pyright==1.1.414'
     claude plugin marketplace list --json | grep -q '"claude-plugins-official"' || claude plugin marketplace add anthropics/claude-plugins-official
     claude plugin install pyright-lsp@claude-plugins-official --scope project
+
+# The static checks of `check` alone, without the test suites.
+lint:
+    uv run --script scripts/verify.py --static
 
 # Start Claude Code with the project's language server and interpreter on PATH.
 claude *args:
