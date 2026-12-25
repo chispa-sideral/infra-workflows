@@ -272,8 +272,10 @@ They ship with this project as a `@godoo-dev/stateman` module,
    ```
    `drift` must exit `0`. Check in Odoo that the scheduled action
    "infra-workflows: remove expired job keys" is active, and note the record ID
-   of the server action "infra-workflows: job keys". Delete `plan.json`, and
-   keep `recovery.json`.
+   of the server action "infra-workflows: job keys". The cron runs as the
+   administrator who created it, and Odoo stops running it when that user is no
+   longer an administrator; assign it to another one before that happens.
+   Delete `plan.json`, and keep `recovery.json`.
 4. **Broker.** Give the operator the origin, database, service login, action ID
    and the [wrapped password](broker.md#wrap-an-issuers-secret) for the tenant's
    `issuers.odoo` [settings](broker.md#configuration). The broker must be of a

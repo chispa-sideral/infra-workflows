@@ -103,7 +103,8 @@ expires within an hour; see
 the job, such as an OpenTofu provider or a `local-exec` of the reviewed root,
 may be able to request a GitHub OIDC token when a tenant uses a native `oidc`
 provider profile, but that token is refused by `/v1/bootstrap` (lease consumed)
-and by `/v1/state-reader` and `/v1/github-token` (managed job). A provider profile cannot name the
+and by `/v1/state-reader` and `/v1/github-token` (managed job). With it such
+code can only end the logins issued to its own job (`/v1/revoke`). A provider profile cannot name the
 broker's audience or the federation audience used to reach it. Prefer
 [`token_file` profiles](bootstrap.md#github-oidc-token-files): they hand
 OpenTofu one token for one audience and never the request capability. Reviewed

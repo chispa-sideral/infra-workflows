@@ -7,7 +7,8 @@
 - `valid_settings(settings)`: whether these are its tenant settings, without the wrapped `secret`.
 - `issue(settings, secret, job, stacks)`: one flat map of strings per entry of `stacks`, in the same
   order. `secret` is the unwrapped object, `job` the verified job execution ID, and each entry a
-  stack's own fields. It is called once per job execution.
+  stack's own fields. It is called once per job execution. The workflow masks a value whose name
+  contains `key`, `token`, `password`, `secret` or `private`, so name every secret one that way.
 - `revoke(settings, secret, job)`: end everything `issue` gave to `job`. It may be called again, and
   for a job that was given nothing.
 

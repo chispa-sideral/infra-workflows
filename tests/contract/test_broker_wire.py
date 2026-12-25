@@ -71,9 +71,9 @@ TARGET_COMMIT, TARGET_INFRA = "a" * 40, "b" * 40
 CALLER_WORKFLOW = REPOSITORY + "/.github/workflows/release.yml@refs/heads/main"
 ROOT = Path(__file__).resolve().parents[2]
 ACTION = ROOT / ".github/actions/github-token"
-# The caller's own Odoo: the broker's service user, and two users its signed scope names.
+# The caller's own Odoo: the broker's service user, two users its signed scope names, and an archived one.
 ODOO_URL, ODOO_ACTION = "https://odoo.example.invalid", 89
-ODOO_USERS = {6: "broker", 7: "erp", 8: "crm"}
+ODOO_USERS = {6: "broker", 7: "erp", 8: "crm", 9: "archived"}
 ODOO_STACK = {"id": "erp", "adapter": "odoo", "path": "infra/erp", "odoo_user": 7}
 MERGE, HEAD, HEAD_INFRA = "1" * 40, "2" * 40, "3" * 40
 # Read before any test replaces it: the broker locations this release really trusts.
@@ -203,7 +203,7 @@ class Odoo:
 
     def __init__(self):
         self.action, self.cron = job_keys_module()
-        self.users = [{"id": user, "login": login} for user, login in ODOO_USERS.items()]
+        self.users = [{"id": user, "login": login, "active": login != "archived"} for user, login in ODOO_USERS.items()]
         self.keys, self.cleared = [], 0
 
     def login(self, user, secret):
@@ -681,8 +681,8 @@ class OdooKeyTests(unittest.TestCase):
         self.assertEqual(len({login["api_key"] for login in issued.values()}), 16)
         self.step(prepare.revoke_tokens)
         self.assertEqual(self.odoo.keys, [])
-        # An unknown user, and the broker's own: with its key a job could mint more.
-        for user in (99, 6):
+        # An unknown user, an archived one, and the broker's own: with its key a job could mint more.
+        for user in (99, 9, 6):
             self.propose(*stacks[:3], stacks[3] | {"odoo_user": user})
             with self.subTest(user=user), self.assertRaisesRegex(Rejected, "HTTP 502: odoo"):
                 self.step(prepare.prepare_bootstrap, check=f"90{user}")
@@ -727,6 +727,10 @@ class OdooKeyTests(unittest.TestCase):
         with self.subTest("a job with its key"), self.assertRaises(odoo.Denied) as denied:
             odoo.issue(settings | {"login": "erp"}, secret | {"password": key["api_key"]}, "2", [{"odoo_user": 8}])
         self.assertEqual(denied.exception.category, "odoo")
+        # The action holds to one user per ID by itself, whatever the broker sends.
+        for user in ([7], [7, 8], "7", None):
+            with self.subTest(user=user), self.assertRaises(odoo.Denied):
+                odoo.issue(settings, secret, "3", [{"odoo_user": user}])
         for check in ("", "1%", "1' or", "٣"):
             with self.subTest(check=check), self.assertRaises(odoo.Denied):
                 odoo.revoke(settings, secret, check)
