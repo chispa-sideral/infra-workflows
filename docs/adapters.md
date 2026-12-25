@@ -16,7 +16,7 @@ applied, so a stack that needs another's new outputs gets them on the next run.
 | --- | --- |
 | Structure | The files a stack directory must and must not contain. The trust gate checks them before anything is reviewed or run. |
 | Tool | One pinned tool and its fixed preview, apply and output commands, installed only when a declared stack uses it. |
-| Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. |
+| Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. A stack whose adapter has an issuer at the broker also receives [its issued login](#issued-logins). |
 | State | Optional encrypted state on the state repository's `state` branch. |
 | Outputs | Redacted effects for the scope gate and the report, an encrypted saved plan or, for a tool without one, the encrypted preview record, nonsensitive outputs and, for `opentofu`, [exports](usage.md#exported-sensitive-outputs). |
 
@@ -176,6 +176,24 @@ The report counts the task results that are changes and those that failed, whose
 effect is unknown. The stack has no outputs and
 no `exports`.
 
+## Issued logins
+
+For some adapters the [token broker](broker.md#issued-credentials) issues a login
+for each stack and job, and no login is stored anywhere. The adapter owns what is
+particular to it: its own field in the signed scope, and the variables its tool
+reads.
+
+| Adapter | Scope field | Variables |
+| --- | --- | --- |
+| `odoo` | [`odoo_user`](usage.md#the-odoo-user-of-a-stack) | `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_PASSWORD`; the password is the issued API key |
+
+The tool part of the `odoo` adapter is not in this release. A stack receives only
+the login issued for it. A provider profile of such a stack that sets one of
+these variables fails the job.
+
+An adapter must not write a login into its preview, outputs or resources: those
+become artifacts, and masking covers only logs and failure detail.
+
 ## Shared vs. consumer-owned providers
 
 Infra-workflows is provider-agnostic: it does not hardcode or restrict which
@@ -237,7 +255,7 @@ resource changes from `preview.stacks[*].preview.effects.resources` in the
 verification input.
 
 With one declared stack the script receives that stack's `env` or `oidc` login
-variables. With several it receives no provider login, so it never holds a
+variables, and its [issued login](#issued-logins) if it has one. With several it receives no provider login, so it never holds a
 combined set of write credentials. It never receives project inputs. Evidence
 that contains a login of any stack or a project input of 8 characters or more
 is refused, also when the value is not secret, such as a region name.

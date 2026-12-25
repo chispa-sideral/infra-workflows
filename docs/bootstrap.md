@@ -42,7 +42,7 @@ git push -u origin state
    The broker mints every state-repository token from it, read-only except for
    `apply`, so no separate state-reader App is needed.
 2. **Org Provider App** (only when consumers use the `integrations/github`
-   OpenTofu provider, or a repository
+   OpenTofu provider or have an [`odoo` stack](#odoo-job-keys), or a repository
    [grants tokens to other repositories](broker.md#tokens-for-another-repository)):
    register a private GitHub App, installed on those repositories and
    **never** on `OWNER/infra-state`.
@@ -52,9 +52,12 @@ git push -u origin state
      the consumer repositories.
    - For grants: `Contents: Read` and every permission a grant releases,
      installed on each repository that declares `grants`.
+   - For `odoo` stacks: `Contents: Read`, installed on each consumer that has
+     one, so that the broker can read its signed scope. The state repository's
+     own `odoo` stack does not need the App.
 
-   A tenant with only one of the two uses registers the App with that use's
-   permissions alone.
+   Register the App with the permissions of the uses the tenant has, and no
+   others.
 3. **Give the broker operator a private key of each App**: generate one in
    the App's settings for this purpose. The operator
    [imports it into Cloud KMS](broker.md#deploy) and records the App's Client
@@ -277,6 +280,80 @@ The GitHub token expires in minutes and the workflow does not refresh it
 during the command. Even within the 20-minute command timeout, a provider
 that first exchanges the token late or needs another exchange can fail.
 Use native OIDC when the provider needs to request fresh tokens itself.
+
+### Odoo job keys
+
+A repository with an `odoo` [stack](usage.md#the-odoo-user-of-a-stack) needs no
+`ODOO_*` login in the provider files. The broker issues an Odoo API key for each
+such stack of a job; [the Odoo issuer](broker.md#the-odoo-issuer) describes how. The setup
+is one server action and one cron in the tenant's Odoo 18, and nothing else.
+They ship with this project as a `@godoo-dev/stateman` module,
+[`job-keys.mjs`](../components/odoo/job-keys.mjs).
+
+1. **Service account.** Choose the internal Odoo user the broker logs in as and
+   note its numeric user ID. It needs no administrator rights, and password
+   login over RPC must work for it, so without two-factor authentication. The
+   action accepts calls from this user ID only. Whoever holds its password can
+   obtain a key of any other user, so use it for nothing broader.
+2. **Resources.** In `OWNER/infra-state`, create a directory for the stack, such
+   as `infra/odoo`. Copy `job-keys.mjs` there from the release tag in use, and
+   beside it write `resources.mjs`:
+   ```js
+   import { jobKeys } from './job-keys.mjs';
+
+   export const resources = jobKeys({ brokerUserId: 123 });
+   ```
+3. **First deployment, by hand.** The broker cannot mint until the action
+   exists. A tenant administrator runs stateman once with an existing Odoo
+   administrator login, from a machine that may hold it. With Node.js 24, work
+   in a copy of the stack directory outside the repository, so that nothing
+   below is committed:
+   ```sh
+   mkdir odoo-setup && cd odoo-setup
+   cp -r PATH_TO_INFRA_STATE/infra/odoo resources
+   npm init --yes && npm install @godoo-dev/stateman@0.4.3
+   ```
+   Write `connection.mjs` there. The client reads the login from the
+   environment:
+   ```js
+   import { createClient } from '@godoo-dev/client';
+   import { createConnection } from '@godoo-dev/stateman';
+
+   export default createConnection(await createClient(), { url: process.env.ODOO_URL });
+   ```
+   Then plan, read `plan.json`, and apply it:
+   ```sh
+   export ODOO_URL=https://ODOO_HOST ODOO_DB=ODOO_DATABASE ODOO_USER=ADMINISTRATOR_LOGIN
+   read -rs ODOO_PASSWORD && export ODOO_PASSWORD
+   npx stateman plan resources --connection ./connection.mjs --journal "$PWD/recovery.json" --out plan.json
+   npx stateman apply plan.json --connection ./connection.mjs --journal "$PWD/recovery.json"
+   npx stateman drift resources --connection ./connection.mjs --journal "$PWD/recovery.json"
+   unset ODOO_PASSWORD
+   ```
+   `drift` must exit `0`. Check in Odoo that the scheduled action
+   "infra-workflows: remove expired job keys" is active, and note the record ID
+   of the server action "infra-workflows: job keys". The cron runs as the
+   administrator who created it, and Odoo stops running it when that user is no
+   longer an administrator; assign it to another one before that happens, or
+   afterwards and activate it again.
+   Delete `plan.json`, and keep `recovery.json`.
+4. **Broker.** Give the operator the origin, database, service login, action ID
+   and the [wrapped password](broker.md#wrap-an-issuers-secret) for the tenant's
+   `issuers.odoo` [settings](broker.md#configuration). The broker must be of a
+   release that has the issuer before anyone signs a scope with `odoo_user`: an
+   older one refuses the whole scope, its grants included.
+5. **Org Provider App.** Install it with `Contents: Read` on each consumer with
+   an `odoo` stack; the broker reads the signed scope with it. The state
+   repository needs nothing more.
+6. **Maintenance.** Once a release has the `odoo` adapter, declare the directory
+   as an ordinary `odoo` stack of `OWNER/infra-state`, which maintains both
+   records from then on. Its `odoo_user` must be the ID of an Odoo administrator, because
+   only administrators can edit server actions. To update, copy the module from
+   the new release tag in a reviewed pull request.
+
+An Odoo administrator can edit the action and so decide who gets a key. The
+action's checks protect against every other user. To move the broker to another
+service account, change `brokerUserId` and the broker's settings together.
 
 ### Tailscale connectivity
 

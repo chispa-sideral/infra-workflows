@@ -91,6 +91,7 @@ def protect_process_secrets(env):
         protect_tree(json.loads(env.get("INFRA_PROJECT_INPUTS") or "{}"))
     except ValueError:
         protect(env.get("INFRA_PROJECT_INPUTS"), mask=False)
+    protect_tree(json.loads(env.get("INFRA_ISSUED") or "{}"))
     sys.stdout.flush()
 
 

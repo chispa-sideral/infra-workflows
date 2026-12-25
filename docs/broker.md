@@ -17,6 +17,65 @@ The broker itself holds no secret:
   state repository, in [`config/keys.json`](#tenant-key-registry).
 - One private Cloud Storage bucket records which job executions have already
   bootstrapped. There is no database.
+- The secret of an [issuer](#responsibilities-and-boundaries), such as a service
+  account's password, is in the broker's configuration, wrapped by the tenant's
+  KMS key.
+
+## Responsibilities and boundaries
+
+The broker has a core and issuer modules. The core decides who a job is and
+what it is entitled to. It knows no target system such as Odoo by name. An
+issuer module knows one target system and nothing about jobs beyond an ID.
+
+| The core owns | An issuer module owns |
+| --- | --- |
+| Job identity, tenant admission and the one-time lease | The stack fields of its adapter in the signed scope |
+| State tokens, age identities and GitHub App tokens | Its tenant settings |
+| Verifying the signed scope at the job's commit | Issuing and revoking through its target's API |
+| Unwrapping secrets, calling issuers and returning credentials per stack | |
+
+A module receives its own settings and unwrapped secret, the job execution ID
+and its stacks' own fields. It receives no token, repository name, state
+identity or other stack. The common stack fields (`id`, `adapter`, `path`,
+`providers`) are the core's; any other field must be claimed by the module of
+the stack's adapter, or the whole scope is refused.
+
+The broker never runs consumer code or adapters, reviews or approves changes,
+stores a credential it issued, or acts as a general secret store.
+
+**When to add an issuer.** Only when the target can issue a credential for one
+job that expires or can be revoked. A target that accepts GitHub OIDC uses a
+[token-file profile](bootstrap.md#github-oidc-token-files) instead, and a static
+login stays in the tenant's `providers-*.sops.json`.
+
+**How to add one.** No core file changes:
+
+1. Write one module in
+   [`infra_broker/issuers/`](../components/broker/infra_broker/issuers/__init__.py)
+   with the four functions its package describes: `valid_fields`,
+   `valid_settings`, `issue` and `revoke`. `revoke` must be repeatable and must
+   find everything issued to a job from the job execution ID alone, because the
+   broker remembers nothing it issued. Each secret value that `issue` returns has
+   at least 8 characters, surrounding spaces not counted, and a name that
+   contains `key`, `token`, `password`, `secret` or `private` and does not end in
+   `_id`, because the workflow masks only such values in the job log.
+2. Register it in `ISSUERS` under the adapter it serves.
+3. Give the workflow's adapter the same field rule and the variables its tool
+   reads, registered in
+   [`issued.py`](../components/workflow/infra_workflow/issued.py).
+4. Add the module's own tests, cases for its fields in the contract suite's
+   scope corpus, and a section like [the Odoo issuer](#the-odoo-issuer) here.
+
+A test fails when a core file names a registered issuer or imports anything but
+the registry.
+
+**Isolation.** Modules run in the broker's process, so this is a boundary in the
+code and not a security boundary: a module's code could read what the core can.
+A target that needs isolation gets its own service behind the same interface.
+
+**Versions.** The `/v1` in the broker's paths is the version of its HTTP API. It
+is separate from the workflow's release version: `v2` workflows call `/v1`
+paths, and an added endpoint or optional field changes neither.
 
 ## Endpoints
 
@@ -30,9 +89,10 @@ against GitHub's published keys, issuer, the broker's own audience, and the
 
 | Endpoint | Caller | Also required | Returns |
 | --- | --- | --- | --- |
-| `POST /v1/bootstrap` | A job of `infra.yml` | `job_workflow_ref` exactly the configured `workflow_ref`; `runner_environment` `github-hosted` unless the tenant opts in to self-hosted runners; `event_name` `push`, `workflow_dispatch`, `schedule` or `pull_request`; no environment, `machines-planner` or `machines-executor`; an unused `check_run_id` | `state_repository`, `config_commit`, `state_token`, `config_age_key`, and for the planner and executor `state_age_key` |
+| `POST /v1/bootstrap` | A job of `infra.yml` | `job_workflow_ref` exactly the configured `workflow_ref`; `runner_environment` `github-hosted` unless the tenant opts in to self-hosted runners; `event_name` `push`, `workflow_dispatch`, `schedule` or `pull_request`; no environment, `machines-planner` or `machines-executor`; an unused `check_run_id` | `state_repository`, `config_commit`, `state_token`, `config_age_key`, and for the planner and executor `state_age_key`; [issued credentials](#issued-credentials) per stack when asked |
 | `POST /v1/state-reader` | [`read-state`](../.github/actions/read-state/action.yml) in a consumer's own job | The job is not one of `infra.yml` | `state_repository` and a `state_token` with `contents: read`; no age identity |
 | `POST /v1/github-token` | [`github-token`](../.github/actions/github-token/action.yml) in a consumer's own job | The job is not one of `infra.yml`; the target repository's signed scope [grants](#tokens-for-another-repository) this job the requested permissions | `token`, an installation token for the one target repository with exactly the requested permissions |
+| `POST /v1/revoke` | The cleanup step of `plans-preview` and `apply` | Everything `/v1/bootstrap` requires of the job except an unused `check_run_id`, and environment `machines-planner` or `machines-executor`; it may be called again | `revoked`, the adapters whose issuer ended what it had [issued](#issued-credentials) to this job execution |
 
 `/v1/bootstrap` and `/v1/state-reader` release nothing unless the tenant's
 [key registry](#tenant-key-registry) lists the calling repository.
@@ -47,9 +107,12 @@ What `/v1/bootstrap` releases depends on the job's verified environment:
 | `plans-preview` (`machines-planner`) | `contents: read` | yes | yes | read, when asked |
 | `apply` (`machines-executor`, never a pull request) | `contents: write` | yes | yes | write, when asked |
 
-The request body is `{}` or `{"github_provider": true|false}`, and nothing
-else. `true` says the job's reviewed lockfile uses `integrations/github`; the
-workflow sends `false` otherwise. It cannot widen anything. The token is for
+The request body holds at most `"github_provider": true|false` and
+`"issue": true|false`, and nothing else. The first says the job's reviewed
+lockfile uses `integrations/github`, the second that a reviewed stack's adapter
+has an [issuer](#responsibilities-and-boundaries); the workflow leaves `issue`
+out otherwise, so jobs without such a stack also work with an older broker.
+Neither can widen anything. The GitHub provider token is for
 the calling repository alone, never for the state repository, and carries
 `Secrets`, `Environments` and `Administration`, plus the
 [optional permissions](bootstrap.md#github-provider-optional-permissions) the
@@ -193,10 +256,100 @@ also mints `contents: read` tokens for the target and for its organization's
 state repositories. They never leave the broker, are not revoked, and expire
 within the hour.
 
+## Issued credentials
+
+A stack whose adapter has an [issuer](#responsibilities-and-boundaries) gets a
+login that exists for one job. `plans-preview` and `apply` each receive their
+own, one per stack, and the job's cleanup step has them revoked. The permanent
+login that issues them never leaves the broker.
+
+**Issue.** This happens inside `/v1/bootstrap`, so it takes the same one-time
+lease, and code that runs later in the job cannot obtain more. The broker:
+
+1. Takes the commit from the token's verified `sha`. For a `pull_request` that
+   is GitHub's test merge commit, which must have exactly two parents; the
+   second is the pull request's head, whose source the workflow runs.
+2. Reads `infra/scope.md` and its signature at that commit, with a
+   `contents: read` token of the Org Provider App, or of the State App when the
+   repository is the state repository itself.
+3. Verifies the signature against the tenant's `config/allowed_signers` and
+   applies the workflow's rules for a scope document. `repository`,
+   `repository_id`, `owner_id` and `ref` must be the job's own; for a
+   `pull_request`, `ref` is the base branch.
+4. Hands each issuer the own fields of its stacks in that scope. The request
+   itself names no stack, user, host or commit.
+
+The answer gains `issued`, an object of credentials per stack ID, and
+`source_sha`, the commit it read. The workflow refuses an answer for another
+commit or other stacks than the reviewed ones. If any stack's credentials cannot
+be issued, the whole bootstrap fails.
+
+**Revoke.** The job's last step calls `/v1/revoke` with the body `{}`. Every
+issuer of the tenant is asked to end what it issued to the verified
+`check_run_id`, so a job can end only its own credentials, and one issuer's
+failure does not keep another from being asked. The step runs whenever a
+reviewed stack has an issuer, also after a failed or cancelled bootstrap,
+because the broker may have issued something whose answer never arrived. The
+step fails, with an error in the job log, unless every issuer the stacks need
+answered. That does not change the job's result, so it raises no failure
+diagnostic: an unrevoked credential shows only in that log.
+
+A lost runner, an unreachable broker or target, or a bootstrap that is cancelled
+and finishes issuing after the cleanup leaves credentials behind until they
+expire.
+
+**Refusals.** Besides the categories of any bootstrap: `issuer_settings` means
+the tenant has no settings for a stack's issuer, `provider` that it has no Org
+Provider App, `scope`, `context` and `signature` that the signed scope is not
+one this job can use, and `key` that the wrapped secret is not for this tenant,
+issuer or target. Other categories come from the issuer.
+
+### The Odoo issuer
+
+It serves stacks with adapter `odoo` and issues Odoo 18 API keys. The broker
+logs in to the tenant's Odoo with a service account and runs one server action
+there, which the tenant [deploys once](bootstrap.md#odoo-job-keys).
+
+- **Whose key:** the user whose numeric ID the stack names in
+  [`odoo_user`](usage.md#the-odoo-user-of-a-stack), for each stack its own key.
+  All keys of a job are minted in one Odoo transaction: one ID that cannot be
+  used leaves none behind.
+- **Credentials:** `url`, `database`, `login` and `api_key`.
+- **Name and lifetime:** a key is named after the `check_run_id` and expires
+  after 50 minutes. Revoking deletes every key with that name.
+- **Keys left behind:** Odoo keeps accepting an expired or deleted key it has
+  cached. A cron in Odoo runs every 5 minutes to delete expired keys and clear
+  that cache, so a key left behind stops working within an hour only while the
+  cron runs on time. If the cron is disabled or fails, such a key can work until
+  Odoo next clears that cache or restarts.
+- **One more call:** after a revoke, and after the cron for an expired key, each
+  Odoo worker that has used the key may accept it for one more call. On a request
+  whose host name does not select the database, Odoo checks the key before it
+  learns that the cache was cleared. The key is refused at once only where every
+  host name that reaches the workers selects this one database.
+- **Refusals:** `odoo_login` means Odoo refused the service account. `odoo`
+  means the action failed or answered something else, for example because a
+  named user does not exist, is archived or is the service account itself.
+  Odoo's own error text is never logged or returned; read it in Odoo's log.
+
+What a key allows:
+
+- The consumer's reviewed resource definitions run beside the live key. Minting
+  keeps the permanent login from leaking; it does not contain harmful code that
+  passes review.
+- A preview's key can write, because Odoo keys have no read-only scope. The
+  source review runs first and the client is to refuse writes during a preview,
+  but Odoo does not enforce it.
+- Whoever may sign a scope chooses the Odoo user, an administrator included. An
+  older signed scope stays valid while its signer is listed, so whoever can
+  push a branch can propose one again; the source review sees the ID it names.
+- A user ID is valid for one database only. The same number can be another user
+  in another database, or in a database restored from elsewhere.
+
 ## Configuration
 
 `BROKER_CONFIG` is one JSON value, set on the service. It contains identifiers
-and no secret, and the service does not start when it is invalid.
+and no secret in the clear, and the service does not start when it is invalid.
 
 ```json
 {
@@ -215,7 +368,16 @@ and no secret, and the service does not start when it is invalid.
         "client_id": "PROVIDER_APP_CLIENT_ID",
         "kms_key_version": "projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/PROVIDER_APP_KEY/cryptoKeyVersions/1"
       },
-      "self_hosted_runners": false
+      "self_hosted_runners": false,
+      "issuers": {
+        "odoo": {
+          "secret": "BASE64_KMS_CIPHERTEXT",
+          "url": "https://ODOO_HOST",
+          "database": "ODOO_DATABASE",
+          "login": "SERVICE_ACCOUNT_LOGIN",
+          "action_id": 123
+        }
+      }
     }
   }
 }
@@ -232,9 +394,34 @@ and no secret, and the service does not start when it is invalid.
 | `state_app` | The State App: installed only on the state repository, `Contents: Read & Write`. |
 | `provider_app` | Optional. The Org Provider App: installed on consumer repositories and on repositories that [grant tokens](#tokens-for-another-repository), never on the state repository. |
 | `self_hosted_runners` | Optional, default `false`. See [custom runners](bootstrap.md#5-optional-custom-runners). |
+| `issuers` | Optional. The tenant's [issuers](#issued-credentials) by the adapter they serve. Each has its [wrapped `secret`](#wrap-an-issuers-secret); its module validates the other settings when the service starts. |
+| `issuers.odoo` | `url` is an `https` origin without a path, `login` the service account's, and `action_id` the record ID of the deployed server action. |
 
-An owner entry selects the state repository and Apps. It admits no repository
-by itself; the key registry does.
+Change an issuer's target, such as `url` or `database`, only while no run of the
+tenant is in progress, its cleanup included: a running job could otherwise not
+revoke what it was issued, and a user ID could name someone else.
+
+### Wrap an issuer's secret
+
+The plaintext is a JSON object with `"purpose": "issuer"`, the `adapter` and what
+the module needs, encrypted like an age identity with the tenant's `kms_key` and
+the additional authenticated data `<owner_id>:<state_repository>`. The broker
+refuses a secret that names another purpose or adapter.
+
+For Odoo it holds the service account's password and the `url` it may be sent
+to. The password never goes to a host it was not wrapped for: after changing
+`url`, wrap it again.
+
+```sh
+printf '%s' "OWNER_ID:OWNER/infra-state" > aad
+read -rs ODOO_PASSWORD
+printf '%s' "$ODOO_PASSWORD" \
+  | jq -Rsc '{purpose: "issuer", adapter: "odoo", url: "https://ODOO_HOST", password: .}' \
+  | gcloud kms encrypt --key TENANT_KEY --keyring RING --location LOCATION \
+      --additional-authenticated-data-file aad \
+      --plaintext-file - --ciphertext-file - | base64 -w0
+unset ODOO_PASSWORD
+```
 
 ## Tenant key registry
 
@@ -472,7 +659,12 @@ the tests cannot:
   grants it checks that repository out, a job the scope does not name is
   answered `403 denied`, and the token no longer works after the job, so the
   token's `ref`, `event_name`, `workflow_ref` and `runner_environment` arrive
-  in the form the grant is matched against and the `node24` post step revokes.
+  in the form the grant is matched against and the `node24` post step revokes;
+- for a tenant with an `odoo` issuer, once a release has the `odoo` adapter: the
+  broker reaches Odoo over public HTTPS from Cloud Run, a pull request run and a
+  push run each get a key for the signed user, so the token's `sha` and
+  `base_ref` arrive in the form the broker reads, and Odoo refuses each key
+  after its job.
 
 Then commit the production digest under `refs/tags/v2` and move `v2`.
 
@@ -513,6 +705,10 @@ Then commit the production digest under `refs/tags/v2` and move `v2`.
   and `sops rotate --in-place`. Commit those files and the newly wrapped
   `config` entry of `config/keys.json` together, then rotate the credentials
   the files contain if the old identity is no longer trusted.
+- **An issuer's secret:** change it at the target, [wrap](#wrap-an-issuers-secret)
+  the new one, replace `secret` in `BROKER_CONFIG` and redeploy. In between,
+  jobs with a stack of that issuer fail at bootstrap, and a running job's
+  credentials are left to their expiry.
 - **A GitHub App key:** generate a new private key for the App, import it as a
   new KMS key version, point `kms_key_version` at it, redeploy, then delete the
   old key at GitHub and destroy the old KMS key version.

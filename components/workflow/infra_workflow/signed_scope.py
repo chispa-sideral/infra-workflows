@@ -10,6 +10,7 @@ import tempfile
 import yaml
 
 from .contracts import Rejected, UniqueLoader, digest, require
+from .issued import ISSUED
 
 NAMESPACE = "infra-workflows-scope"
 # `environment` is ignored and `infrastructure_path` is always `infra`: every stack lies in that
@@ -27,6 +28,9 @@ STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
+# Fields of every stack. Any other field belongs to the stack's adapter.
+STACK_FIELDS = {"id", "adapter", "path"}
+OPTIONAL_STACK_FIELDS = {"providers"}
 # `grants` lets named jobs of other repositories ask the broker for a token of this one. The
 # workflow only validates the field; the broker reads and enforces it (docs/broker.md).
 GRANT_FIELDS = {
@@ -45,6 +49,24 @@ GRANT_RUNNER_ENVIRONMENTS = {"github-hosted", "self-hosted"}
 # An allowlist: never `administration`, `secrets` or `workflows`, nor an organization-level permission.
 GRANT_PERMISSIONS = {"contents", "packages"}
 
+
+class Respelled(int):
+    """An integer not written in plain decimal: YAML 1.1 reads `034` as 28 and `1:30` as 90.
+
+    A field that a signer reads as a number refuses it by its type.
+    """
+
+
+class ScopeLoader(UniqueLoader):
+    pass
+
+
+def integer(loader, node):
+    value = loader.construct_yaml_int(node)
+    return value if node.value == str(value) else Respelled(value)
+
+
+ScopeLoader.add_constructor("tag:yaml.org,2002:int", integer)
 
 JOB_CONTEXT = frozenset({"repository", "repository_id", "owner_id"})
 
@@ -96,8 +118,7 @@ def parse_stacks(stacks):
     require(isinstance(stacks, list) and 1 <= len(stacks) <= 16, "expected 1 to 16 scope stacks")
     for stack in stacks:
         require(
-            isinstance(stack, dict)
-            and {"id", "adapter", "path"} <= set(stack) <= {"id", "adapter", "path", "providers"},
+            isinstance(stack, dict) and STACK_FIELDS <= set(stack),
             "invalid scope stack fields",
         )
         for name, pattern in (("id", STACK_ID), ("adapter", STACK_ADAPTER), ("path", STACK_PATH)):
@@ -105,6 +126,13 @@ def parse_stacks(stacks):
         require(
             "providers" not in stack or _distinct_strings(stack["providers"], PROVIDER_KEY.fullmatch),
             "invalid scope stack providers; list distinct lowercase namespace/name keys",
+        )
+        own = {name: value for name, value in stack.items() if name not in STACK_FIELDS | OPTIONAL_STACK_FIELDS}
+        issued = ISSUED.get(stack["adapter"])
+        require(
+            issued.valid_fields(own) if issued else not own,
+            "invalid scope stack fields for its adapter; see "
+            "https://github.com/chispa-sideral/infra-workflows/blob/main/docs/usage.md#stacks",
         )
     for name in ("id", "path"):
         require(len({stack[name] for stack in stacks}) == len(stacks), f"duplicate scope stack {name}")
@@ -198,12 +226,13 @@ def document(raw, expected, required=JOB_CONTEXT):
     if match is None:
         raise Rejected("scope requires YAML frontmatter and a permission document")
     try:
-        header = yaml.load(match[1], Loader=UniqueLoader)
+        header = yaml.load(match[1], Loader=ScopeLoader)
     except (yaml.YAMLError, RecursionError) as error:
         raise Rejected("invalid scope frontmatter") from error
     require(
         isinstance(header, dict)
-        and type(header.get("schema_version")) is int
+        and isinstance(header.get("schema_version"), int)
+        and type(header["schema_version"]) is not bool
         and header["schema_version"] in {1, 2, 3},
         "unsupported scope schema",
     )

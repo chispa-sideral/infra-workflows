@@ -9,6 +9,7 @@ from . import redaction, sops
 from .contracts import Rejected, require, sha256, source_path
 from .opentofu import process_environment, run_plan_key
 from .git_state import GitState, private_write
+from .issued import ISSUED
 from .review import packet
 from .providers import login, token_environment
 from .signed_scope import authorize
@@ -171,6 +172,18 @@ class Executor:
         return {stack_id: self.snapshot.state(name) for stack_id, name in names.items() if name is not None}
 
     def _login(self, stack):
+        """The stack's provider logins and, where its adapter has one, the login the broker issued for it."""
+        credentials, use_oidc, files = self._provider_login(stack)
+        if stack["adapter"] not in ISSUED:
+            return credentials, use_oidc, files
+        issued = json.loads(self.env.get("INFRA_ISSUED") or "{}")
+        require(stack["id"] in issued, "the broker issued no login for this stack")
+        login = ISSUED[stack["adapter"]].environment(issued[stack["id"]])
+        names = {*credentials, *files, *(name for _, values in files.values() for name in values)}
+        require(names.isdisjoint(login), "a provider profile sets a variable of the login issued for this stack")
+        return credentials | login, use_oidc, files
+
+    def _provider_login(self, stack):
         if not stack["providers"]:
             return {}, False, {}
         payload = self.config.provider_payload(self.phase, self.executable, self.bootstrap.config_age_key)

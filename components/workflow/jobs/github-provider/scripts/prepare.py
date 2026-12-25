@@ -14,8 +14,19 @@ from infra_workflow import broker_client, runtime
 from infra_workflow.config import load_config
 from infra_workflow.contracts import require
 from infra_workflow.git_state import GitState
+from infra_workflow.issued import ISSUED
 from infra_workflow.job import guarded, output, pinned_config_commit
 from infra_workflow.providers import GITHUB_PROVIDER
+
+
+def reviewed_stacks():
+    """The stacks the trust gate reviewed, in a job that may hold their logins."""
+    return json.loads(os.environ["INFRA_STACKS"]) if os.environ.get("INFRA_ALLOW_PROVIDER") == "true" else []
+
+
+def issued_adapters(stacks):
+    """The adapter of each stack whose login the broker issues, by stack ID."""
+    return {stack["id"]: stack["adapter"] for stack in stacks if stack["adapter"] in ISSUED}
 
 
 def prepare_bootstrap():
@@ -23,14 +34,21 @@ def prepare_bootstrap():
 
     The values go to this step's outputs only, never to `GITHUB_ENV`, so only the steps the
     workflow names receive them. The broker decides access from the job's verified identity;
-    the provider hint only says that a stack the trust gate reviewed would use a provider token.
+    the two hints only say that a stack the trust gate reviewed would use a provider token or a
+    login the broker issues. `issue` is left out when unused: an older broker refuses the field.
     """
     env = os.environ
     location = broker_client.managed(env.get("INFRA_BROKER", ""), env.get("INFRA_WORKFLOW_REF", ""))
-    wanted = env.get("INFRA_ALLOW_PROVIDER") == "true" and any(
-        GITHUB_PROVIDER in stack["providers"] for stack in json.loads(env["INFRA_STACKS"])
+    stacks = reviewed_stacks()
+    expected = issued_adapters(stacks)
+    body = {"github_provider": any(GITHUB_PROVIDER in stack["providers"] for stack in stacks)}
+    grant = broker_client.call("/v1/bootstrap", location, env, body | ({"issue": True} if expected else {}))
+    issued = grant.get("issued", {})
+    # The broker reads the signed scope itself; this holds what it issued to the reviewed commit and stacks.
+    require(
+        issued.keys() == expected.keys() and (not expected or grant.get("source_sha") == env["INFRA_SOURCE_SHA"]),
+        "the broker issued logins for another commit or other stacks than the reviewed ones; re-run all jobs",
     )
-    grant = broker_client.call("/v1/bootstrap", location, env, {"github_provider": wanted})
     handed = {name: grant[name] for name in ("state_repository", "config_commit", "config_age_key")}
     handed |= {name: grant[name] for name in ("state_age_key", "previous_state_age_key") if name in grant}
     handed["reserved_audiences"] = list(location.reserved_audiences)
@@ -39,6 +57,7 @@ def prepare_bootstrap():
     output("state-token", grant["state_token"])
     output("token", grant.get("github_provider_token", ""))
     output("bootstrap", json.dumps(handed))
+    output("issued", json.dumps(issued) if issued else "")
 
 
 def pinned_config(root, boot):
@@ -67,10 +86,18 @@ def prepare_tailscale():
 
 
 def revoke_tokens():
-    """Last step of a job: end the installation tokens it was handed."""
+    """Last step of a job: end the installation tokens it was handed, and what the broker issued for its stacks.
+
+    The broker is asked whenever a reviewed stack has an issued login, also when this job received
+    none: a bootstrap that failed or was cancelled may still have left one behind.
+    """
     for name in ("INFRA_STATE_TOKEN", "INFRA_GITHUB_PROVIDER_TOKEN"):
         if os.environ.get(name):
             broker_client.revoke(os.environ[name])
+    adapters = set(issued_adapters(reviewed_stacks()).values())
+    if adapters:
+        location = broker_client.managed(os.environ.get("INFRA_BROKER", ""), os.environ.get("INFRA_WORKFLOW_REF", ""))
+        broker_client.revoke_issued(location, os.environ, adapters)
 
 
 if __name__ == "__main__":

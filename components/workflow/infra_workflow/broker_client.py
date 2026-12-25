@@ -35,7 +35,13 @@ PROVIDER = re.compile(r"projects/[0-9]+/locations/global/workloadIdentityPools/[
 SERVICE_ACCOUNT = re.compile(r"[a-z0-9-]+@[a-z0-9.-]+\.iam\.gserviceaccount\.com")
 STS = "https://sts.googleapis.com/v1/token"
 IAM_CREDENTIALS = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
-CREDENTIALS = ("state_token", "config_age_key", "state_age_key", "previous_state_age_key", "github_provider_token")
+CREDENTIALS = (
+    "state_token",
+    "config_age_key",
+    "state_age_key",
+    "previous_state_age_key",
+    "github_provider_token",
+)
 UNAVAILABLE = "broker login failed"
 
 
@@ -128,7 +134,7 @@ def post(url, headers, body):
     return payload
 
 
-def call(path, broker, env, body):
+def request(path, broker, env, body):
     """One broker request: Google admits the caller at the edge, the broker verifies the raw job token."""
     url, bearer = env.get("ACTIONS_ID_TOKEN_REQUEST_URL"), env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
     require(url and bearer, "GitHub OIDC capability required for the broker; grant id-token: write to the job")
@@ -151,16 +157,39 @@ def call(path, broker, env, body):
     require(valid_value(identity), UNAVAILABLE)
     redaction.protect(identity)
     headers = {"Authorization": "Bearer " + identity, "X-GitHub-OIDC-Token": fetch_token(url, bearer, broker.audience)}
-    grant = post(broker.url + path, headers, body)
+    return post(broker.url + path, headers, body)
+
+
+def call(path, broker, env, body):
+    """Request this job's credentials. `issued` holds a map of them per stack ID; every other field is one value."""
+    grant = request(path, broker, env, body)
     # Registered before anything else looks at the answer, so no later failure can print one.
     for name in CREDENTIALS:
         redaction.protect(grant.get(name))
+    issued = grant.get("issued", {})
+    redaction.protect_tree(issued)
+    single = {name: value for name, value in grant.items() if name != "issued"}
     require(
-        all(valid_value(grant.get(name)) for name in ("state_repository", "state_token"))
-        and all(valid_value(value) for value in grant.values()),
+        all(valid_value(single.get(name)) for name in ("state_repository", "state_token"))
+        and all(valid_value(value) for value in single.values())
+        and isinstance(issued, dict)
+        and all(isinstance(entry, dict) and all(map(valid_value, entry.values())) for entry in issued.values()),
         UNAVAILABLE,
     )
     return grant
+
+
+def revoke_issued(broker, env, adapters):
+    """End everything the broker issued to this job, which the broker identifies by the verified job alone."""
+    try:
+        revoked = request("/v1/revoke", broker, env, {}).get("revoked")
+        # An issuer the broker no longer knows would otherwise pass for one that was asked.
+        require(isinstance(revoked, list) and adapters <= set(map(str, revoked)), "issuer missing at the broker")
+    except Rejected as error:
+        raise Rejected(
+            f"revoking the credentials issued to this job was not confirmed ({error}); "
+            "some may stay valid until they expire"
+        ) from None
 
 
 def revoke(token):
