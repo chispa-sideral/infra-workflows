@@ -158,8 +158,11 @@ class Executor:
         for stack in self.stacks:
             if stack["id"] in names:
                 encrypted = self.store.read(self.snapshot, names[stack["id"]])
-                self.states[stack["id"]] = encrypted and ADAPTERS[stack["adapter"]].decrypt_state(
-                    self.executable, encrypted, self.identity_key
+                # A blob that exists is always decrypted: an empty one is damage, not absent state.
+                self.states[stack["id"]] = (
+                    None
+                    if encrypted is None
+                    else ADAPTERS[stack["adapter"]].decrypt_state(self.executable, encrypted, self.identity_key)
                 )
 
     def state_blobs(self):
@@ -187,6 +190,7 @@ class Executor:
         """Prepare one stack's tool; `discard` removes everything it held when its turn is over."""
         area = self._area(stack)
         area.parent.mkdir(mode=0o700, exist_ok=True)
+        require(not any(area.parent.iterdir()), "an earlier stack's files could not be removed")
         area.mkdir(mode=0o700)
         root = execution_copy(self.prepared, area / "source")
         credentials, use_oidc, files = self._login(stack)
@@ -232,7 +236,10 @@ class Executor:
         return instance
 
     def discard(self, stack):
-        """Remove a finished stack's plaintext state, plan and tool files before the next one starts."""
+        """Remove a finished stack's plaintext state, plan and tool files.
+
+        A failure here must not hide the stack's own; `stack` refuses to start beside what is left.
+        """
         shutil.rmtree(self._area(stack), ignore_errors=True)
 
     def preview(self, area):
@@ -272,6 +279,9 @@ def reject_private_evidence(body, *private_values):
         elif isinstance(value, list):
             for item in value:
                 visit(item)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            # The form in which a tool receives a numeric input.
+            visit(json.dumps(value))
         elif isinstance(value, str) and len(value) >= 8:
             require(
                 value.encode() not in body and json.dumps(value)[1:-1].encode() not in body,

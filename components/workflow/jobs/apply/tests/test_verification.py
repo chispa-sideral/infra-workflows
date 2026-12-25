@@ -43,7 +43,10 @@ class VerificationTests(unittest.TestCase):
         )
         login = {"EXAMPLE_API_TOKEN": self.token}
         self.executor.provider_credentials = {"default": login}
-        self.executor.private_values = [{"default": {"api": {"key": "project-input-sentinel"}}}, login]
+        self.executor.private_values = [
+            {"default": {"api": {"key": "project-input-sentinel"}, "code": 7291046385}},
+            login,
+        ]
         self.receipt: dict[str, Any] = {
             "stacks": [{"apply": "succeeded", "readback": "succeeded", "state": {"after": "acknowledged-generation"}}],
             "verification": {"status": "not_run"},
@@ -96,6 +99,8 @@ class VerificationTests(unittest.TestCase):
                 "private_evidence_rejected",
             ),
             ('print(\'{"passed": true, "leak": "project-input-sentinel"}\')\n', Rejected, "private_evidence_rejected"),
+            ('print(\'{"passed": true, "leak": 7291046385}\')\n', Rejected, "private_evidence_rejected"),
+            ('print(\'{"passed": true, "leak": "code 7291046385"}\')\n', Rejected, "private_evidence_rejected"),
             # Escaped, so only the evidence as the receipt would store it shows the value.
             (
                 'print(\'{"passed": true, "leak": "\\\\u0070roject-input-sentinel"}\')\n',

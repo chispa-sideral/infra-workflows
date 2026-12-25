@@ -234,7 +234,7 @@ def document(raw, expected, required=JOB_CONTEXT):
         "invalid scope ref",
     )
     require(isinstance(header["environment"], str), "invalid scope environment")
-    require(header["infrastructure_path"] == "infra", "infrastructure_path must be infra: one root per repository")
+    require(header["infrastructure_path"] == "infra", "infrastructure_path must be infra")
     if "exports" in header:
         header["exports"] = parse_exports(header["exports"])
     if "reviewer" in header:

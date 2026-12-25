@@ -467,12 +467,19 @@ import {
             "specification": {"stacks": stacks},
         }
 
-    def run_stacks(self, prepared, name):
+    def run_stacks(self, prepared, name, stop_before=None):
         plans, review = self.plan(prepared, scratch_name="planner-" + name)
         executor = apply.Apply(prepared, self.env, self.root / name, "apply", bootstrap=self.boot, config=self.config)
-        result = {}
+        result, start = {}, executor.stack
+
+        def stack(specification):
+            if specification["id"] == stop_before:
+                raise ToolFailure("interrupted")
+            return start(specification)
+
         try:
-            executor.apply(plans, review, result, self.root / ("recovery-" + name))
+            with patch.object(executor, "stack", side_effect=stack):
+                executor.apply(plans, review, result, self.root / ("recovery-" + name))
         except ToolFailure:
             result["failed"] = True
         snapshot = executor.store.snapshot()
@@ -483,6 +490,20 @@ import {
             for path, blob in snapshot.outputs
         }
         return result, snapshot, exports
+
+    def test_an_interrupted_takeover_of_another_stacks_export_is_undone_by_the_rollback(self):
+        def key(value):
+            return f'output "key" {{\n sensitive = true\n value = "{value}"\n}}\n'
+
+        plain = 'resource "terraform_data" "keep" {}\n'
+        before = self.several(["key"], a=plain, b=plain + key("owned-by-b"))
+        self.run_stacks(before, "before")
+        takeover = self.several(["key"], a=plain + key("taken-by-a"), b=plain)
+        _, snapshot, exports = self.run_stacks(takeover, "interrupted", stop_before="b")
+        self.assertEqual((exports, snapshot.exports_pending), ({"key": "taken-by-a"}, True))
+        # Neither the state nor the recipients of `b` changed, so only the marker makes it write again.
+        _, snapshot, exports = self.run_stacks(before, "rollback")
+        self.assertEqual((exports, snapshot.exports_pending), ({"key": "owned-by-b"}, False))
 
     def test_exports_of_several_stacks_survive_each_other_and_are_removed_only_after_the_last(self):
         def secret(name, value, fails=False):

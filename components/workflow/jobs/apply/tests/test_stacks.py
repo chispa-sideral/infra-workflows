@@ -183,6 +183,11 @@ class StackTests(unittest.TestCase):
         self.receipt, self.recovery = {}, self.root / f"recovery-{self.turn}"
         return self.executor.apply(plans, review, self.receipt, self.recovery)
 
+    def writer(self):
+        return GitState(
+            self.root / "writer", "123", "org/project", state_repository="org/infra-state", remote=str(self.remote)
+        )
+
     def journal(self, name, key=None):
         store = self.executor.store
         return json.loads(sops.decrypt_recovery(self.sops, store.read(store.snapshot(), name), key or self.state_key))
@@ -278,6 +283,31 @@ class StackTests(unittest.TestCase):
                 self.apply(prepared, artifact, approved)
         self.assertEqual(Journal.runs, [])
 
+    def test_an_empty_state_blob_is_damage_and_stops_before_any_stack(self):
+        store = self.writer()
+        store.publish(store.snapshot(), {"one.sops.json": b""})
+        with self.assertRaisesRegex(Rejected, "could not decrypt"):
+            self.preview(self.prepared(("one", "journal"), ("two", "journal")))
+        self.assertEqual(Journal.runs, [])
+
+    def test_no_stack_starts_beside_files_an_earlier_one_left(self):
+        prepared = self.prepared(("one", "journal"), ("two", "journal"))
+        with (
+            patch.object(execution.shutil, "rmtree"),
+            self.assertRaisesRegex(Rejected, "files could not be removed"),
+        ):
+            self.preview(prepared)
+        self.assertEqual([run[1] for run in Journal.runs], ["one"])
+
+    def test_an_export_name_hides_no_output_of_a_tool_that_cannot_export(self):
+        prepared = self.prepared(("one", "journal"))
+        prepared["approved_scope"]["exports"] = {"endpoint": []}
+        self.env["INFRA_PROJECT_INPUTS"] = ""
+        artifact, approved = self.preview(prepared)
+        with patch.object(Journal, "outputs", return_value={"endpoint": "public"}, create=True):
+            results, _ = self.apply(prepared, artifact, approved)
+        self.assertEqual(results, {"one": {"endpoint": "public"}})
+
     def test_state_that_changed_since_the_review_stops_every_stack(self):
         prepared = self.prepared(("one", "journal"), ("two", "journal"))
         stale = self.preview(prepared)
@@ -296,9 +326,7 @@ class StackTests(unittest.TestCase):
                 self.preview(self.prepared(*stacks))
 
     def test_a_stub_stack_leaves_exports_and_their_pending_marker_alone(self):
-        store = GitState(
-            self.root / "writer", "123", "org/project", state_repository="org/infra-state", remote=str(self.remote)
-        )
+        store = self.writer()
         path = "outputs/123/key.sops.json"
         store.publish(store.snapshot(), {}, outputs={path: b"exported"}, exports_pending=True)
         prepared = self.prepared(("one", "journal"), ("two", "journal"), two={"fails": True})

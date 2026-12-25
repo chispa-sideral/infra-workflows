@@ -50,7 +50,8 @@ class Apply(Executor):
         """The files to write and to remove after `stack` succeeded, and whether exports stay pending.
 
         Only the last stack that can export removes files and clears the pending marker: before it, a file
-        may belong to a stack that has not run yet.
+        may belong to a stack that has not run yet. An earlier stack that writes a file sets the marker, as
+        it may have taken the file over from a later one; if the run stops, the next one writes all again.
         """
         desired = self._desired_exports(raw)
         existing = dict(self.snapshot.outputs)
@@ -63,7 +64,7 @@ class Apply(Executor):
         }
         *earlier, last = [other for other in self.stacks if ADAPTERS[other["adapter"]].EXPORTS]
         if stack["id"] != last["id"]:
-            return outputs, [], self.snapshot.exports_pending
+            return outputs, [], bool(outputs) or self.snapshot.exports_pending
         produced = set(desired).union(*(self._desired_exports(self.states[other["id"]]) for other in earlier))
         return outputs, sorted(set(existing) - produced), False
 
@@ -142,7 +143,8 @@ class Apply(Executor):
             finally:
                 try:
                     resources = instance.resources()
-                    values = {k: v for k, v in instance.outputs().items() if k not in self.export_recipients}
+                    hidden = self.export_recipients if instance.EXPORTS else {}
+                    values = {k: v for k, v in instance.outputs().items() if k not in hidden}
                     outcome.update(readback="succeeded", resources=resources, outputs=values)
                     if outcome["apply"] == "succeeded":
                         outcome["effects"] = "resources_present"
