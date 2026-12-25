@@ -13,6 +13,7 @@ from infra_workflow import config as tenant_config, job, redaction, runtime, sop
 from infra_workflow.contracts import Rejected
 from infra_workflow.git_state import GitState
 from infra_workflow.opentofu import run_plan_key
+from tests import sops_tool
 
 SAMPLE_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMdsSyntheticKeyForTestsOnly000000000000000"
 SIGNERS = f'owner namespaces="infra-workflows-scope" {SAMPLE_KEY}\n'.encode()
@@ -144,7 +145,7 @@ class RuntimeAndConfigTests(unittest.TestCase):
             remote = root / "remote"
             remote.mkdir()
             git(remote, "init", "--bare", "--quiet")
-            exe = shutil.which("sops") or sops.binary(root)
+            exe = sops_tool.executable()
             providers_plain = json.dumps({"example/dns": {"env": {"DNS_API_TOKEN": "secret-dns-token"}}}).encode()
             providers_enc = subprocess.check_output(
                 [
