@@ -1,4 +1,4 @@
-"""One outbound HTTP request to a fixed host, without redirects."""
+"""One outbound HTTP request to a fixed or operator-configured host, without redirects."""
 
 from http.client import HTTPException
 import json

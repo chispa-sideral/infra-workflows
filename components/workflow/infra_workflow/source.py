@@ -30,7 +30,8 @@ def discover(root, stacks):
                 f"stack {stack['id']} declares providers its source does not use",
             )
         providers = native if signed is None else signed
-        found.append({name: stack[name] for name in ("id", "adapter", "path")} | {"providers": sorted(providers or [])})
+        fields = {name: stack[name] for name in ("id", "adapter", "path", "odoo_user") if name in stack}
+        found.append(fields | {"providers": sorted(providers or [])})
     spec = {"stacks": found}
     if (root / ROOT / "verify.py").exists():
         source_path(root, ROOT + "/verify.py")

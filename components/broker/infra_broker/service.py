@@ -1,8 +1,8 @@
 """Broker policy, its credential endpoints and a shallow health check.
 
 Authority comes only from the verified token's claims, the operator's configuration, the
-tenant's protected registry and, for another repository's token, that repository's signed
-scope. Nothing in the request body can widen what a job receives.
+tenant's protected registry and signed scopes: the job's own for its Odoo user, the target's for
+another repository's token. Nothing in the request body can widen what a job receives.
 """
 
 from http import HTTPStatus
@@ -10,8 +10,9 @@ import json
 import re
 import sys
 
-from . import grants
+from . import grants, odoo
 from .auth import GITHUB_ACTIONS, GITHUB_ACTIONS_JWKS, Issuer, verify
+from .cloud import CONFIG_FILES
 from .transport import Denied, json_object
 
 ID = re.compile(r"[1-9][0-9]{0,19}")
@@ -28,6 +29,15 @@ APP = {
     "client_id": re.compile(r"[A-Za-z0-9]{1,64}"),
     "kms_key_version": re.compile(KMS_KEY + r"/cryptoKeyVersions/[1-9][0-9]*"),
 }
+# An exact https origin: the broker posts the tenant's Odoo password there and nowhere else.
+ODOO = {
+    "url": re.compile(r"https://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[1-9][0-9]{0,4})?"),
+    "database": re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"),
+    "login": re.compile(r"[\x21-\x7e]{1,128}"),
+    # Cloud KMS ciphertext, never the password itself.
+    "password": re.compile(r"[A-Za-z0-9+/]{1,4094}={0,2}"),
+}
+COMMIT = re.compile(r"[0-9a-f]{40}")
 PLANNER, EXECUTOR = "machines-planner", "machines-executor"
 MANAGED_EVENTS = {"push", "workflow_dispatch", "schedule", "pull_request"}
 PROVIDER_PERMISSIONS = ("secrets", "environments", "administration")
@@ -71,17 +81,28 @@ def valid_app(app):
     )
 
 
+def valid_odoo(settings):
+    return (
+        isinstance(settings, dict)
+        and set(settings) == set(ODOO) | {"action_id"}
+        and all(isinstance(settings[name], str) and pattern.fullmatch(settings[name]) for name, pattern in ODOO.items())
+        and type(settings["action_id"]) is int
+        and settings["action_id"] > 0
+    )
+
+
 def valid_tenant(tenant):
     required = {"state_repository", "kms_key", "state_app"}
     return (
         isinstance(tenant, dict)
-        and required <= set(tenant) <= required | {"provider_app", "self_hosted_runners"}
+        and required <= set(tenant) <= required | {"provider_app", "self_hosted_runners", "odoo"}
         and isinstance(tenant["state_repository"], str)
         and bool(REPOSITORY.fullmatch(tenant["state_repository"]))
         and isinstance(tenant["kms_key"], str)
         and bool(re.fullmatch(KMS_KEY, tenant["kms_key"]))
         and valid_app(tenant["state_app"])
         and ("provider_app" not in tenant or valid_app(tenant["provider_app"]))
+        and ("odoo" not in tenant or valid_odoo(tenant["odoo"]))
         and type(tenant.get("self_hosted_runners", False)) is bool
     )
 
@@ -119,24 +140,27 @@ class Broker:
         allow(tenant is not None, "tenant")
         return claims, tenant
 
-    def _admitted(self, tenant, repository_id):
+    def _admitted(self, tenant, repository_id, names=CONFIG_FILES):
         """A read token, the config commit and the registry, once the registry lists the repository.
 
         The registry on the state repository's protected `main` is the admission list: a repository
         of a known owner that the tenant administrator has not listed receives nothing.
         """
         reader = self.cloud.installation_token(tenant["state_app"], tenant["state_repository"], {"contents": "read"})
-        commit, files = self.cloud.config_files(reader, tenant["state_repository"])
+        commit, files = self.cloud.config_files(reader, tenant["state_repository"], names)
         registry = json_object(files.get("keys.json", b"")) or {}
         repositories = registry.get("repositories")
         allow(isinstance(repositories, dict) and repository_id in repositories, "repository")
         return reader, commit, registry, files
 
-    def _age(self, tenant, owner, ciphertext, binding):
-        """Unwrap one age identity and check it was wrapped for this purpose and repository."""
+    def _unwrap(self, tenant, owner, ciphertext):
         allow(isinstance(ciphertext, str) and 0 < len(ciphertext) <= 4096, "key")
         aad = f"{owner}:{tenant['state_repository']}"
-        plain = json_object(self.cloud.unwrap(tenant["kms_key"], ciphertext, aad)) or {}
+        return json_object(self.cloud.unwrap(tenant["kms_key"], ciphertext, aad)) or {}
+
+    def _age(self, tenant, owner, ciphertext, binding):
+        """Unwrap one age identity and check it was wrapped for this purpose and repository."""
+        plain = self._unwrap(tenant, owner, ciphertext)
         optional = {"previous_age_key"} if binding["purpose"] == "state" else set()
         allow(
             set(binding) | {"age_key"} <= set(plain) <= set(binding) | {"age_key"} | optional
@@ -148,10 +172,18 @@ class Broker:
         )
         return plain
 
-    def bootstrap(self, token, body, context):
-        allow(body == {} or (set(body) == {"github_provider"} and type(body["github_provider"]) is bool), "body", 400)
+    def _odoo(self, tenant, owner):
+        """The tenant's Odoo settings and service password, which was wrapped for exactly this host."""
+        allow("odoo" in tenant, "odoo")
+        settings = tenant["odoo"]
+        plain = self._unwrap(tenant, owner, settings["password"])
+        password = plain.pop("password", None)
+        allow(plain == {"purpose": "odoo", "url": settings["url"]} and isinstance(password, str) and password, "key")
+        return settings, password
+
+    def _managed(self, token, context):
+        """The verified job of the managed workflow, its tenant, environment and execution ID."""
         claims, tenant = self._job(token, context)
-        owner, repository_id = claims["repository_owner_id"], claims["repository_id"]
         allow(claims.get("job_workflow_ref") == self.workflow_ref, "workflow")
         runners = {"github-hosted"} | ({"self-hosted"} if tenant.get("self_hosted_runners") else set())
         allow(claims.get("runner_environment") in runners, "runner")
@@ -163,11 +195,18 @@ class Broker:
         check = str(check) if type(check) is int else check
         allow(isinstance(check, str) and bool(ID.fullmatch(check)), "claims")
         context.update(check_run_id=check)
+        return claims, tenant, environment, check
 
+    def bootstrap(self, token, body, context):
+        allow(set(body) <= {"github_provider", "odoo"} and all(type(v) is bool for v in body.values()), "body", 400)
+        claims, tenant, environment, check = self._managed(token, context)
+        owner, repository_id = claims["repository_owner_id"], claims["repository_id"]
         # Nothing is signed, unwrapped or minted before this job execution's one lease is taken.
         self.cloud.lease(self.config["lease_bucket"], owner, check)
         state_repository = tenant["state_repository"]
-        reader, commit, registry, files = self._admitted(tenant, repository_id)
+        wants_odoo = bool(body.get("odoo") and environment)
+        names = (*CONFIG_FILES, "allowed_signers") if wants_odoo else CONFIG_FILES
+        reader, commit, registry, files = self._admitted(tenant, repository_id, names)
         write = environment == EXECUTOR
         grant = {
             "state_repository": state_repository,
@@ -187,22 +226,72 @@ class Broker:
                 grant["previous_state_age_key"] = state["previous_age_key"]
         if body.get("github_provider") and environment and claims["repository"].lower() != state_repository.lower():
             allow("provider_app" in tenant, "provider")
-            level = "write" if write else "read"
-            settings = json_object(files["settings.json"]) if "settings.json" in files else {}
-            allow(settings is not None, "settings")
-            provider = settings.get("github_provider", {})
-            requested = provider.get("permissions", []) if isinstance(provider, dict) else None
-            if not isinstance(requested, list) or not all(isinstance(name, str) for name in requested):
-                raise Denied(403, "settings")
-            names = [*PROVIDER_PERMISSIONS, *sorted(OPTIONAL_PROVIDER_PERMISSIONS.intersection(requested))]
-            grant["github_provider_token"] = self.cloud.installation_token(
-                tenant["provider_app"],
-                claims["repository"],
-                dict.fromkeys(names, level),
-                repository_id=repository_id,
-                owner_id=owner,
-            )
+            permissions = self._provider_permissions(files, "write" if write else "read")
+            grant["github_provider_token"] = self._own_token(claims, tenant, permissions)
+        if wants_odoo:
+            # Last, so that nothing can fail and lose the answer once a key exists.
+            grant |= self._odoo_key(claims, tenant, check, reader, files)
         return grant
+
+    def _provider_permissions(self, files, level):
+        settings = json_object(files["settings.json"]) if "settings.json" in files else {}
+        allow(settings is not None, "settings")
+        provider = settings.get("github_provider", {})
+        requested = provider.get("permissions", []) if isinstance(provider, dict) else None
+        if not isinstance(requested, list) or not all(isinstance(name, str) for name in requested):
+            raise Denied(403, "settings")
+        names = [*PROVIDER_PERMISSIONS, *sorted(OPTIONAL_PROVIDER_PERMISSIONS.intersection(requested))]
+        return dict.fromkeys(names, level)
+
+    def _own_token(self, claims, tenant, permissions):
+        """A Provider App token for the calling repository alone."""
+        return self.cloud.installation_token(
+            tenant["provider_app"],
+            claims["repository"],
+            permissions,
+            repository_id=claims["repository_id"],
+            owner_id=claims["repository_owner_id"],
+        )
+
+    def _odoo_key(self, claims, tenant, check, state_reader, files):
+        """A key of the Odoo user that the signed scope names at the commit this job runs."""
+        repository, reader = claims["repository"], state_reader
+        # The Provider App is never installed on the state repository; the State App reads it.
+        if repository.lower() != tenant["state_repository"].lower():
+            allow("provider_app" in tenant, "provider")
+            reader = self._own_token(claims, tenant, {"contents": "read"})
+        commit, ref, base = (claims.get(name) for name in ("sha", "ref", "base_ref"))
+        allow(isinstance(commit, str) and bool(COMMIT.fullmatch(commit)), "claims")
+        if claims["event_name"] == "pull_request":
+            # GitHub runs a pull request at a test merge commit; the workflow runs the head it merged.
+            allow(isinstance(base, str) and base, "claims")
+            commit, ref = self.cloud.merged_head(reader, repository, commit), f"refs/heads/{base}"
+        allow(isinstance(ref, str) and ref, "claims")
+        identity = {
+            "repository": repository,
+            "repository_id": claims["repository_id"],
+            "owner_id": claims["repository_owner_id"],
+            "ref": ref,
+        }
+        signers = grants.signers(files.get("allowed_signers"))
+        signed = self.cloud.committed_scope(reader, repository, commit)
+        login = grants.odoo_user(grants.scope(signed, signers, identity))
+        settings, password = self._odoo(tenant, claims["repository_owner_id"])
+        return {
+            "odoo_url": settings["url"],
+            "odoo_database": settings["database"],
+            "odoo_login": login,
+            "odoo_source_sha": commit,
+            "odoo_api_key": odoo.mint(settings, password, check, login),
+        }
+
+    def odoo_revoke(self, token, body, context):
+        """End this job execution's own Odoo key. Repeatable, and needs no proof that one was minted."""
+        allow(body == {}, "body", 400)
+        claims, tenant, environment, check = self._managed(token, context)
+        allow(environment is not None, "environment")
+        settings, password = self._odoo(tenant, claims["repository_owner_id"])
+        return {"revoked": odoo.revoke(settings, password, check)}
 
     def state_reader(self, token, body, context):
         allow(body == {}, "body", 400)
@@ -314,6 +403,7 @@ ROUTES = {
     "/v1/bootstrap": Broker.bootstrap,
     "/v1/state-reader": Broker.state_reader,
     "/v1/github-token": Broker.github_token,
+    "/v1/odoo-revoke": Broker.odoo_revoke,
 }
 
 

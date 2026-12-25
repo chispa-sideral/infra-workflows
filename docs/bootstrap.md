@@ -218,6 +218,56 @@ during the command. Even within the 20-minute command timeout, a provider
 that first exchanges the token late or needs another exchange can fail.
 Use native OIDC when the provider needs to request fresh tokens itself.
 
+### Odoo job keys
+
+A repository with an `odoo` [stack](usage.md#the-odoo-user-of-a-stack) needs no
+`ODOO_*` login in the provider files. The broker mints an Odoo API key for each
+job; [Odoo keys per job](broker.md#odoo-keys-per-job) describes how. The setup
+is one server action and one cron in the tenant's Odoo 18, and nothing else.
+They ship with this project as a `@godoo-dev/stateman` module,
+[`job-keys.mjs`](../components/odoo/job-keys.mjs).
+
+1. **Service account.** Choose the internal Odoo user the broker logs in as and
+   note its numeric user ID. It needs no administrator rights, and password
+   login over RPC must work for it, so without two-factor authentication. The
+   action accepts calls from this user ID only. Whoever holds its password can
+   obtain a key of any other user, so use it for nothing broader.
+2. **Resources.** In `OWNER/infra-state`, create a directory for the stack, such
+   as `infra/odoo`. Copy `job-keys.mjs` there from the release tag in use, and
+   beside it write `resources.mjs`:
+   ```js
+   import { jobKeys } from './job-keys.mjs';
+
+   export const resources = jobKeys({ brokerUserId: 123 });
+   ```
+3. **First deployment, by hand.** The broker cannot mint until the action
+   exists. A tenant administrator runs stateman once with an existing Odoo
+   administrator login, from a machine that may hold it:
+   ```sh
+   npx stateman plan infra/odoo --connection CONNECTION_MODULE --journal "$PWD/recovery.json" --out plan.json
+   npx stateman apply plan.json --connection CONNECTION_MODULE --journal "$PWD/recovery.json"
+   npx stateman drift infra/odoo --connection CONNECTION_MODULE --journal "$PWD/recovery.json"
+   ```
+   `drift` must exit `0`. Check in Odoo that the scheduled action
+   "infra-workflows: remove expired job keys" is active, and note the record ID
+   of the server action "infra-workflows: job keys". Delete `plan.json`, and
+   keep `recovery.json`.
+4. **Broker.** Give the operator the origin, database, service login, action ID
+   and the [wrapped password](broker.md#wrap-the-odoo-password) for the tenant's
+   `odoo` settings.
+5. **Org Provider App.** Install it with `Contents: Read` on each consumer with
+   an `odoo` stack; the broker reads the signed scope with it. The state
+   repository needs nothing more.
+6. **Maintenance.** Once a release has the `odoo` adapter, declare the directory
+   as an ordinary `odoo` stack of `OWNER/infra-state`, which maintains both
+   records from then on. Its `odoo_user` must be an Odoo administrator, because
+   only administrators can edit server actions. To update, copy the module from
+   the new release tag in a reviewed pull request.
+
+An Odoo administrator can edit the action and so decide who gets a key. The
+action's checks protect against every other user. To move the broker to another
+service account, change `brokerUserId` and the broker's settings together.
+
 ### Tailscale connectivity
 
 Create a Tailscale federated identity for the GitHub Actions issuer

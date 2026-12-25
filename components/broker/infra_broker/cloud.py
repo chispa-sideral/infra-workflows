@@ -225,15 +225,30 @@ class Cloud:
         }
 
     def scope_files(self, token, repository, branch):
-        """`infra/scope.md` and its signature at the head of `branch`, resolved once.
-
-        The checks are the workflow's own for a scope read through the API: untruncated trees of
-        unique entries, ordinary bounded blobs, and bytes that hash to the object ID the tree names.
-        """
+        """`infra/scope.md` and its signature at the head of `branch`, resolved once."""
         scope(bool(BRANCH.fullmatch(branch)) and all(part not in {"", ".", ".."} for part in branch.split("/")))
         commit = self._head(token, repository, branch)
         scope(commit is not None)
         upstream(bool(OBJECT_ID.fullmatch(commit)))
+        return self.committed_scope(token, repository, commit)
+
+    def merged_head(self, token, repository, commit):
+        """The pull request head that GitHub's test merge `commit` was made from: its second parent."""
+        status, merge = self._github("GET", f"repos/{repository}/git/commits/{commit}", token)
+        scope(status != 404)
+        parents = merge.get("parents")
+        upstream(status == 200 and isinstance(parents, list))
+        scope(len(parents) == 2)
+        head = parents[1].get("sha") if isinstance(parents[1], dict) else None
+        upstream(isinstance(head, str) and bool(OBJECT_ID.fullmatch(head)))
+        return head
+
+    def committed_scope(self, token, repository, commit):
+        """`infra/scope.md` and its signature in the tree of `commit`.
+
+        The checks are the workflow's own for a scope read through the API: untruncated trees of
+        unique entries, ordinary bounded blobs, and bytes that hash to the object ID the tree names.
+        """
         directory = self._entries(token, repository, commit).get("infra")
         scope(directory is not None and directory.get("mode") == "040000" and directory.get("type") == "tree")
         upstream(isinstance(directory.get("sha"), str) and bool(OBJECT_ID.fullmatch(directory["sha"])))

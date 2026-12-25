@@ -29,6 +29,12 @@ PROFILES = {
     "stub/two": {"oidc": {"STUB_TOKEN": "login-of-stack-two"}},
 }
 INPUTS = {"one": {"password": "input-of-stack-one"}, "two": {"password": "input-of-stack-two"}}
+ODOO = {
+    "ODOO_URL": "https://odoo.example.invalid",
+    "ODOO_DB": "example",
+    "ODOO_USERNAME": "erp@example.invalid",
+    "ODOO_PASSWORD": "minted-odoo-key",
+}
 SECRETS = ["login-of-stack-one", "login-of-stack-two", "input-of-stack-one", "input-of-stack-two", "oidc-request"]
 
 
@@ -107,7 +113,7 @@ class StackTests(unittest.TestCase):
             )
         )
         self.enterContext(patch.object(TenantConfig, "provider_payload", return_value=json.dumps(PROFILES).encode()))
-        self.enterContext(patch.dict(ADAPTERS, {"journal": Journal, "stateless": Stateless}))
+        self.enterContext(patch.dict(ADAPTERS, {"journal": Journal, "stateless": Stateless, "odoo": Stateless}))
         self.enterContext(patch.object(Journal, "runs", []))
         self.boot = runtime.Bootstrap(
             state_repository="org/infra-state",
@@ -144,6 +150,7 @@ class StackTests(unittest.TestCase):
         signed = [
             {"id": name, "adapter": adapter, "path": f"infra/{name}"}
             | ({"providers": [f"stub/{name}"]} if f"stub/{name}" in PROFILES else {})
+            | ({"odoo_user": ODOO["ODOO_USERNAME"]} if adapter == "odoo" else {})
             for name, adapter in stacks
         ]
         identity = {
@@ -230,6 +237,31 @@ class StackTests(unittest.TestCase):
         artifact, approved = self.preview(prepared)
         self.apply(prepared, artifact, approved)
         self.assertEqual(self.journal("two.sops.json"), ["two", INPUTS["two"]] * 2)
+
+    def test_the_jobs_odoo_key_reaches_odoo_stacks_alone_and_no_file_that_leaves_the_job(self):
+        prepared = self.prepared(("one", "odoo"), ("two", "journal"), ("erp", "odoo"))
+        self.assertEqual(prepared["specification"]["stacks"][2]["odoo_user"], "erp@example.invalid")
+        with self.assertRaisesRegex(Rejected, "holds no Odoo key"):
+            self.preview(prepared)
+        self.env["INFRA_ODOO_LOGIN"] = json.dumps(ODOO)
+        Journal.runs.clear()
+        artifact, approved = self.preview(prepared)
+        self.apply(prepared, artifact, approved)
+        for _, name, env, _ in Journal.runs:
+            with self.subTest(stack=name):
+                held = {key: value for key, value in env.items() if key.startswith("ODOO_")}
+                self.assertEqual(held, {} if name == "two" else ODOO)
+        for data in (*(path.read_bytes() for path in artifact.iterdir() if path.is_file()), encoded(self.receipt)):
+            self.assertNotIn(b"minted-odoo-key", data)
+        # The check on a verifier's evidence knows the key too.
+        with self.assertRaisesRegex(Rejected, "private credential"):
+            execution.reject_private_evidence(b"minted-odoo-key", *self.executor.private_values)
+        profiles = {"stub/one": {"env": {"ODOO_URL": "https://other.example.invalid"}}}
+        with (
+            patch.object(TenantConfig, "provider_payload", return_value=json.dumps(profiles).encode()),
+            self.assertRaisesRegex(Rejected, "variable of the job's Odoo key"),
+        ):
+            self.preview(self.prepared(("one", "odoo"), ("two", "journal")))
 
     def test_a_failure_publishes_what_ran_and_starts_nothing_after_it(self):
         prepared = self.prepared(("one", "journal"), ("two", "journal"), ("three", "journal"), two={"fails": True})

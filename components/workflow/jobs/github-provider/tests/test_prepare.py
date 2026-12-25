@@ -13,6 +13,10 @@ from infra_workflow.contracts import Rejected
 prepare = import_module("jobs.github-provider.scripts.prepare")
 
 
+SOURCE = "a" * 40
+ODOO_STACK = {"providers": [], "odoo_user": "erp@example.invalid"}
+
+
 class PrepareTests(unittest.TestCase):
     grant = {
         "state_repository": "tenant/infra-state",
@@ -29,7 +33,13 @@ class PrepareTests(unittest.TestCase):
             env = {
                 "INFRA_BROKER": "broker-location",
                 "INFRA_WORKFLOW_REF": "product/infra-workflows/.github/workflows/infra.yml@refs/tags/v2",
-                "INFRA_STACKS": json.dumps([{"id": str(n), "providers": keys} for n, keys in enumerate(stacks)]),
+                "INFRA_STACKS": json.dumps(
+                    [
+                        {"id": str(n)} | (keys if isinstance(keys, dict) else {"providers": keys})
+                        for n, keys in enumerate(stacks)
+                    ]
+                ),
+                "INFRA_SOURCE_SHA": SOURCE,
                 "INFRA_ALLOW_PROVIDER": allow_provider,
                 "GITHUB_OUTPUT": str(outputs),
                 "GITHUB_ENV": str(job_env),
@@ -93,6 +103,59 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual((handed["state_age_key"], handed["previous_state_age_key"]), (state_key, previous))
         self.assertNotIn("state-token-value", executor["bootstrap"])
         self.assertNotIn("provider-token-value", executor["bootstrap"])
+
+    def test_an_odoo_key_is_asked_for_and_handed_on_only_for_a_reviewed_odoo_stack(self):
+        released = self.grant | {
+            "odoo_url": "https://odoo.example.invalid",
+            "odoo_database": "example",
+            "odoo_login": "erp@example.invalid",
+            "odoo_source_sha": SOURCE,
+            "odoo_api_key": "odoo-key-value",
+        }
+        body, outputs = self.bootstrap_outputs(released, allow_provider="true", stacks=[[], ODOO_STACK])
+        self.assertEqual(body, {"github_provider": False, "odoo": True})
+        self.assertEqual(
+            json.loads(outputs["odoo-login"]),
+            {
+                "ODOO_URL": "https://odoo.example.invalid",
+                "ODOO_DB": "example",
+                "ODOO_USERNAME": "erp@example.invalid",
+                "ODOO_PASSWORD": "odoo-key-value",
+            },
+        )
+        self.assertNotIn("odoo-key-value", outputs["bootstrap"])
+        # A gate asks for nothing, and an older broker never sees the field of a job without such a stack.
+        for allow, stacks in [("false", [ODOO_STACK]), ("true", [[]])]:
+            body, outputs = self.bootstrap_outputs(self.grant, allow_provider=allow, stacks=stacks)
+            self.assertEqual((body, outputs["odoo-login"]), ({"github_provider": False}, ""))
+        for change in ({"odoo_login": "admin"}, {"odoo_source_sha": "b" * 40}):
+            with self.subTest(change=change), self.assertRaisesRegex(Rejected, "reviewed commit and user"):
+                self.bootstrap_outputs(released | change, allow_provider="true", stacks=[ODOO_STACK])
+
+    def test_a_job_revokes_the_odoo_key_of_a_reviewed_stack_after_its_tokens(self):
+        env = {"INFRA_STATE_TOKEN": "state", "INFRA_ALLOW_PROVIDER": "true", "INFRA_BROKER": "location"}
+        for change, revoked in [
+            ({"INFRA_STACKS": json.dumps([ODOO_STACK])}, True),
+            # The bootstrap handed nothing on; it may still have left a key.
+            ({"INFRA_STACKS": json.dumps([ODOO_STACK]), "INFRA_STATE_TOKEN": ""}, True),
+            ({"INFRA_STACKS": json.dumps([{"providers": []}])}, False),
+            ({"INFRA_ALLOW_PROVIDER": "false"}, False),
+        ]:
+            with (
+                self.subTest(change=change),
+                patch.dict(os.environ, env | change, clear=True),
+                patch.object(prepare.broker_client, "managed", return_value=self.location),
+                patch.object(prepare.broker_client, "revoke") as revoke,
+                patch.object(prepare.broker_client, "request", side_effect=Rejected("HTTP 502: odoo")) as request,
+            ):
+                if revoked:
+                    with self.assertRaisesRegex(Rejected, "expires within an hour"):
+                        prepare.revoke_tokens()
+                    self.assertEqual(request.call_args.args[:2], ("/v1/odoo-revoke", self.location))
+                else:
+                    prepare.revoke_tokens()
+                self.assertEqual(request.called, revoked)
+                self.assertEqual(revoke.called, bool((env | change)["INFRA_STATE_TOKEN"]))
 
     def test_revocation_ends_each_token_the_job_was_handed(self):
         for env, revoked in [

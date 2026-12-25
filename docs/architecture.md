@@ -24,7 +24,9 @@ that one repository when a grant names the calling job. See
 
 Every job except `report` starts by exchanging its GitHub OIDC token at the
 broker for a state-repository token and the age identities it may hold; there
-is no static bootstrap secret. A job reaches only a broker whose location the
+is no static bootstrap secret. For a reviewed `odoo` stack the broker also mints
+an [Odoo API key per job](broker.md#odoo-keys-per-job), through a server action
+that ships as a stateman module in `components/odoo`. A job reaches only a broker whose location the
 workflow release lists for the exact ref it was called at: `v2` lists the
 production broker and `v2-rc` the staging one, and each broker in turn admits
 only its own ref. Each tenant

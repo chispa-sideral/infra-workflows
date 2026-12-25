@@ -17,6 +17,8 @@ The broker itself holds no secret:
   state repository, in [`config/keys.json`](#tenant-key-registry).
 - One private Cloud Storage bucket records which job executions have already
   bootstrapped. There is no database.
+- A tenant's Odoo service password is in the broker's configuration, wrapped by
+  that tenant's KMS key.
 
 ## Endpoints
 
@@ -30,9 +32,10 @@ against GitHub's published keys, issuer, the broker's own audience, and the
 
 | Endpoint | Caller | Also required | Returns |
 | --- | --- | --- | --- |
-| `POST /v1/bootstrap` | A job of `infra.yml` | `job_workflow_ref` exactly the configured `workflow_ref`; `runner_environment` `github-hosted` unless the tenant opts in to self-hosted runners; `event_name` `push`, `workflow_dispatch`, `schedule` or `pull_request`; no environment, `machines-planner` or `machines-executor`; an unused `check_run_id` | `state_repository`, `config_commit`, `state_token`, `config_age_key`, and for the planner and executor `state_age_key` |
+| `POST /v1/bootstrap` | A job of `infra.yml` | `job_workflow_ref` exactly the configured `workflow_ref`; `runner_environment` `github-hosted` unless the tenant opts in to self-hosted runners; `event_name` `push`, `workflow_dispatch`, `schedule` or `pull_request`; no environment, `machines-planner` or `machines-executor`; an unused `check_run_id` | `state_repository`, `config_commit`, `state_token`, `config_age_key`, and for the planner and executor `state_age_key`; an [Odoo key](#odoo-keys-per-job) when asked |
 | `POST /v1/state-reader` | [`read-state`](../.github/actions/read-state/action.yml) in a consumer's own job | The job is not one of `infra.yml` | `state_repository` and a `state_token` with `contents: read`; no age identity |
 | `POST /v1/github-token` | [`github-token`](../.github/actions/github-token/action.yml) in a consumer's own job | The job is not one of `infra.yml`; the target repository's signed scope [grants](#tokens-for-another-repository) this job the requested permissions | `token`, an installation token for the one target repository with exactly the requested permissions |
+| `POST /v1/odoo-revoke` | The cleanup step of `plans-preview` and `apply` | Everything `/v1/bootstrap` requires of the job, and environment `machines-planner` or `machines-executor`; it may be called again | `revoked`, the number of [Odoo keys](#odoo-keys-per-job) of this job execution it deleted |
 
 `/v1/bootstrap` and `/v1/state-reader` release nothing unless the tenant's
 [key registry](#tenant-key-registry) lists the calling repository.
@@ -47,9 +50,12 @@ What `/v1/bootstrap` releases depends on the job's verified environment:
 | `plans-preview` (`machines-planner`) | `contents: read` | yes | yes | read, when asked |
 | `apply` (`machines-executor`, never a pull request) | `contents: write` | yes | yes | write, when asked |
 
-The request body is `{}` or `{"github_provider": true|false}`, and nothing
-else. `true` says the job's reviewed lockfile uses `integrations/github`; the
-workflow sends `false` otherwise. It cannot widen anything. The token is for
+The request body holds at most `"github_provider": true|false` and
+`"odoo": true|false`, and nothing else. The first says the job's reviewed
+lockfile uses `integrations/github`, the second that a reviewed stack has the
+adapter `odoo`; the workflow leaves `odoo` out otherwise, so jobs without such
+a stack also work with a broker older than Odoo keys. Neither can widen
+anything. The GitHub provider token is for
 the calling repository alone, never for the state repository, and carries
 `Secrets`, `Environments` and `Administration`, plus the
 [optional permissions](bootstrap.md#github-provider-optional-permissions) the
@@ -193,10 +199,76 @@ also mints `contents: read` tokens for the target and for its organization's
 state repositories. They never leave the broker, are not revoked, and expire
 within the hour.
 
+## Odoo keys per job
+
+A `plans-preview` or `apply` job with a reviewed `odoo`
+[stack](usage.md#the-odoo-user-of-a-stack) gets an Odoo API key that exists for
+that job only. The broker logs in to the tenant's Odoo with a service account
+and runs one server action there, which the tenant
+[deploys once](bootstrap.md#odoo-job-keys). The job never receives the service
+account's password.
+
+**Mint.** The key is minted inside `/v1/bootstrap`, so it takes the same
+one-time lease, and code that runs later in the job cannot obtain another. The
+broker:
+
+1. Takes the commit from the token's verified `sha`. For a `pull_request` that
+   is GitHub's test merge commit, which must have exactly two parents; the
+   second is the pull request's head, whose source the workflow runs.
+2. Reads `infra/scope.md` and its signature at that commit, with a
+   `contents: read` token of the Org Provider App, or of the State App when the
+   repository is the state repository itself.
+3. Verifies the signature against the tenant's `config/allowed_signers` and
+   applies the workflow's rules for a scope document. `repository`,
+   `repository_id`, `owner_id` and `ref` must be the job's own; for a
+   `pull_request`, `ref` is the base branch.
+4. Mints for the `odoo_user` that scope names. The request carries no user, host
+   or commit.
+
+It answers `odoo_url`, `odoo_database`, `odoo_login`, `odoo_api_key` and
+`odoo_source_sha`, the commit it read. The workflow refuses a key that is not
+for the reviewed commit and user.
+
+**Revoke.** The job's last step calls `/v1/odoo-revoke` with the body `{}`. The
+key is named after the verified `check_run_id`, so a job can end only its own
+key. The step runs whenever a reviewed stack is an `odoo` stack, also after a
+failed or cancelled bootstrap, because the broker may have minted a key whose
+answer never arrived.
+
+**When revocation does not happen.** A lost runner, an unreachable broker or
+Odoo, or a bootstrap that is cancelled and finishes minting after the cleanup
+leaves a key behind. It expires 50 minutes after it was minted, and a cron in
+Odoo runs every 10 minutes to delete expired keys and clear Odoo's credential
+cache. Odoo keeps accepting an expired or deleted key it has cached until that
+happens, so a key that is left behind stops working within an hour only while
+the cron runs on time. If the cron is disabled or fails, such a key can work
+until Odoo next clears that cache or restarts.
+
+**What a key allows:**
+
+- The consumer's reviewed resource definitions run beside the live key. Minting
+  keeps the permanent login from leaking; it does not contain harmful code that
+  passes review.
+- A preview's key can write, because Odoo keys have no read-only scope. The
+  source review runs first and the client is to refuse writes during a preview,
+  but Odoo does not enforce it.
+- Whoever may sign a scope chooses the Odoo user, an administrator included. An
+  older signed scope stays valid while its signer is listed, so whoever can
+  push a branch can propose one again; the source review sees the user it names.
+
+**Refusals.** Besides the categories of any bootstrap: `odoo` with `403` means
+the tenant has no Odoo settings, `provider` that it has no Org Provider App,
+`scope`, `context` and `signature` that the signed scope is not one this job can
+use, and `key` that the wrapped password is not for this tenant and host. With
+`502`, `odoo_login` means Odoo refused the service account and `odoo` that the
+action failed or answered something else, for example because the named user
+does not exist, is archived or is the service account itself. Odoo's own error
+text is never logged or returned; read it in Odoo's log.
+
 ## Configuration
 
 `BROKER_CONFIG` is one JSON value, set on the service. It contains identifiers
-and no secret, and the service does not start when it is invalid.
+and no secret in the clear, and the service does not start when it is invalid.
 
 ```json
 {
@@ -215,7 +287,14 @@ and no secret, and the service does not start when it is invalid.
         "client_id": "PROVIDER_APP_CLIENT_ID",
         "kms_key_version": "projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/PROVIDER_APP_KEY/cryptoKeyVersions/1"
       },
-      "self_hosted_runners": false
+      "self_hosted_runners": false,
+      "odoo": {
+        "url": "https://ODOO_HOST",
+        "database": "ODOO_DATABASE",
+        "login": "SERVICE_ACCOUNT_LOGIN",
+        "password": "BASE64_KMS_CIPHERTEXT",
+        "action_id": 123
+      }
     }
   }
 }
@@ -232,6 +311,27 @@ and no secret, and the service does not start when it is invalid.
 | `state_app` | The State App: installed only on the state repository, `Contents: Read & Write`. |
 | `provider_app` | Optional. The Org Provider App: installed on consumer repositories and on repositories that [grant tokens](#tokens-for-another-repository), never on the state repository. |
 | `self_hosted_runners` | Optional, default `false`. See [custom runners](bootstrap.md#5-optional-custom-runners). |
+| `odoo` | Optional. The tenant's Odoo for [job keys](#odoo-keys-per-job). `url` is an `https` origin without a path. `login` is the service account's, `action_id` the record ID of the deployed server action, and `password` the [wrapped password](#wrap-the-odoo-password). |
+
+### Wrap the Odoo password
+
+The plaintext is
+`{"purpose": "odoo", "url": "https://ODOO_HOST", "password": "..."}`, encrypted
+like an age identity with the tenant's `kms_key` and the additional
+authenticated data `<owner_id>:<state_repository>`. The broker refuses a
+plaintext whose `url` differs from the configured one, so the password is never
+sent to a host it was not wrapped for: after changing `url`, wrap it again.
+
+```sh
+printf '%s' "OWNER_ID:OWNER/infra-state" > aad
+read -rs ODOO_PASSWORD
+printf '%s' "$ODOO_PASSWORD" \
+  | jq -Rsc '{purpose: "odoo", url: "https://ODOO_HOST", password: .}' \
+  | gcloud kms encrypt --key TENANT_KEY --keyring RING --location LOCATION \
+      --additional-authenticated-data-file aad \
+      --plaintext-file - --ciphertext-file - | base64 -w0
+unset ODOO_PASSWORD
+```
 
 An owner entry selects the state repository and Apps. It admits no repository
 by itself; the key registry does.
@@ -472,7 +572,12 @@ the tests cannot:
   grants it checks that repository out, a job the scope does not name is
   answered `403 denied`, and the token no longer works after the job, so the
   token's `ref`, `event_name`, `workflow_ref` and `runner_environment` arrive
-  in the form the grant is matched against and the `node24` post step revokes.
+  in the form the grant is matched against and the `node24` post step revokes;
+- for a tenant with `odoo` settings, once a release has the `odoo` adapter: the
+  broker reaches Odoo over public HTTPS from Cloud Run, a pull request run and a
+  push run each get a key for the signed user, so the token's `sha` and
+  `base_ref` arrive in the form the broker reads, and Odoo refuses each key
+  after its job.
 
 Then commit the production digest under `refs/tags/v2` and move `v2`.
 
@@ -513,6 +618,10 @@ Then commit the production digest under `refs/tags/v2` and move `v2`.
   and `sops rotate --in-place`. Commit those files and the newly wrapped
   `config` entry of `config/keys.json` together, then rotate the credentials
   the files contain if the old identity is no longer trusted.
+- **The Odoo service password:** change it in Odoo, [wrap](#wrap-the-odoo-password)
+  the new one, replace `password` in `BROKER_CONFIG` and redeploy. Bootstraps of
+  jobs with an `odoo` stack fail in between, and a running job's key is then
+  left to its expiry.
 - **A GitHub App key:** generate a new private key for the App, import it as a
   new KMS key version, point `kms_key_version` at it, redeploy, then delete the
   old key at GitHub and destroy the old KMS key version.

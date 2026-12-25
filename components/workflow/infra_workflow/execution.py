@@ -171,6 +171,17 @@ class Executor:
         return {stack_id: self.snapshot.state(name) for stack_id, name in names.items() if name is not None}
 
     def _login(self, stack):
+        """The stack's provider logins and, for an `odoo` stack only, the key the broker minted for this job."""
+        credentials, use_oidc, files = self._provider_login(stack)
+        if stack["adapter"] != "odoo":
+            return credentials, use_oidc, files
+        require(self.env.get("INFRA_ODOO_LOGIN"), "this job holds no Odoo key")
+        key = json.loads(self.env["INFRA_ODOO_LOGIN"])
+        names = {*credentials, *files, *(name for _, values in files.values() for name in values)}
+        require(names.isdisjoint(key), "a provider profile of an odoo stack sets a variable of the job's Odoo key")
+        return credentials | key, use_oidc, files
+
+    def _provider_login(self, stack):
         if not stack["providers"]:
             return {}, False, {}
         payload = self.config.provider_payload(self.phase, self.executable, self.bootstrap.config_age_key)

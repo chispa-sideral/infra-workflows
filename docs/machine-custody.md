@@ -21,7 +21,9 @@ receives only what its verified identity allows:
   memory;
 - for `plans-preview` and `apply` of a consumer with a stack that uses
   `integrations/github`, a token of the Org Provider App for that one
-  repository.
+  repository;
+- for `plans-preview` and `apply` with an `odoo` stack, an Odoo API key of the
+  user the signed scope names, minted for that job execution.
 
 The broker derives the tenant from the token's `repository_owner_id` and
 `repository_id`, so a caller cannot name another state repository or signer
@@ -36,8 +38,10 @@ the job's later steps as step outputs, which each step receives through its own
 `env`. Nothing is written to `GITHUB_ENV`. Every returned token and age
 identity is registered for log masking and failure-detail redaction as soon as
 it arrives; the state repository's name and the config commit are not secret
-and stay readable. The job's last step asks GitHub to revoke the tokens, as a
-best effort: a token whose revocation fails expires within an hour.
+and stay readable. The job's last step asks GitHub to revoke the tokens and the
+broker to revoke the Odoo key, as a best effort: a token whose revocation fails
+expires within an hour, and an Odoo key
+[as its cron allows](broker.md#odoo-keys-per-job).
 
 The tokens are short-lived. The age identities are not: a job holds its
 identities for its own duration, but the same identity is released to later
@@ -104,6 +108,15 @@ broker's audience or the federation audience used to reach it. Prefer
 OpenTofu one token for one audience and never the request capability. Reviewed
 source and trusted runners remain assumptions: environment filtering is not an
 operating-system boundary between processes of the same user.
+
+**Odoo.** The long-lived Odoo login is the broker's service account. Its
+password is wrapped by the tenant's KMS key in the broker's configuration,
+unwrapped only inside the broker and sent only to the host it was wrapped for.
+A job receives a key of the user its signed scope names and can revoke only that
+key. The action in Odoo refuses every caller but the service account and never
+mints for that account, so a job's key cannot be used to mint another. The key
+goes to `odoo` stacks alone. What it does not protect against is listed under
+[Odoo keys per job](broker.md#odoo-keys-per-job).
 
 **Several stacks in one job.** Each [stack](adapters.md)'s process receives the
 logins of its own providers, its own project inputs and, for `opentofu`, a plan

@@ -16,7 +16,7 @@ applied, so a stack that needs another's new outputs gets them on the next run.
 | --- | --- |
 | Structure | The files a stack directory must and must not contain. The trust gate checks them before anything is reviewed or run. |
 | Tool | One pinned tool and its fixed preview, apply and output commands, installed only when a declared stack uses it. |
-| Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. |
+| Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. An `odoo` stack also receives [this job's Odoo key](#the-odoo-login). |
 | State | Optional encrypted state on the state repository's `state` branch. |
 | Outputs | Redacted effects for the scope gate and the report, an encrypted saved plan, nonsensitive outputs and, for `opentofu`, [exports](usage.md#exported-sensitive-outputs). |
 
@@ -44,6 +44,18 @@ The root uses the default local backend; the workflow supplies and publishes
 workflow follows them from every `opentofu` stack and reviews them. Keep them
 and other inputs under `infra/` when a change to them should trigger
 infrastructure review.
+
+## The `odoo` login
+
+The `odoo` adapter itself is not in this release. The workflow already gives a
+stack with adapter `odoo` its login: `ODOO_URL`, `ODOO_DB`, `ODOO_USERNAME` and
+`ODOO_PASSWORD`, where the password is the API key the broker
+[minted for this job](broker.md#odoo-keys-per-job). Every `odoo` stack of the
+job receives the same key and no other stack receives it. A provider profile of
+an `odoo` stack that sets one of these variables fails the job.
+
+An adapter must not write a login into its preview, outputs or resources: those
+become artifacts, and masking covers only logs and failure detail.
 
 ## Shared vs. consumer-owned providers
 

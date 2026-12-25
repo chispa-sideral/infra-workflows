@@ -7,11 +7,14 @@ side fails here. Google, GitHub and the Actions token endpoint are faked at each
 what each request must look like is asserted in the components' own tests, not again here.
 
 The `github-token` action is a client too: its own code runs in `node` and its requests reach the
-same broker through a loopback relay. Two more things both sides must agree on are held here: the
-verdict on a signed scope document, and the broker locations a release trusts.
+same broker through a loopback relay. The Odoo action the broker calls ships as a stateman module:
+its own Python runs here against a small stand-in for Odoo's `env`. Two more things both sides must
+agree on are held here: the verdict on a signed scope document, and the broker locations a release
+trusts.
 """
 
 import base64
+import datetime
 from email.message import Message
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +29,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -37,7 +41,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 import yaml
 
-from infra_broker import auth, cloud, grants, service
+from infra_broker import auth, cloud, grants, odoo, service
 from infra_workflow import broker_client, providers, runtime, signed_scope
 from infra_workflow.contracts import Rejected
 
@@ -66,6 +70,16 @@ TARGET_COMMIT, TARGET_INFRA = "a" * 40, "b" * 40
 CALLER_WORKFLOW = REPOSITORY + "/.github/workflows/release.yml@refs/heads/main"
 ROOT = Path(__file__).resolve().parents[2]
 ACTION = ROOT / ".github/actions/github-token"
+# The caller's own Odoo: the broker's service user, the user its signed scope names, and another one.
+ODOO_URL, ODOO_ACTION, SERVICE, ERP = (
+    "https://odoo.example.invalid",
+    89,
+    "broker@example.invalid",
+    "erp@example.invalid",
+)
+ODOO_USERS = {6: SERVICE, 7: ERP, 8: "other@example.invalid"}
+ODOO_STACK = {"id": "erp", "adapter": "odoo", "path": "infra/erp", "odoo_user": ERP}
+MERGE, HEAD, HEAD_INFRA = "1" * 40, "2" * 40, "3" * 40
 # Read before any test replaces it: the broker locations this release really trusts.
 RELEASE_TRUST = frozenset().union(*broker_client.TRUSTED_BROKERS.values())
 LOCATION = json.dumps(
@@ -93,6 +107,138 @@ def b64url(data):
 
 def blob_id(raw):
     return hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+
+
+def tree_entry(name, raw):
+    return {"path": name, "mode": "100644", "type": "blob", "size": len(raw), "sha": blob_id(raw)}
+
+
+def tree(*entries):
+    return {"truncated": False, "tree": list(entries)}
+
+
+def blob(raw):
+    return {"encoding": "base64", "content": base64.encodebytes(raw).decode()}
+
+
+def signer(area):
+    """A new scope signer: the `allowed_signers` bytes that admit it, and its signature over a document."""
+    key = Path(area) / "signer"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    command = ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "infra-workflows-scope"]
+    signers = b'owner namespaces="infra-workflows-scope" ' + key.with_suffix(".pub").read_bytes()
+    return signers, lambda raw: subprocess.run(command, input=raw, capture_output=True, check=True).stdout
+
+
+def job_keys_module():
+    """The code of the shipped action and cron, as stateman would deploy them for broker user 6."""
+    script = """
+    import { registerHooks } from 'node:module';
+    const stub = 'export const lookup = (model, domain) => ({ model, domain });'
+      + 'export const resource = (model, id, values) => ({ model, id, ...values });';
+    const url = 'data:text/javascript,' + encodeURIComponent(stub);
+    registerHooks({
+      resolve: (name, context, next) =>
+        name === '@godoo-dev/stateman' ? { url, shortCircuit: true } : next(name, context),
+    });
+    const { jobKeys } = await import(process.argv[1]);
+    console.log(JSON.stringify(jobKeys({ brokerUserId: 6 })));
+    """
+    module = (ROOT / "components/odoo/job-keys.mjs").as_uri()
+    command = ["node", "--input-type=module", "-e", script, module]
+    action, cron = json.loads(subprocess.check_output(command, text=True, timeout=60))
+    return action, cron
+
+
+class OdooRows(list):
+    """A recordset of the stand-in: a list of rows of one table."""
+
+    def __init__(self, rows, table):
+        super().__init__(rows)
+        self.table = table
+
+    @property
+    def id(self):
+        (row,) = self
+        return row["id"]
+
+    def unlink(self):
+        for row in list(self):
+            self.table.remove(row)
+
+
+class OdooEnvironment(dict):
+    """`env`: the models by name, with the caller's `uid`, `context` and `registry` as attributes."""
+
+
+def odoo_model(table, user):
+    """The few ORM calls the action and the cron make, for one environment user."""
+
+    def search(domain):
+        compare = {
+            "=": lambda left, right: left == right,
+            "<": lambda left, right: left < right,
+            "=like": lambda left, right: left.startswith(right.removesuffix("%")),
+        }
+        rows = (row for row in table if all(compare[op](row[name], value) for name, op, value in domain))
+        return OdooRows(rows, table)
+
+    def generate(scope, name, expiration_date):
+        key = f"odoo-api-key-{len(table):027d}"
+        row = {"id": len(table), "name": name, "scope": scope, "user_id": user, "key": key}
+        table.append(row | {"expiration_date": expiration_date})
+        return key
+
+    return SimpleNamespace(
+        sudo=lambda: odoo_model(table, user),
+        with_user=lambda rows: odoo_model(table, rows.id),
+        search=search,
+        _generate=generate,
+    )
+
+
+class Odoo:
+    """Odoo's JSON-RPC endpoint with the shipped action installed."""
+
+    def __init__(self):
+        self.action, self.cron = job_keys_module()
+        self.users = [{"id": user, "login": login} for user, login in ODOO_USERS.items()]
+        self.keys, self.cleared = [], 0
+
+    def login(self, user, secret):
+        password = user == 6 and secret == "service-password"
+        return password or any(row["user_id"] == user and row["key"] == secret for row in self.keys)
+
+    def run(self, code, user, context):
+        def clear_cache():
+            self.cleared += 1
+
+        env = OdooEnvironment(
+            {"res.users": odoo_model(self.users, user), "res.users.apikeys": odoo_model(self.keys, user)}
+        )
+        vars(env).update(uid=user, context=context, registry=SimpleNamespace(clear_cache=clear_cache))
+        scope = {"env": env, "datetime": datetime, "UserError": RuntimeError}
+        exec(code, scope)
+        return scope.get("action", False)
+
+    def answer(self, body):
+        """What Odoo answers: a failure is a `200` with an `error` that quotes the request."""
+        params = json.loads(json.dumps(body["params"]))
+        arguments = params["args"]
+        if params["method"] == "authenticate":
+            _, login, secret, _ = arguments
+            user = next(row["id"] for row in self.users if row["login"] == login)
+            return {"result": user if self.login(user, secret) else False}
+        _, user, secret, model, method, records, options = arguments
+        try:
+            assert self.login(user, secret) and (model, method, records) == (
+                "ir.actions.server",
+                "run",
+                [[ODOO_ACTION]],
+            )
+            return {"result": self.run(self.action["code"], user, options["context"])}
+        except (AssertionError, RuntimeError):
+            return {"error": {"message": "Odoo Server Error", "data": {"debug": json.dumps(params)}}}
 
 
 def scope_document(**changes):
@@ -134,16 +280,24 @@ class World:
         self.wrapped = {
             "wrapped-config": {"purpose": "config", "age_key": self.config_identity},
             "wrapped-state": {"purpose": "state", "repository_id": REPOSITORY_ID, "age_key": self.state_identity},
+            "wrappedOdoo": {"purpose": "odoo", "url": ODOO_URL, "password": "service-password"},
         }
         registry = {"config": "wrapped-config", "repositories": {REPOSITORY_ID: "wrapped-state"}}
         self.registry = json.dumps(registry).encode()
         self.leases, self.tokens, self.job, self.revoked = set(), {}, {}, []
-        self.files = {}
+        self.files, self.odoo = {}, None
         tenant = {
             "state_repository": STATE_REPOSITORY,
             "kms_key": KMS_KEY,
             "state_app": {"client_id": "IvState", "kms_key_version": KMS_KEY + "/cryptoKeyVersions/1"},
             "provider_app": {"client_id": "IvProvider", "kms_key_version": KMS_KEY + "/cryptoKeyVersions/2"},
+            "odoo": {
+                "url": ODOO_URL,
+                "database": "example",
+                "login": SERVICE,
+                "password": "wrappedOdoo",
+                "action_id": ODOO_ACTION,
+            },
         }
         configuration = {
             "audience": "broker-audience",
@@ -241,6 +395,8 @@ class World:
             bound = body["additionalAuthenticatedData"] == b64(f"{OWNER}:{STATE_REPOSITORY}".encode())
             plaintext = json.dumps(self.wrapped[body["ciphertext"]]).encode()
             return (200, json.dumps({"plaintext": b64(plaintext)}).encode()) if bound else (400, b"")
+        if url == ODOO_URL + "/jsonrpc" and self.odoo is not None:
+            return 200, json.dumps({"jsonrpc": "2.0", "id": body["id"]} | self.odoo.answer(body)).encode()
         return self.github(method, url.removeprefix(cloud.GITHUB), body)
 
     def github(self, method, path, body):
@@ -285,15 +441,6 @@ class World:
 
     def publish(self, scope, signature, signers):
         """Put a signed scope on the target's default branch and its signers in the target's state repository."""
-        entry = lambda name, raw: {  # noqa: E731
-            "path": name,
-            "mode": "100644",
-            "type": "blob",
-            "size": len(raw),
-            "sha": blob_id(raw),
-        }
-        blob = lambda raw: {"encoding": "base64", "content": base64.encodebytes(raw).decode()}  # noqa: E731
-        tree = lambda *entries: {"truncated": False, "tree": list(entries)}  # noqa: E731
         git, state = f"repos/{TARGET}/git/", f"repos/{TARGET_STATE}/git/"
         self.files = {
             f"repos/{TARGET}": {
@@ -306,13 +453,28 @@ class World:
             git + "trees/" + TARGET_COMMIT: tree(
                 {"path": "infra", "mode": "040000", "type": "tree", "sha": TARGET_INFRA}
             ),
-            git + "trees/" + TARGET_INFRA: tree(entry("scope.md", scope), entry("scope.md.sig", signature)),
+            git + "trees/" + TARGET_INFRA: tree(tree_entry("scope.md", scope), tree_entry("scope.md.sig", signature)),
             git + "blobs/" + blob_id(scope): blob(scope),
             git + "blobs/" + blob_id(signature): blob(signature),
             state + "ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": COMMIT}},
             state + "trees/" + COMMIT: tree({"path": "config", "mode": "040000", "type": "tree", "sha": CONFIG_TREE}),
-            state + "trees/" + CONFIG_TREE: tree(entry("allowed_signers", signers)),
+            state + "trees/" + CONFIG_TREE: tree(tree_entry("allowed_signers", signers)),
             state + "blobs/" + blob_id(signers): blob(signers),
+        }
+
+    def propose(self, scope, signature, signers):
+        """Put a signed scope on the head of the caller's own pull request, whose merge commit the job runs at."""
+        git, state = f"repos/{REPOSITORY}/git/", f"repos/{STATE_REPOSITORY}/git/"
+        config = [tree_entry("allowed_signers", signers), tree_entry("keys.json", self.registry)]
+        self.files = {
+            git + "commits/" + MERGE: {"sha": MERGE, "parents": [{"sha": "4" * 40}, {"sha": HEAD}]},
+            git + "trees/" + HEAD: tree({"path": "infra", "mode": "040000", "type": "tree", "sha": HEAD_INFRA}),
+            git + "trees/" + HEAD_INFRA: tree(tree_entry("scope.md", scope), tree_entry("scope.md.sig", signature)),
+            git + "blobs/" + blob_id(scope): blob(scope),
+            git + "blobs/" + blob_id(signature): blob(signature),
+            state + "trees/" + CONFIG_TREE: tree(*config),
+            state + "blobs/" + blob_id(signers): blob(signers),
+            state + "blobs/" + blob_id(self.registry): blob(self.registry),
         }
 
 
@@ -339,21 +501,27 @@ def relay(world):
     return ThreadingHTTPServer(("127.0.0.1", 0), type("Relay", (BaseHTTPRequestHandler,), methods))
 
 
+def connect(test, world):
+    """Join the workflow's transport to the broker and the broker's to the faked world."""
+    digest = hashlib.sha256(LOCATION.encode()).hexdigest()
+    for target, name, replacement in [
+        (broker_client, "TRUSTED_BROKERS", {"refs/tags/v2": frozenset({digest})}),
+        (broker_client, "build_opener", world.opener),
+        (providers, "build_opener", world.opener),
+        (auth, "fetch", world.upstream),
+        (cloud, "fetch", world.upstream),
+        (odoo, "fetch", world.upstream),
+    ]:
+        test.enterContext(patch.object(target, name, replacement))
+    test.enterContext(patch("builtins.print"))
+
+
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
 class BrokerWireTests(unittest.TestCase):
     def setUp(self):
         self.world = World()
         self.area = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        digest = broker_client.hashlib.sha256(LOCATION.encode()).hexdigest()
-        for target, name, replacement in [
-            (broker_client, "TRUSTED_BROKERS", {"refs/tags/v2": frozenset({digest})}),
-            (broker_client, "build_opener", self.world.opener),
-            (providers, "build_opener", self.world.opener),
-            (auth, "fetch", self.world.upstream),
-            (cloud, "fetch", self.world.upstream),
-        ]:
-            self.enterContext(patch.object(target, name, replacement))
-        self.enterContext(patch("builtins.print"))
+        connect(self, self.world)
 
     def bootstrap(self, **job):
         """Run the job's bootstrap step as the workflow does and return its step outputs."""
@@ -418,18 +586,125 @@ class BrokerWireTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
+class OdooKeyTests(unittest.TestCase):
+    """One job's Odoo key, from the reviewed stack through the broker to the shipped action and back."""
+
+    def setUp(self):
+        self.world = World()
+        self.world.odoo = self.odoo = Odoo()
+        self.outputs = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outputs"
+        signers, sign = signer(self.outputs.parent)
+        own = {"repository": REPOSITORY, "repository_id": REPOSITORY_ID, "owner_id": OWNER}
+        raw = scope_document(**own, grants=None, stacks=[ODOO_STACK])
+        self.world.propose(raw, sign(raw), signers)
+        connect(self, self.world)
+
+    def step(self, operation, check="9001", **env):
+        """Run the job's bootstrap or cleanup step as the workflow does; returns its outputs."""
+        self.world.job = {
+            "job_workflow_ref": WORKFLOW_REF,
+            "event_name": "pull_request",
+            "environment": "machines-planner",
+            "check_run_id": check,
+            "ref": "refs/pull/7/merge",
+            "base_ref": "main",
+            "sha": MERGE,
+        }
+        self.outputs.write_text("")
+        environment = REQUEST | {
+            "INFRA_BROKER": LOCATION,
+            "INFRA_WORKFLOW_REF": WORKFLOW_REF,
+            "INFRA_ALLOW_PROVIDER": "true",
+            "INFRA_STACKS": json.dumps([ODOO_STACK | {"providers": []}]),
+            "INFRA_SOURCE_SHA": HEAD,
+            "GITHUB_OUTPUT": str(self.outputs),
+        }
+        with patch.dict(os.environ, environment | env, clear=True):
+            operation()
+        return dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
+
+    def names(self):
+        return [row["name"] for row in self.odoo.keys]
+
+    def test_a_job_receives_a_key_of_the_signed_user_and_its_cleanup_ends_that_key_alone(self):
+        login = json.loads(self.step(prepare.prepare_bootstrap)["odoo-login"])
+        (key,) = self.odoo.keys
+        self.assertEqual(
+            login, {"ODOO_URL": ODOO_URL, "ODOO_DB": "example", "ODOO_USERNAME": ERP, "ODOO_PASSWORD": key["key"]}
+        )
+        self.assertEqual((key["user_id"], key["scope"]), (7, None))
+        self.assertTrue(key["name"].endswith(" 9001"))
+        remaining = key["expiration_date"] - datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+        # Longer than the longest managed job; with the cron's interval at most an hour.
+        self.assertGreater(remaining, datetime.timedelta(minutes=45))
+        self.assertEqual((self.odoo.cron["interval_type"], self.odoo.cron["active"]), ("minutes", True))
+        self.assertLessEqual(
+            remaining + datetime.timedelta(minutes=self.odoo.cron["interval_number"]), datetime.timedelta(hours=1)
+        )
+        self.step(prepare.prepare_bootstrap, check="90010")
+        self.step(prepare.revoke_tokens)
+        self.assertEqual([name.split()[-1] for name in self.names()], ["90010"])
+        self.assertEqual(self.odoo.cleared, 1)
+        # A second cleanup finds nothing and is no failure.
+        self.step(prepare.revoke_tokens)
+
+    def test_a_key_whose_answer_was_lost_is_revoked_and_one_minted_after_the_cleanup_is_left_to_the_cron(self):
+        deliver = self.world.open
+
+        def lose(request, timeout=None):
+            answer = deliver(request, timeout)
+            if request.full_url.endswith("/v1/bootstrap"):
+                raise TimeoutError
+            return answer
+
+        with patch.object(self.world, "open", lose), self.assertRaisesRegex(Rejected, "broker login failed"):
+            self.step(prepare.prepare_bootstrap)
+        self.assertEqual(len(self.odoo.keys), 1)
+        self.step(prepare.revoke_tokens)
+        self.assertEqual(self.odoo.keys, [])
+
+        self.step(prepare.revoke_tokens, check="9002")
+        self.step(prepare.prepare_bootstrap, check="9002")
+        self.step(prepare.prepare_bootstrap, check="9003")
+        past = datetime.datetime(2000, 1, 1)
+        self.odoo.keys[0]["expiration_date"] = past
+        self.odoo.keys.append(
+            {"id": 99, "name": "someone's own key", "user_id": 7, "key": "x", "expiration_date": past}
+        )
+        cleared = self.odoo.cleared
+        for _ in range(2):
+            self.odoo.run(self.odoo.cron["code"], 1, {})
+        self.assertEqual([name.split()[-1] for name in self.names()], ["9003", "key"])
+        # Every run, because Odoo's own cleanup may have deleted the row without clearing its cache.
+        self.assertEqual(self.odoo.cleared, cleared + 2)
+
+    def test_the_action_serves_the_broker_alone_and_never_mints_for_the_broker_itself(self):
+        settings = self.world.broker.config["tenants"][OWNER]["odoo"]
+        key = odoo.mint(settings, "service-password", "1", ERP)
+        for name, (login, secret, user) in {
+            "a job with its key": (ERP, key, "other@example.invalid"),
+            "the broker's own user": (SERVICE, "service-password", SERVICE),
+            "an unknown user": (SERVICE, "service-password", "nobody"),
+        }.items():
+            with self.subTest(name), self.assertRaises(odoo.Denied) as denied:
+                odoo.mint(settings | {"login": login}, secret, "2", user)
+            self.assertEqual(denied.exception.category, "odoo")
+        for check in ("", "1%", "1' or", "٣"):
+            with self.subTest(check=check), self.assertRaises(odoo.Denied):
+                odoo.revoke(settings, "service-password", check)
+        self.assertEqual([row["key"] for row in self.odoo.keys], [key])
+
+
+@unittest.skipUnless(shutil.which("age-keygen"), "age required")
 class GithubTokenActionTests(unittest.TestCase):
     """The `github-token` action's own code, in `node`, against the broker."""
 
     def setUp(self):
         self.world = World()
         self.area = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        key = self.area / "signer"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-        signers = b'owner namespaces="infra-workflows-scope" ' + key.with_suffix(".pub").read_bytes()
+        signers, sign = signer(self.area)
         scope = scope_document()
-        sign = ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "infra-workflows-scope"]
-        self.world.publish(scope, subprocess.run(sign, input=scope, capture_output=True, check=True).stdout, signers)
+        self.world.publish(scope, sign(scope), signers)
         for target in (auth, cloud):
             self.enterContext(patch.object(target, "fetch", self.world.upstream))
         server = relay(self.world)
@@ -521,6 +796,10 @@ class SharedRuleTests(unittest.TestCase):
                     {"id": "erp-2", "adapter": "vendor.tool-x", "path": "infra/erp/prod.eu"},
                 ]
             },
+            "odoo stacks of one user": {
+                "stacks": [stack, ODOO_STACK, ODOO_STACK | {"id": "erp-2", "path": "infra/erp-2", "providers": ["a/b"]}]
+            },
+            "a plain odoo login": {"stacks": [ODOO_STACK | {"odoo_user": "Admin"}]},
             "sixteen stacks": {"stacks": [stack | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(16)]},
         }
         refused = {
@@ -572,6 +851,15 @@ class SharedRuleTests(unittest.TestCase):
             "too many stacks": {"stacks": [stack | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(17)]},
             "unknown stack field": {"stacks": [stack | {"command": "make"}]},
             "missing stack field": {"stacks": [{name: value for name, value in stack.items() if name != "adapter"}]},
+            "odoo stack without a user": {"stacks": [stack | {"adapter": "odoo"}]},
+            "another adapter with a user": {"stacks": [stack | {"odoo_user": ERP}]},
+            "odoo stacks of two users": {
+                "stacks": [ODOO_STACK, ODOO_STACK | {"id": "erp-2", "path": "infra/erp-2", "odoo_user": "Admin"}]
+            },
+            **{
+                f"odoo user {value!r}": {"stacks": [ODOO_STACK | {"odoo_user": value}]}
+                for value in ["", " admin", "a b", "admin\n", "%", "a" * 129, 7, None, [ERP]]
+            },
             "repeated stack id": {"stacks": [stack, stack | {"path": "infra/other"}]},
             "repeated stack path": {"stacks": [stack, stack | {"id": "other"}]},
             **{

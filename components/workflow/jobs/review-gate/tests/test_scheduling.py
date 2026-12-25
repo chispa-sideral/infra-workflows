@@ -260,10 +260,17 @@ class SchedulingTests(unittest.TestCase):
                 self.assertEqual(
                     (revoke["uses"], revoke["if"]), ("$/components/workflow/jobs/github-provider", "always()")
                 )
-                self.assertEqual(revoke["with"], {"revoke": "true"})
+                # Only the jobs that may hold a stack's login ask the broker again, to end an Odoo key.
+                operation = name in {"plans-preview", "apply"}
+                self.assertEqual(revoke["with"], {"revoke": "true"} | ({"allow-provider": "true"} if operation else {}))
                 self.assertTrue(revoke["continue-on-error"])
                 self.assertEqual(revoke["env"]["INFRA_STATE_TOKEN"], "${{ steps.github-provider.outputs.state-token }}")
-                self.assertNotIn("INFRA_BROKER", revoke["env"])
+                location = {name: revoke["env"].get(name) for name in logins[0]["env"]}
+                self.assertEqual(location, logins[0]["env"] if operation else dict.fromkeys(location))
+                odoo = [s for s in job["steps"] if "INFRA_ODOO_LOGIN" in s.get("env", {})]
+                self.assertEqual([s["id"] for s in odoo], [name.removeprefix("plans-")] if operation else [])
+                for step in odoo:
+                    self.assertEqual(step["env"]["INFRA_ODOO_LOGIN"], "${{ steps.github-provider.outputs.odoo-login }}")
         action = yaml.load(
             (root / "components/workflow/jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader
         )

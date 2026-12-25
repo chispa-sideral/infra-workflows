@@ -27,6 +27,8 @@ STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
+# The Odoo login that an `odoo` stack runs as. The broker reads it from the signed scope itself.
+ODOO_USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+@-]{0,127}")
 # `grants` lets named jobs of other repositories ask the broker for a token of this one. The
 # workflow only validates the field; the broker reads and enforces it (docs/broker.md).
 GRANT_FIELDS = {
@@ -97,7 +99,7 @@ def parse_stacks(stacks):
     for stack in stacks:
         require(
             isinstance(stack, dict)
-            and {"id", "adapter", "path"} <= set(stack) <= {"id", "adapter", "path", "providers"},
+            and {"id", "adapter", "path"} <= set(stack) <= {"id", "adapter", "path", "providers", "odoo_user"},
             "invalid scope stack fields",
         )
         for name, pattern in (("id", STACK_ID), ("adapter", STACK_ADAPTER), ("path", STACK_PATH)):
@@ -106,8 +108,18 @@ def parse_stacks(stacks):
             "providers" not in stack or _distinct_strings(stack["providers"], PROVIDER_KEY.fullmatch),
             "invalid scope stack providers; list distinct lowercase namespace/name keys",
         )
+        require(
+            ("odoo_user" in stack) == (stack["adapter"] == "odoo"),
+            "an odoo scope stack names its odoo_user, and no other stack does",
+        )
+        user = stack.get("odoo_user", "unused")
+        require(isinstance(user, str) and ODOO_USER.fullmatch(user), "invalid scope stack odoo_user")
     for name in ("id", "path"):
         require(len({stack[name] for stack in stacks}) == len(stacks), f"duplicate scope stack {name}")
+    require(
+        len({stack["odoo_user"] for stack in stacks if "odoo_user" in stack}) <= 1,
+        "every odoo scope stack must name the same odoo_user, because a job has one Odoo key",
+    )
     return stacks
 
 

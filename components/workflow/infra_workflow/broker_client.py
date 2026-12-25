@@ -35,7 +35,14 @@ PROVIDER = re.compile(r"projects/[0-9]+/locations/global/workloadIdentityPools/[
 SERVICE_ACCOUNT = re.compile(r"[a-z0-9-]+@[a-z0-9.-]+\.iam\.gserviceaccount\.com")
 STS = "https://sts.googleapis.com/v1/token"
 IAM_CREDENTIALS = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
-CREDENTIALS = ("state_token", "config_age_key", "state_age_key", "previous_state_age_key", "github_provider_token")
+CREDENTIALS = (
+    "state_token",
+    "config_age_key",
+    "state_age_key",
+    "previous_state_age_key",
+    "github_provider_token",
+    "odoo_api_key",
+)
 UNAVAILABLE = "broker login failed"
 
 
@@ -128,7 +135,7 @@ def post(url, headers, body):
     return payload
 
 
-def call(path, broker, env, body):
+def request(path, broker, env, body):
     """One broker request: Google admits the caller at the edge, the broker verifies the raw job token."""
     url, bearer = env.get("ACTIONS_ID_TOKEN_REQUEST_URL"), env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
     require(url and bearer, "GitHub OIDC capability required for the broker; grant id-token: write to the job")
@@ -151,7 +158,12 @@ def call(path, broker, env, body):
     require(valid_value(identity), UNAVAILABLE)
     redaction.protect(identity)
     headers = {"Authorization": "Bearer " + identity, "X-GitHub-OIDC-Token": fetch_token(url, bearer, broker.audience)}
-    grant = post(broker.url + path, headers, body)
+    return post(broker.url + path, headers, body)
+
+
+def call(path, broker, env, body):
+    """Request this job's credentials."""
+    grant = request(path, broker, env, body)
     # Registered before anything else looks at the answer, so no later failure can print one.
     for name in CREDENTIALS:
         redaction.protect(grant.get(name))
@@ -161,6 +173,17 @@ def call(path, broker, env, body):
         UNAVAILABLE,
     )
     return grant
+
+
+def revoke_odoo_key(broker, env):
+    """End this job's Odoo key. The broker names the key after the verified job, so nothing identifies it here."""
+    try:
+        answer = request("/v1/odoo-revoke", broker, env, {})
+        require(set(answer) == {"revoked"} and type(answer["revoked"]) is int, UNAVAILABLE)
+    except Rejected as error:
+        raise Rejected(
+            f"the job's Odoo key could not be revoked now ({error}); it expires within an hour of its issue"
+        ) from None
 
 
 def revoke(token):

@@ -2,7 +2,7 @@ name: Broker bootstrap
 description: Exchange this job's GitHub OIDC identity at the broker for its state, key and provider credentials
 inputs:
   allow-provider:
-    description: Whether this job asks for a consumer-repo integrations/github token when a reviewed stack uses one
+    description: Whether this job asks for, or revokes, the brokered login of a reviewed stack (GitHub provider token, Odoo key)
     default: 'false'
   prepare-tailscale:
     description: Load pinned Tailscale settings for preview or apply
@@ -11,7 +11,7 @@ inputs:
     description: Require and select the configured exit node
     default: 'false'
   revoke:
-    description: Instead of bootstrapping, revoke the tokens in INFRA_STATE_TOKEN and INFRA_GITHUB_PROVIDER_TOKEN
+    description: Instead of bootstrapping, revoke the tokens in INFRA_STATE_TOKEN and INFRA_GITHUB_PROVIDER_TOKEN and the job's Odoo key
     default: 'false'
 outputs:
   state-token:
@@ -20,6 +20,9 @@ outputs:
   token:
     description: GitHub provider login for this job, empty when none was released
     value: ${{ steps.bootstrap.outputs.token }}
+  odoo-login:
+    description: ODOO_* variables with this job's Odoo API key as JSON, empty when no reviewed stack uses one
+    value: ${{ steps.bootstrap.outputs.odoo-login }}
   bootstrap:
     description: State repository, pinned config commit and age identities released to this job
     value: ${{ steps.bootstrap.outputs.bootstrap }}
@@ -59,4 +62,6 @@ runs:
     # The broker's tokens would otherwise stay valid for an hour after the job.
     - if: inputs.revoke == 'true'
       shell: bash
+      env:
+        INFRA_ALLOW_PROVIDER: ${{ inputs.allow-provider }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" revoke

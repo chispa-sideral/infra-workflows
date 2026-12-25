@@ -37,6 +37,13 @@ project-exclusive secret inputs and project-only provider logins; see the
 [Credentials and state encryption](../machine-custody.md) describes state
 custody.
 
+An `odoo` stack has no stored login at all. Its signed scope names an
+[Odoo user](../usage.md#the-odoo-user-of-a-stack), and each preview and apply
+job gets an API key of that user that is revoked when the job ends. Three
+limits remain: the reviewed resource definitions run beside the live key, a
+preview's key can write in Odoo, and whoever may sign the scope chooses the
+user. See [Odoo keys per job](../broker.md#odoo-keys-per-job).
+
 For workload federation, declare the project's workload identity and its
 permissions with the native provider in `infra/`. When the operator configures
 an `oidc` profile for that provider in the state repository's phase file, the

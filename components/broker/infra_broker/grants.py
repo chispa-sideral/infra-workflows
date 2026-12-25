@@ -1,8 +1,8 @@
-"""Inbound grants: a target repository's signed `infra/scope.md`, verified, parsed and matched.
+"""A repository's signed `infra/scope.md`: verified, parsed, and read for its grants or its Odoo user.
 
 Every rule here mirrors the workflow's `signed_scope`. The two components share no code, so the
 contract suite runs one corpus of documents through both and requires the same verdict: a
-document the workflow refuses grants nothing.
+document the workflow refuses grants nothing and names no user.
 """
 
 from pathlib import Path
@@ -35,6 +35,7 @@ STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
+ODOO_USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+@-]{0,127}")
 
 GRANT_FIELDS = {
     "caller_owner_id",
@@ -173,12 +174,17 @@ def valid_grant(grant):
 def valid_stack(stack):
     return (
         isinstance(stack, dict)
-        and {"id", "adapter", "path"} <= set(stack) <= {"id", "adapter", "path", "providers"}
+        and {"id", "adapter", "path"} <= set(stack) <= {"id", "adapter", "path", "providers", "odoo_user"}
         and all(
             isinstance(stack[name], str) and bool(pattern.fullmatch(stack[name]))
             for name, pattern in (("id", STACK_ID), ("adapter", STACK_ADAPTER), ("path", STACK_PATH))
         )
         and ("providers" not in stack or strings(stack["providers"], PROVIDER_KEY.fullmatch))
+        and ("odoo_user" in stack) == (stack["adapter"] == "odoo")
+        and (
+            "odoo_user" not in stack
+            or (isinstance(stack["odoo_user"], str) and bool(ODOO_USER.fullmatch(stack["odoo_user"])))
+        )
     )
 
 
@@ -188,6 +194,8 @@ def valid_stacks(stacks):
         and 1 <= len(stacks) <= 16
         and all(valid_stack(stack) for stack in stacks)
         and all(len({stack[name] for stack in stacks}) == len(stacks) for name in ("id", "path"))
+        # A job execution has one Odoo key, whichever stacks use it.
+        and len({stack["odoo_user"] for stack in stacks if "odoo_user" in stack}) <= 1
     )
 
 
@@ -275,6 +283,13 @@ def scope(files, allowed_signers, expected):
     raw, signature = files
     signed(raw, signature, allowed_signers)
     return document(raw, expected)
+
+
+def odoo_user(header):
+    """The one Odoo user the `odoo` stacks of a verified scope run as."""
+    users = [stack["odoo_user"] for stack in header.get("stacks", []) if "odoo_user" in stack]
+    need(users, "scope")
+    return users[0]
 
 
 def covers(grant, claims, permissions):

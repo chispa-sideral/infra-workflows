@@ -76,8 +76,9 @@ class FakeCloud:
             raise Denied(502, "upstream")
         return f"{app['client_id']}:{repository}:{json.dumps(permissions, sort_keys=True)}"
 
-    def config_files(self, token, repository):
+    def config_files(self, token, repository, names):
         self.calls.append(("config", token, repository))
+        assert names == ("keys.json", "settings.json")
         files = {"keys.json": json.dumps(self.registry).encode()}
         if self.settings is not None:
             files["settings.json"] = json.dumps(self.settings).encode()

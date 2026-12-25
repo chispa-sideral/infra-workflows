@@ -91,6 +91,8 @@ def protect_process_secrets(env):
         protect_tree(json.loads(env.get("INFRA_PROJECT_INPUTS") or "{}"))
     except ValueError:
         protect(env.get("INFRA_PROJECT_INPUTS"), mask=False)
+    if env.get("INFRA_ODOO_LOGIN"):
+        protect_credentials(json.loads(env["INFRA_ODOO_LOGIN"]))
     sys.stdout.flush()
 
 
