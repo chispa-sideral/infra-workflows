@@ -56,7 +56,7 @@ remoting (PSRP).
 | Usual beside them | `group_vars/`, `host_vars/`, `roles/` |
 | Refused at any depth | `ansible.cfg`; directories named `collections`, `library`, `module_utils` or ending in `plugins`; executable files; Ansible Vault data; YAML that does not parse; a `check_mode` other than `true`; `ansible_check_mode` and `ansible_diff_mode` |
 | Tool | ansible-core 2.21.7 and pypsrp 0.10.0, with the collections `microsoft.ad` 1.12.1, `ansible.windows` 3.9.2 and `ansible.posix` 2.2.2, each checked against a pinned hash. Preview runs `ansible-playbook --check --diff`, apply runs `ansible-playbook`. |
-| Providers | Those the stack lists under `providers`. Only `env` logins are accepted. |
+| Providers | Those the stack lists under `providers`. Only `env` logins are accepted, and not `integrations/github`. |
 | State | None. The directory itself is the record. |
 
 A stack directory such as `infra/ad`:
@@ -131,7 +131,8 @@ stops the run when the login is missing; without it the password would be empty.
 [Project inputs](#project-exclusive-secret-inputs) arrive in the one variable
 `project_inputs`, for example `{{ project_inputs.service_password }}`. A
 separate variable for each could override reviewed ones, such as a host's
-address. Ansible does not evaluate `{{ }}` inside an input.
+address. Ansible does not evaluate `{{ }}` inside an input, and an
+input with a template in a key is refused.
 
 NTLM is the documented login. The Python packages that Kerberos and CredSSP need
 are not part of this release, so a domain that refuses NTLM cannot be managed
@@ -152,8 +153,9 @@ The preview fails, and nothing is approved, when it cannot show an effect:
 - a task does not run in check mode, such as `command`, `shell`, `win_command`,
   `win_shell`, `raw` or a `win_powershell` script without
   `SupportsShouldProcess`;
-- a task with `no_log` was skipped, or is a `command`, `shell` or
-  `win_powershell` task: `no_log` hides why it was skipped.
+- a task with `no_log` was skipped, or runs a command or script (`command`,
+  `shell`, `script`, `win_command`, `win_shell`, `win_powershell`): `no_log`
+  hides whether check mode skipped it.
 
 These rules catch ordinary mistakes; they do not prove that apply matches the
 preview. What keeps a preview from changing the directory is its read-only

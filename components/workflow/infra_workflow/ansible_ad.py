@@ -28,6 +28,7 @@ COLLECTIONS = (
 
 PLAYBOOKS = ("playbook.yml", "site.yml")
 PLUGIN_DIRECTORIES = {"collections", "library", "module_utils"}
+VARIABLE_DIRECTORIES = {"group_vars", "host_vars"}
 YAML_SUFFIXES = {"", ".yml", ".yaml", ".json"}
 MODE_VARIABLE = re.compile(r"\bansible_(?:check|diff)_mode\b")
 
@@ -40,7 +41,7 @@ MODE_SKIP = re.compile(
     re.IGNORECASE,
 )
 # These say so in the message alone, which `no_log` hides.
-SCRIPT_ACTIONS = {"command", "shell", "win_powershell"}
+SCRIPT_ACTIONS = {"command", "script", "shell", "win_command", "win_powershell", "win_shell"}
 ADVISORY = (
     "Advisory preview: Ansible saves no plan. Apply runs the reviewed playbook again, on the directory as it then is."
 )
@@ -82,7 +83,9 @@ def forbidden(path):
     body = path.read_bytes()
     if b"$ANSIBLE_VAULT;" in body:
         return "Ansible Vault data"
-    return mode_dependence(body) if path.suffix in YAML_SUFFIXES else None
+    # A variable file is named after its host, so its suffix may be a domain's.
+    readable = path.suffix.lower() in YAML_SUFFIXES or not VARIABLE_DIRECTORIES.isdisjoint(path.parts)
+    return mode_dependence(body) if readable else None
 
 
 def install_collections(directory):
@@ -97,6 +100,11 @@ def install_collections(directory):
 def literal(value):
     """`value` with every string marked so that Ansible never evaluates it as a template."""
     if isinstance(value, dict):
+        # Ansible has no such mark for a key.
+        require(
+            not any(marker in key for key in value for marker in ("{{", "{%", "{#")),
+            "a project input has a template in a key",
+        )
         return {key: literal(item) for key, item in value.items()}
     if isinstance(value, list):
         return [literal(item) for item in value]
@@ -135,9 +143,11 @@ def unchecked(result):
 
     The callback marks only a whole task as skipped, never a loop item, so items are judged by reason and message.
     """
-    if "censored" in result:
-        return bool(result.get("skipped")) or result["action"].rsplit(".", 1)[-1] in SCRIPT_ACTIONS
     items = loop_items(result)
+    # `no_log` may apply to the whole task or to single items.
+    hidden = any("censored" in part for part in [result, *items])
+    if hidden and (result.get("skipped") or result["action"].rsplit(".", 1)[-1] in SCRIPT_ACTIONS):
+        return True
     if any(MODE_SKIP.search(str(part.get("msg", ""))) for part in [result, *items]):
         return True
     return bool(result.get("skipped")) and any(
@@ -151,14 +161,17 @@ class Run:
     def __init__(self, stdout, directory):
         report = json.loads(stdout)
         self.entries, self.failures, self.unchecked = [], [], []
+        hosts = set(report["stats"])
         for play in report["plays"]:
             for record in play["tasks"]:
                 for host, result in record["hosts"].items():
+                    hosts.add(host)
                     self._add(f"{host}: {record['task']['name']}", record["task"]["path"], result, directory)
         # Ansible's own counts, which include what `ignore_errors` or `rescue` kept out of the exit code.
+        # A host that ran something and has no counts makes the result unreadable.
         self.failed = any(
-            counts[name]
-            for counts in report["stats"].values()
+            report["stats"][host][name] != 0
+            for host in hosts
             for name in ("failures", "unreachable", "ignored", "rescued")
         )
 
@@ -172,7 +185,11 @@ class Run:
         if items:
             # The callback drops a failed item's flag, but not its exception.
             parts = [
-                (f"{address} [{item.get('_ansible_item_label', index)}]", item, failed and "exception" in item)
+                (
+                    f"{address} [{scrubbed(item.get('_ansible_item_label', index))}]",
+                    item,
+                    failed and "exception" in item,
+                )
                 for index, item in enumerate(items)
             ]
         for name, part, part_failed in parts:
@@ -190,7 +207,8 @@ class Run:
             self._fail(address, result)
 
     def _fail(self, address, result):
-        self.failures.append(redaction.redacted(f"{address}: {result.get('msg', 'hidden by no_log')}"))
+        message = scrubbed(result.get("msg", "hidden by no_log"))
+        self.failures.append(redaction.redacted(f"{address}: {message}"))
 
 
 def run_failure(exit_code, details):
@@ -223,9 +241,9 @@ class MicrosoftAD(Adapter):
 
     def __init__(self, directory, scratch, env, plan_key=None, tokens=None):
         super().__init__(directory, scratch, env, plan_key, tokens)
-        # Neither suits an AD login, and a playbook must not hold the job's own OIDC capability.
+        # None of these is an AD login: a playbook must not hold the job's OIDC capability or its GitHub token.
         require(
-            tokens is None and "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in self.env,
+            tokens is None and {"ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_TOKEN"}.isdisjoint(self.env),
             "an ansible.microsoft.ad stack accepts only `env` logins; see docs/bootstrap.md#active-directory-logins",
         )
         # A relative path cannot reach a role or plugin beside the stack, which `discover` never checked.

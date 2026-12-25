@@ -48,7 +48,7 @@ SCRIPT = """\
 from ansible.module_utils.basic import AnsibleModule
 AnsibleModule({}, supports_check_mode=True).exit_json(changed=True, msg="skipped, running in check mode")
 """
-LOGIN, INPUT, NUMBER = "login {{ 3 + 3 }} password", 'input "{{ 3 + 3 }}" password', 8812345678
+LOGIN, INPUT, NUMBER = "login {{ 3 + 3 }} password", 'it\'s "{{ 3 + 3 }}" password', 8812345678
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -94,6 +94,8 @@ class DiscoveryTests(unittest.TestCase):
             "roles/one/tasks/dynamic.yaml": ('- {stub: {}, check_mode: "{{ on }}"}', "check_mode"),
             "roles/one/handlers/main.yml": ("- {stub: {}, when: not ansible_check_mode}", "ansible_check_mode"),
             "group_vars/dc": ("real: '{{ not ansible_diff_mode }}'", "ansible_diff_mode"),
+            "host_vars/dc.example.com": ("check_mode: false", "check_mode"),
+            "tasks/loud.YML": ("- {stub: {}, check_mode: false}", "check_mode"),
             "tasks/broken.yml": ("- {", "unreadable YAML"),
             "files/run.sh": ("", "executable"),
         }
@@ -137,6 +139,7 @@ class PlaybookTests(unittest.TestCase):
             "{name: Login, stub: {text: \"{{ lookup('ansible.builtin.env', 'AD_PASSWORD') }}\", note: argument-stays}}",
             '{name: Input, stub: {text: ["{{ project_inputs.password }}", "{{ project_inputs.number }}"]}}',
             '{name: "Loop {{ project_inputs.password }}", stub: {text: "{{ item }}"}, loop: [a, b], when: item == "a"}',
+            '{name: Quoted, stub: {changed: false}, loop: [{secret: "{{ project_inputs.password }}"}]}',
             "{name: Hidden, stub: {text: anything}, no_log: true}",
             "{name: Hidden loop, stub: {changed: '{{ item == 1 }}'}, loop: [1, 2], no_log: true}",
             "{name: Note, debug: {msg: Check mode not required}}",
@@ -152,6 +155,7 @@ class PlaybookTests(unittest.TestCase):
                 ("dc: Input", ["update"], False),
                 ("dc: Loop [redacted] [a]", ["update"], False),
                 ("dc: Loop [redacted] [b]", ["no-op"], True),
+                ("dc: Quoted [{'secret': '[redacted]'}]", ["no-op"], False),
                 ("dc: Hidden", ["update"], False),
                 ("dc: Hidden loop [0]", ["update"], False),
                 ("dc: Hidden loop [1]", ["no-op"], False),
@@ -165,7 +169,7 @@ class PlaybookTests(unittest.TestCase):
         self.assertEqual(entries[0]["diff"]["after"]["text"], "[redacted]")
         self.assertEqual(entries[1]["diff"]["after"]["text"], ["[redacted]", "[redacted]"])
         self.assertEqual(entries[2]["diff"]["after"]["text"], "a")
-        self.assertNotIn("diff", entries[4])
+        self.assertNotIn("diff", entries[5])
         self.assertEqual(preview["status"], "changes")
         self.assertEqual(preview["limitations"][0], ansible_ad.ADVISORY)
         self.assertRegex(preview["limitations"][1], "^2 changes show no diff")
@@ -187,6 +191,9 @@ class PlaybookTests(unittest.TestCase):
             ],
             "check mode skipped.*dc: Script": ["{name: Script, win_powershell: {}}"],
             "check mode skipped.*dc: Quiet": ["{name: Quiet, win_powershell: {}, no_log: true}"],
+            "check mode skipped.*dc: Partly": [
+                "{name: Partly, win_powershell: {}, loop: [a], no_log: \"{{ item == 'a' }}\"}"
+            ],
             "check mode skipped.*dc: Unknown": ["{name: Unknown, unsupported: {}, no_log: true}"],
             "ignored or rescued: dc: Ignored: denied: x": [
                 "{name: Ignored, stub: {fail: true, text: x}, ignore_errors: true}"
@@ -221,12 +228,12 @@ class PlaybookTests(unittest.TestCase):
         self.stack.plan.write_text("{}")
         self.write(
             "{name: One, stub: {}}",
-            '{name: Two, stub: {fail: "{{ item == \'b\' }}", text: "{{ project_inputs.password }}"}, loop: [a, b]}',
+            '{name: Two, stub: {fail: "{{ item == \'b\' }}", text: ["{{ project_inputs.password }}"]}, loop: [a, b]}',
         )
         with self.assertRaises(ToolFailure) as failure:
             self.stack.apply()
         self.assertEqual(failure.exception.diagnostic, {"stage": "ansible", "exit_code": 2})
-        self.assertEqual(failure.exception.detail, "dc: Two [b]: denied: [redacted]")
+        self.assertEqual(failure.exception.detail, "dc: Two [b]: denied: ['[redacted]']")
         self.assertIn(failure.exception.detail, str(failure.exception))
         self.assertEqual(
             [(entry["address"], entry["actions"]) for entry in self.stack.resources()],
@@ -278,9 +285,29 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(set(install.call_args.args[2]), {"PATH", "UV_PROJECT_ENVIRONMENT"})
             self.assertFalse((stack.scratch / "collections").exists())
 
-    def test_a_login_that_brings_oidc_is_refused(self):
+    def test_a_result_without_its_host_counts_is_unreadable(self):
+        record = {"task": {"name": "One", "path": "/stack/playbook.yml:1"}, "hosts": {"dc": {"action": "stub"}}}
+        report = {"plays": [{"tasks": [record]}], "stats": {}}
+        with self.assertRaises(LookupError):
+            ansible_ad.Run(json.dumps(report), "/stack")
+        counts = dict.fromkeys(["failures", "unreachable", "ignored", "rescued"], 0)
+        report["stats"] = {"dc": counts}
+        self.assertFalse(ansible_ad.Run(json.dumps(report), "/stack").failed)
+        report["stats"] = {"dc": counts | {"failures": None}}
+        self.assertTrue(ansible_ad.Run(json.dumps(report), "/stack").failed)
+
+    def test_an_input_key_cannot_carry_a_template_and_is_not_quoted(self):
+        with self.assertRaises(Rejected) as refusal:
+            ansible_ad.literal({"users": [{"{{ private }}": 1}]})
+        self.assertNotIn("private", str(refusal.exception))
+
+    def test_a_login_other_than_a_directory_account_is_refused(self):
         with tempfile.TemporaryDirectory() as area:
-            for env, tokens in [({"ACTIONS_ID_TOKEN_REQUEST_TOKEN": "capability"}, None), ({}, dict)]:
+            for env, tokens in [
+                ({"ACTIONS_ID_TOKEN_REQUEST_TOKEN": "capability"}, None),
+                ({"GITHUB_TOKEN": "token"}, None),
+                ({}, dict),
+            ]:
                 with self.subTest(env=env), self.assertRaisesRegex(Rejected, "only `env` logins"):
                     MicrosoftAD(area, Path(area, "work"), env, tokens=tokens)
 
