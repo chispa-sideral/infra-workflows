@@ -398,15 +398,25 @@ class OrderedReviewerTests(unittest.TestCase):
                         return_value={"openai_api_key": "test-key", "anthropic_api_key": "private"},
                     ),
                     patch.object(reviewer, "output") as output,
-                    patch.object(subprocess, "run", side_effect=[None, self.limited, result]) as run,
+                    patch.object(subprocess, "run", side_effect=[None, self.limited, None, result]) as run,
                     patch("builtins.print"),
                 ):
                     reviewer.prepare_review()
                     reviewer.decide()
-                install, first, second = run.call_args_list
-                for call in (install, first, second):
+                install, first, fallback_install, second = run.call_args_list
+                for call in (install, first, fallback_install, second):
                     self.assertNotIn("sensitive", call.kwargs["env"].values())
                     self.assertNotIn("private", call.kwargs["env"].values())
+                # Each CLI is installed alone, at the pinned version, and the fallback's only after the first gave up.
+                pinned = json.loads((Path(reviewer.__file__).parents[1] / "jobs/review-gate/package.json").read_bytes())
+                for call, cli, package in (
+                    (install, first, "@anthropic-ai/claude-code"),
+                    (fallback_install, second, "@openai/codex"),
+                ):
+                    self.assertEqual(call.args[0][:2], ["npm", "install"])
+                    manifest = json.loads((call.kwargs["cwd"] / "package.json").read_bytes())
+                    self.assertEqual(manifest, pinned | {"dependencies": {package: pinned["dependencies"][package]}})
+                    self.assertTrue(Path(cli.args[0][0]).is_relative_to(call.kwargs["cwd"]))
                 self.assertNotEqual(first.kwargs["cwd"], second.kwargs["cwd"])
                 self.assertEqual(first.kwargs["input"], second.kwargs["input"])
                 self.assertEqual(first.kwargs["env"]["ANTHROPIC_API_KEY"], "keyless")
@@ -549,7 +559,7 @@ class OrderedReviewerTests(unittest.TestCase):
         )
         with (
             tempfile.TemporaryDirectory() as root,
-            patch.object(subprocess, "run", side_effect=[None, self.limited, failed]),
+            patch.object(subprocess, "run", side_effect=[None, self.limited, None, failed]),
         ):
             area = Path(root)
             (area / "decision-schema.json").write_text("{}")
