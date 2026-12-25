@@ -46,3 +46,16 @@ starts it with a synthetic configuration: it must answer a junk token with
 must contain `ssh-keygen`.
 Nothing is pushed from a PR. With Docker installed, the same build is
 `docker build components/broker`.
+
+## Focused runs
+
+While editing, run one suite, or only the tests whose name contains a string:
+
+```sh
+just test components/broker
+just test components/workflow -k state_codec
+just test tests/contract
+```
+
+A run that finds no test fails, so a mistyped suite or pattern cannot pass.
+`just check` remains the check to run before pushing.
