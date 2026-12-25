@@ -71,9 +71,10 @@ TARGET_COMMIT, TARGET_INFRA = "a" * 40, "b" * 40
 CALLER_WORKFLOW = REPOSITORY + "/.github/workflows/release.yml@refs/heads/main"
 ROOT = Path(__file__).resolve().parents[2]
 ACTION = ROOT / ".github/actions/github-token"
-# The caller's own Odoo: the broker's service user, two users its signed scope names, and an archived one.
+# The caller's own Odoo: the broker's service user, two users its signed scope names, an archived one,
+# and an active user 1, whom a boolean `true` would otherwise select.
 ODOO_URL, ODOO_ACTION = "https://odoo.example.invalid", 89
-ODOO_USERS = {6: "broker", 7: "erp", 8: "crm", 9: "archived"}
+ODOO_USERS = {1: "first", 6: "broker", 7: "erp", 8: "crm", 9: "archived"}
 ODOO_STACK = {"id": "erp", "adapter": "odoo", "path": "infra/erp", "odoo_user": 7}
 MERGE, HEAD, HEAD_INFRA = "1" * 40, "2" * 40, "3" * 40
 # Read before any test replaces it: the broker locations this release really trusts.
