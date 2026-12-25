@@ -728,7 +728,7 @@ class OdooKeyTests(unittest.TestCase):
             odoo.issue(settings | {"login": "erp"}, secret | {"password": key["api_key"]}, "2", [{"odoo_user": 8}])
         self.assertEqual(denied.exception.category, "odoo")
         # The action holds to one user per ID by itself, whatever the broker sends.
-        for user in ([7], [7, 8], "7", None):
+        for user in ([7], [7, 8], "7", 7.0, True, False, None):
             with self.subTest(user=user), self.assertRaises(odoo.Denied):
                 odoo.issue(settings, secret, "3", [{"odoo_user": user}])
         for check in ("", "1%", "1' or", "٣"):

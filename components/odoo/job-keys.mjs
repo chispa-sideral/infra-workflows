@@ -28,7 +28,7 @@ if request.get('operation') == 'mint':
     minted = []
     # One key per requested user, in order. An error undoes them all.
     for user_id in request.get('user_ids'):
-        if not isinstance(user_id, int):
+        if not isinstance(user_id, int) or isinstance(user_id, bool):
             raise UserError('No key can be minted for this user.')
         # Active users only, said here because the caller's context could switch Odoo's own filter off.
         user = env['res.users'].sudo().search([('id', '=', user_id), ('active', '=', True)])

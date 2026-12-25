@@ -54,12 +54,14 @@ an `odoo` stack names a user ID in `odoo_user`. The adapter that runs such a
 stack follows in a later release, and until then the trust gate refuses it.
 Callers, tenants and scopes without an `odoo` stack change nothing. No release
 could run an `odoo` stack, but a broker accepted a scope that listed one without
-`odoo_user`; the new broker refuses that scope and its grants, so add the field
-or remove the stack first. For a tenant that will use
-it, the order is: deploy the broker (`broker-v0.2.0` accepts `odoo_user`; an
-older one refuses the whole scope and its grants), set up
-[Odoo job keys](bootstrap.md#odoo-job-keys), and only then sign a scope with an
-`odoo` stack.
+`odoo_user`. The new broker refuses that scope and its grants, and the old one
+refuses the field, so remove such a stack and sign the scope again before the
+broker is deployed.
+
+For a tenant that will use an `odoo` stack, the order is: deploy the broker
+(`broker-v0.2.0` accepts `odoo_user`; an older one refuses the whole scope and
+its grants), set up [Odoo job keys](bootstrap.md#odoo-job-keys), and only then
+sign a scope with the stack and its `odoo_user`.
 
 `read-state` takes an optional `stack`, and `age-key` is optional for a job that
 needs only `commit` or `blob`. Finish running applies before `v2` moves: a saved

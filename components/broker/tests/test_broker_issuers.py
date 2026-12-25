@@ -346,13 +346,13 @@ class IssuedCredentialTests(unittest.TestCase):
 
 def words(text):
     """`OdooKey`, `ODOO_USER` and `odoo-revoke` as lowercase words joined by `_`, so that names match whole words."""
-    text = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", text)
-    return "_" + re.sub(r"[^a-z]+", "_", text.lower()).strip("_") + "_"
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", text)
+    return "_" + re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
 def coupling(source, names):
     """How one core file is tied to a specific issuer: a name it mentions, or an import past the registry."""
-    found = [name for name in names if words(name) in words(source)]
+    found = [name for name in names if re.search(words(name) + r"[0-9]*(_|$)", words(source))]
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             found += [alias.name for alias in node.names if "issuers" in alias.name.split(".")]
@@ -380,7 +380,8 @@ class CoreBoundaryTests(unittest.TestCase):
     def test_the_guard_finds_each_way_to_name_or_import_one(self):
         self.assertEqual(coupling("from .issuers import ISSUERS\nfrom .auth import Issuer\n", {"acme"}), [])
         # A short name is no reason to change a core that merely loads, reads and adds.
-        self.assertEqual(coupling("load = read(header)  # added\n", {"ad", "vendor.ad"}), [])
+        self.assertEqual(coupling("load = read(header)  # the job's 3 files\n", {"ad", "vendor.ad", "s3"}), [])
+        self.assertEqual(coupling("bucket = S3Key\n", {"s3"}), ["s3"])
         for source in [
             "# Acme needs this",
             "acme_user = 1",

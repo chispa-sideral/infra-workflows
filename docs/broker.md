@@ -55,9 +55,10 @@ login stays in the tenant's `providers-*.sops.json`.
    with the four functions its package describes: `valid_fields`,
    `valid_settings`, `issue` and `revoke`. `revoke` must be repeatable and must
    find everything issued to a job from the job execution ID alone, because the
-   broker remembers nothing it issued. The name of each secret value that `issue`
-   returns contains `key`, `token`, `password`, `secret` or `private`, because the
-   workflow masks values in the job log by their names.
+   broker remembers nothing it issued. Each secret value that `issue` returns has at
+   least 8 characters and a name that contains `key`, `token`, `password`,
+   `secret` or `private` and does not end in `_id`, because the workflow masks
+   only such values in the job log.
 2. Register it in `ISSUERS` under the adapter it serves.
 3. Give the workflow's adapter the same field rule and the variables its tool
    reads, registered in
@@ -321,11 +322,12 @@ there, which the tenant [deploys once](bootstrap.md#odoo-job-keys).
   that cache, so a key left behind stops working within an hour only while the
   cron runs on time. If the cron is disabled or fails, such a key can work until
   Odoo next clears that cache or restarts.
-- **Several databases:** when the host serves one database, by itself or through
-  `dbfilter`, a revoked key is refused at once. When Odoo cannot tell the
-  database from the host name, each of its workers checks the key before it
-  learns that the cache was cleared, so a worker that has used the key accepts it
-  for one more call.
+- **Several databases:** when Odoo's workers serve one database only, a revoked
+  key is refused at once. When the same workers serve several, each checks the
+  key before it learns that the cache was cleared, so a worker that has used the
+  key accepts it for one more call. The same holds for an expired key after the
+  cron. A `dbfilter` does not prevent this while the workers can also be reached
+  under a host name that it maps to another database or to none.
 - **Refusals:** `odoo_login` means Odoo refused the service account. `odoo`
   means the action failed or answered something else, for example because a
   named user does not exist, is archived or is the service account itself.
