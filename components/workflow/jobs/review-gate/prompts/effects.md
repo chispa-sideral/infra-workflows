@@ -33,6 +33,16 @@ its value is never shown. The runtime_keys and exports of the signed scope decla
 user and the recipients, and that declaration is its authority: do not reject or
 escalate it as an exported credential, a new privilege or a new recipient. Limits in the
 scope's prose still apply to it.
+preview.state_blobs holds the state blob of each stack that keeps state, by stack ID, and
+is empty for one that has none yet. For a stack whose adapter in specification.stacks is
+odoo, that blob is only stateman's recovery journal of the records it created, not an
+inventory of managed records: Odoo holds those, and stateman finds them by XML ID and
+compares their declared fields. In a complete preview, an empty blob and no effects on
+records are therefore expected when the records that source declares already match. Do not
+reject or escalate that combination alone as missing state, resources that were not
+loaded, or missing creates or adoptions. It excuses nothing else: judge drift,
+limitations, other contradictions and every effect as usual, and the state of other
+adapters as before.
 Reject planned effects that persist or export privileged provider credentials.
 Assess credential flows from source and the redacted plan together.
 Approve covered work automatically, reject contradictory or unsafe work, and
