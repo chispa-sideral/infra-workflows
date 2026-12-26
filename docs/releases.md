@@ -1,5 +1,14 @@
 # Releases and migration
 
+## v2.1.2 — empty Odoo recovery journals
+
+`scope-gate` no longer has a reason to escalate an `odoo` stack only because it
+has no [recovery journal](adapters.md#the-recovery-journal) yet while its
+preview changes no record. Its prompt now says that the journal is not an
+inventory of the managed records, so this is expected when they already match
+the source. Other adapters and incomplete or failed previews are judged as
+before. No caller changes anything.
+
 ## v2.1.1 — review gates join the tailnet
 
 With `tailscale: true` or `tailscale-exit-node: true`, `trust-gate` and
