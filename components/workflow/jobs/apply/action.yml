@@ -46,6 +46,19 @@ runs:
         INFRA_PROJECT_INPUTS: ''
       with:
         node-version: '24'
+    # Kept as an artifact that is read in memory: actions/cache unpacks any path before a digest could be
+    # checked, and a consumer's branch can write that cache.
+    - id: collections
+      if: contains(fromJSON(env.INFRA_STACKS).*.adapter, 'ansible.microsoft.ad')
+      continue-on-error: true
+      shell: bash
+      env:
+        INFRA_BOOTSTRAP: ''
+        INFRA_STATE_TOKEN: ''
+        INFRA_GITHUB_PROVIDER_TOKEN: ''
+        INFRA_ISSUED: ''
+        INFRA_PROJECT_INPUTS: ''
+      run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/../plans-preview/scripts/restore_collections.py"
     # The saved plans and their redacted review from this run's preview, by exact artifact ID.
     - id: plan
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -58,6 +71,15 @@ runs:
       env:
         INFRA_PLAN_DIRECTORY: ${{ steps.plan.outputs.download-path }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/apply.py"
+    - if: always() && contains(fromJSON(env.INFRA_STACKS).*.adapter, 'ansible.microsoft.ad') && steps.collections.outputs.stored != 'true'
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: infra-ansible-collections
+        path: ${{ runner.temp }}/infra-ansible-collections/*.tar.gz
+        if-no-files-found: ignore
+        # Preview and apply share one run, whose artifact names are unique.
+        overwrite: true
     - id: receipt
       if: always() && steps.operation.outputs.area != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

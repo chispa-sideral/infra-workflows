@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from infra_workflow import ansible_ad, redaction
+from infra_workflow import ansible_ad, galaxy, redaction
 from infra_workflow.ansible_ad import MicrosoftAD
 from infra_workflow.contracts import Rejected
 from infra_workflow.opentofu import ToolFailure
@@ -119,7 +119,7 @@ class PlaybookTests(unittest.TestCase):
         source.mkdir()
         (source / "inventory.yml").write_text(INVENTORY)
         (source / "playbook.yml").write_text(PLAY)
-        environment = {name: os.environ[name] for name in ("PATH", "HOME")}
+        environment = {name: os.environ[name] for name in ("PATH", "HOME", "RUNNER_TEMP") if name in os.environ}
         self.stack = MicrosoftAD(
             source, self.root / "work", environment | {"ANSIBLE_LIBRARY": str(library), "AD_PASSWORD": LOGIN}
         )
@@ -277,9 +277,8 @@ class ToolTests(unittest.TestCase):
             Path(area, "source").mkdir()
             stack = MicrosoftAD(Path(area, "source"), Path(area, "work"), {"PATH": "/bin", "AD_PASSWORD": LOGIN})
             install = patches.enter_context(patch.object(ansible_ad, "command"))
-            patches.enter_context(patch.object(ansible_ad, "urlopen")).return_value.__enter__.return_value.read = (
-                lambda _: b"another archive"
-            )
+            urlopen = patches.enter_context(patch.object(galaxy, "urlopen"))
+            urlopen.return_value.__enter__.return_value.read = lambda _: b"another archive"
             with self.assertRaisesRegex(Rejected, "microsoft.ad collection digest differs"):
                 stack.initialize()
             self.assertEqual(set(install.call_args.args[2]), {"PATH", "UV_PROJECT_ENVIRONMENT"})

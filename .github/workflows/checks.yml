@@ -65,6 +65,13 @@ jobs:
           ./age --version
           ./age-keygen --version
           echo "$tools" >> "$GITHUB_PATH"
+      # The Ansible tests check each archive's SHA-256 before using it, whoever wrote this cache. The action
+      # itself unpacks unchecked, which only a job without credentials may allow.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/infra-ansible-collections
+          key: ansible-collections-${{ hashFiles('components/workflow/infra_workflow/galaxy.py') }}
+          restore-keys: ansible-collections-
       - run: uv run --script scripts/verify.py
   # Builds the broker image from its own directory and starts it. Nothing is pushed, no registry is
   # logged in to and the job has no secret: a pull request can only build and run its own code here.

@@ -92,7 +92,10 @@ The sandbox supplies `uv`, `just`, Git and Node.js. Put OpenTofu, `actionlint`,
 or `age` are skipped when it is missing, so a run without them passes having
 tested less; tests that sign with `ssh-keygen` fail. The Ansible tests download
 their tool from PyPI and Ansible Galaxy, and the Odoo tests theirs from npm, so
-they need the internet. The check reads Git (the
+they need the internet. Set `RUNNER_TEMP` to a directory to keep the Ansible
+collections in its `infra-ansible-collections/` between runs; CI keeps that
+directory in the Actions cache, so a Galaxy outage fails the check only when the
+cache is empty. The tests check each archive against its pinned hash either way. The check reads Git (the
 file list and `git diff HEAD`), so the synced copy needs a repository of its
 own: a `HEAD` snapshot with the working tree laid over it uncommitted, so that
 `git diff HEAD` still sees the change.
