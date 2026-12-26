@@ -69,7 +69,12 @@ def pinned_config(root, boot):
         state_repository=boot.state_repository,
         token=env["INFRA_STATE_TOKEN"],
     )
-    return load_config(store, commit=pinned_config_commit(env.get("INFRA_CONFIG_COMMIT", ""), boot))
+    if env["INFRA_REQUIRE_CONFIG_PIN"] == "false":
+        # The trust gate runs before there is a pin and takes this same commit as the pin.
+        commit = boot.config_commit
+    else:
+        commit = pinned_config_commit(env.get("INFRA_CONFIG_COMMIT", ""), boot)
+    return load_config(store, commit=commit)
 
 
 def prepare_tailscale():

@@ -5,11 +5,14 @@ inputs:
     description: Whether this job asks for, or revokes, the brokered logins of the reviewed stacks
     default: 'false'
   prepare-tailscale:
-    description: Load pinned Tailscale settings for preview or apply
+    description: Load the pinned Tailscale settings and join the tailnet
     default: 'false'
   tailscale-exit-node:
     description: Require and select the configured exit node
     default: 'false'
+  require-config-pin:
+    description: Refuse Tailscale settings unless INFRA_CONFIG_COMMIT names the commit the broker served; only the trust gate, which sets that pin, passes 'false'
+    default: 'true'
   revoke:
     description: Instead of bootstrapping, revoke the tokens in INFRA_STATE_TOKEN and INFRA_GITHUB_PROVIDER_TOKEN and what the broker issued for the job's stacks
     default: 'false'
@@ -48,6 +51,7 @@ runs:
       env:
         INFRA_BOOTSTRAP: ${{ steps.bootstrap.outputs.bootstrap }}
         INFRA_STATE_TOKEN: ${{ steps.bootstrap.outputs.state-token }}
+        INFRA_REQUIRE_CONFIG_PIN: ${{ inputs.require-config-pin }}
         INFRA_TAILSCALE_EXIT_NODE: ${{ inputs.tailscale-exit-node }}
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/prepare.py" tailscale
     - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
@@ -59,6 +63,8 @@ runs:
         audience: ${{ steps.tailscale.outputs.audience }}
         tags: ${{ steps.tailscale.outputs.tags }}
         args: ${{ steps.tailscale.outputs.args }}
+        # The action runs what it restores as root without a checksum, and a consumer's branch can write that cache.
+        use-cache: 'false'
     # The broker's tokens would otherwise stay valid for an hour after the job. Without `always()` a
     # cancellation that arrives during this step would stop it.
     - if: always() && inputs.revoke == 'true'

@@ -56,9 +56,10 @@ Every job, `report` included, runs on `inputs.runs-on` (default
 GitHub-hosted runner to finish a run. On a self-hosted runner that includes the
 `report` job's workflow token, which can write the PR comment. For private network connectivity or fixed egress
 IPs, configure optional Tailscale OIDC (and optional `exit_node` routing) in
-`<state-repo>` `config/settings.json`; `plans-preview` and `apply` join the
-tenant tailnet as ephemeral nodes when the consumer passes `tailscale: true` or
-`tailscale-exit-node: true`. Alternatively, pass a custom runner selector in
+`<state-repo>` `config/settings.json`; both gates, `plans-preview` and `apply`
+join the tenant tailnet as ephemeral nodes when the consumer passes
+`tailscale: true` or `tailscale-exit-node: true`. Only `plans-preview` and
+`apply` use the exit node. Alternatively, pass a custom runner selector in
 `runs-on`. The approval binds the caller identity, `state_repository`,
 `config_commit`, `workflow_repository`, source, and the digest of the review
 document, which names every saved plan by its own digest. OpenTofu also

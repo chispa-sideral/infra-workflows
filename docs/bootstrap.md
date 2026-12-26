@@ -403,10 +403,9 @@ sops --config /dev/null encrypt --age STATE_RECIPIENT,RECOVERY_RECIPIENT,PROJECT
 
 Create a Tailscale federated identity for the GitHub Actions issuer
 (`https://token.actions.githubusercontent.com`). Grant writable `auth_keys`
-scope for the CI tags. Bind the identity to the tenant caller (repository,
-owner ID and the planner/executor environment subjects) and to the protected
-`job_workflow_ref` described below. Tailnet policy controls which private
-services and exit nodes those tags can reach.
+scope for the CI tags. Set its subject and claim rules as
+[the federated identity](#the-federated-identity) describes. Tailnet policy
+controls which private services and exit nodes those tags can reach.
 
 Add the public client ID and authorized tags to `config/settings.json` on
 the state repository's protected `main`.
@@ -423,29 +422,90 @@ the state repository's protected `main`.
 
 The optional `audience` defaults to Tailscale's generated
 `api.tailscale.com/<oauth_client_id>`. Set it explicitly for a custom audience.
-When a consumer opts in, preview and apply each join as an ephemeral node using
-GitHub OIDC. No static Tailscale secret is needed. To use fixed egress, configure `exit_node` with
+When a consumer opts in, `trust-gate`, `plans-preview`, `scope-gate` and `apply`
+each join as an ephemeral node using GitHub OIDC. No static Tailscale secret is
+needed. The gates join so that they can reach a
+[reviewer endpoint](#custom-https-endpoint-with-explicit-keyless-access) on the tailnet.
+
+To use fixed egress, configure `exit_node` with
 the approved exit node's Tailscale IP or hostname, include any tag required by
 tailnet policy to use that exit node in `tags`, and pass
-`tailscale-exit-node: true` to `infra.yml`.
+`tailscale-exit-node: true` to `infra.yml`. Only `plans-preview` and `apply`
+route through the exit node. The gates join without it: they reach a tailnet
+reviewer directly, and their other traffic, to GitHub, npm and a vendor's
+reviewer API, keeps the runner's own route. A reviewer that admits only the
+exit node's address is therefore not reachable from the gates.
 
 The setting makes the tailnet available to every consumer in the tenant but
 joins none of them. A consumer opts in by passing `tailscale: true` to
 `infra.yml`, or `tailscale-exit-node: true` for exit-node routing. That is the
 caller's choice, so do not rely on the join or on exit-node egress as an access
-control over consumers.
+control over consumers. A reviewer `base_url` on the tailnet does not make the
+gates join by itself.
 
-Check the organization's GitHub OIDC `sub` format before creating the
-federated identity: organizations with custom `sub` templates include the
-owner ID (for example `repo:OWNER@<owner_id>/*`), and Tailscale does not allow
-editing the `Subject` match after creation.
+#### The federated identity
+
+The tenant settings hold one client ID, so one identity admits all four jobs.
+Their GitHub OIDC tokens carry these subjects:
+
+| Job | End of `sub` |
+| --- | --- |
+| `plans-preview` | `:environment:machines-planner` |
+| `apply` | `:environment:machines-executor` |
+| `trust-gate`, `scope-gate` on a pull request | `:pull_request` |
+| `trust-gate`, `scope-gate` on a push, a dispatch or a schedule | `:ref:refs/heads/BRANCH` |
+
+The gates have no environment on purpose: with one, they would match the cloud
+trust rules and the broker releases meant for the planner or the executor. An
+identity whose subject names only the environments therefore refuses the gates,
+and the run stops in `trust-gate`. Configure the identity with:
+
+- **Subject:** `repo:OWNER@<owner_id>/*`, which covers the four forms above in
+  every repository of the owner.
+- **Custom claim rules, all three:**
+  - `job_workflow_ref` exactly
+    `chispa-sideral/infra-workflows/.github/workflows/infra.yml@refs/tags/v2`.
+    This rule is what keeps the identity narrow. Without it, any workflow in any
+    repository of the owner could join the tailnet.
+  - `repository_owner_id` exactly the owner's numeric ID.
+  - `runner_environment` exactly `github-hosted`. Leave this rule out only if
+    managed jobs also join from self-hosted runners.
+
+Check the `sub` format of the owner's repositories first. Older repositories
+use `repo:OWNER/REPO:...` without the IDs, unless they opted in to the
+immutable format, and an organization can define its own template. Opt the older
+ones in so that one subject matches them all. If you cannot, use
+`repo:OWNER*/*`, and only together with the `repository_owner_id` rule: the
+pattern alone also matches other owners whose name starts the same way.
+Tailscale does not allow editing the `Subject` match after creation, so
+[replace an existing identity](releases.md#v211--review-gates-join-the-tailnet)
+instead.
+
+What this admits:
+
+- **A gate joins before anything is reviewed.** Whoever can push a branch to a
+  consumer repository can open a pull request whose `trust-gate` joins. The gates
+  execute no code from the consumer, and the reviewer runs without tools, so
+  that person gets no connection of their own. A pull request from a fork gets no
+  OIDC token, unless a private repository enables "Send write tokens to
+  workflows from pull requests"; keep that setting off.
+- **All four jobs share the tags.** The gates can reach every service the tags
+  can. Let the tags reach only services that authenticate their callers, or that
+  any consumer's gate may use, such as a keyless reviewer endpoint. A joined job
+  also accepts the subnet routes advertised to its tags and the tailnet's DNS
+  settings, so a DNS server the tailnet imposes must be reachable from the tags.
+- **The rules cover the owner, not one tenant.** If repositories of another trust
+  domain share the owner, their managed jobs match this identity too.
 
 ### Cloud OIDC trust policies across major upgrades
 
 Always bind cloud OIDC trust policies to **both** the tenant's caller identity
 (`sub` / `repository_owner_id` + environment `machines-planner` or
 `machines-executor`) **and** `job_workflow_ref`. Never trust `job_workflow_ref`
-alone on a public reusable workflow.
+alone on a public reusable workflow. The
+[Tailscale identity](#the-federated-identity) is the one exception to the
+environment: it also admits the gates, which have none. Do not widen a cloud
+provider's rule the same way; the gates need no provider login.
 
 Bind `job_workflow_ref` to exactly
 `chispa-sideral/infra-workflows/.github/workflows/infra.yml@refs/tags/v2`

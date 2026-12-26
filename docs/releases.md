@@ -1,5 +1,41 @@
 # Releases and migration
 
+## v2.1.1 — review gates join the tailnet
+
+With `tailscale: true` or `tailscale-exit-node: true`, `trust-gate` and
+`scope-gate` now join the tailnet too, so a run on GitHub-hosted runners can use
+a reviewer endpoint that only the tailnet reaches. The gates never route through
+the exit node. Callers that pass neither input see no change, and no caller
+changes its workflow.
+
+**Action needed before `v2` moves to this release**, an exception to the
+non-breaking rule under [Versioning and tags](#versioning-and-tags): a tenant
+with a caller that joins must let its Tailscale identity admit the gates. They
+have no environment, so an identity bound to the `machines-planner` and
+`machines-executor` subjects refuses them, and every run of such a caller stops
+in `trust-gate`. The tenant administrator:
+
+1. Creates a new identity with the same tags and the subject and claim rules of
+   [the federated identity](bootstrap.md#the-federated-identity). An existing
+   identity's subject cannot be edited. One that already has all of them needs
+   no replacement.
+2. Checks that the services those tags reach are fit for the gates, which join
+   before the source is reviewed.
+3. While no run is in progress, sets `tailscale.oauth_client_id` in
+   `config/settings.json` to the new client ID. If the file sets `audience`,
+   updates it to the new identity's, or removes it to use the default.
+4. Deletes the old identity after a run has succeeded with the new one. The new
+   identity also admits the jobs of the previous release, so steps 1 to 4 do not
+   wait for this one.
+
+The joining jobs no longer keep the Tailscale binaries in the Actions cache.
+The cached copy was run as root without a checksum, and a branch of the consumer
+repository could write it. Each joining job now downloads the binaries and
+verifies their checksum.
+
+Before `v2` moves to this release, maintainers confirm on `v2-rc`, with a test
+tenant, that both gates join on a pull request and on a push.
+
 ## v2.1.0 — several stacks per repository
 
 A signed scope now declares the [stacks](usage.md#stacks) a run executes, and

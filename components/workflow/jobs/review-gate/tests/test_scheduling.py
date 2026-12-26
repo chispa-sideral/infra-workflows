@@ -198,31 +198,47 @@ class SchedulingTests(unittest.TestCase):
             option = workflow["on"]["workflow_call"]["inputs"][name]
             self.assertEqual(option["type"], "boolean")
             self.assertIs(option["default"], False)
-        # An exit-node request alone is valid, so the trust gate must not judge these inputs.
-        self.assertNotIn("inputs.tailscale", str(self.jobs["trust-gate"]))
+        joining = {"trust-gate", "plans-preview", "scope-gate", "apply"}
         for job, spec in self.jobs.items():
-            operation = job in {"plans-preview", "apply"}
             for step in spec["steps"]:
-                if step.get("id") == "github-provider":
-                    inputs = step.get("with", {})
-                    if operation:
-                        self.assertEqual(spec["permissions"]["id-token"], "write")
-                        self.assertEqual(inputs["tailscale-exit-node"], "${{ inputs.tailscale-exit-node }}")
-                        # Without the delimiters GitHub would pass the expression as literal text.
-                        self.assertRegex(inputs["prepare-tailscale"], r"^\$\{\{ .+ \}\}$")
-                        expression = inputs["prepare-tailscale"][3:-2].strip()
-                        for join, exit_node in product([True, False], repeat=2):
-                            with self.subTest(job=job, join=join, exit_node=exit_node):
-                                self.assertIs(self.tailscale_expression(expression, join, exit_node), join or exit_node)
-                    else:
-                        self.assertNotIn("prepare-tailscale", inputs)
                 self.assertFalse(step.get("uses", "").startswith("tailscale/"))
+                if step.get("id") != "github-provider":
+                    self.assertNotIn("inputs.tailscale", str(step))
+            login = next((step.get("with", {}) for step in spec["steps"] if step.get("id") == "github-provider"), {})
+            if job not in joining:
+                self.assertNotIn("inputs.tailscale", str(login))
+                continue
+            self.assertEqual(spec["permissions"]["id-token"], "write")
+            # Without the delimiters GitHub would pass the expression as literal text.
+            self.assertRegex(login["prepare-tailscale"], r"^\$\{\{ .+ \}\}$")
+            expression = login["prepare-tailscale"][3:-2].strip()
+            for join, exit_node in product([True, False], repeat=2):
+                with self.subTest(job=job, join=join, exit_node=exit_node):
+                    self.assertIs(self.tailscale_expression(expression, join, exit_node), join or exit_node)
+            # Only the trust gate, which chooses the config pin, may join without one.
+            self.assertEqual(login.get("require-config-pin", "true"), "false" if job == "trust-gate" else "true")
+        for job in ("plans-preview", "apply"):
+            login = next(step for step in self.jobs[job]["steps"] if step.get("id") == "github-provider")
+            self.assertEqual(login["with"]["tailscale-exit-node"], "${{ inputs.tailscale-exit-node }}")
+        for job in ("trust-gate", "scope-gate"):
+            # An environment would make a gate match trust rules meant for the planner or executor.
+            self.assertNotIn("environment", self.jobs[job])
+            ids = [step.get("id") for step in self.jobs[job]["steps"]]
+            self.assertLess(ids.index("github-provider"), ids.index("gate"))
+            login = self.jobs[job]["steps"][ids.index("github-provider")]
+            self.assertNotIn("tailscale-exit-node", login["with"])
         login = yaml.load(
             (root / "components/workflow/jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader
         )
-        self.assertEqual(login["inputs"]["prepare-tailscale"]["default"], "false")
+        for name, default in [
+            ("prepare-tailscale", "false"),
+            ("tailscale-exit-node", "false"),
+            ("require-config-pin", "true"),
+        ]:
+            self.assertEqual(login["inputs"][name]["default"], default)
         prepare = next(step for step in login["runs"]["steps"] if step.get("id") == "tailscale")
         self.assertEqual(prepare["if"], "inputs.prepare-tailscale == 'true'")
+        self.assertEqual(prepare["env"]["INFRA_REQUIRE_CONFIG_PIN"], "${{ inputs.require-config-pin }}")
         join = next(step for step in login["runs"]["steps"] if step.get("uses", "").startswith("tailscale/"))
         self.assertEqual(join["if"], "steps.tailscale.outputs.oauth-client-id != ''")
         self.assertEqual(
@@ -230,7 +246,9 @@ class SchedulingTests(unittest.TestCase):
             {
                 key: "${{ steps.tailscale.outputs." + key + " }}"
                 for key in ["oauth-client-id", "audience", "tags", "args"]
-            },
+            }
+            # Restored binaries would run as root unverified, and a consumer's branch can write the cache.
+            | {"use-cache": "false"},
         )
 
     def test_every_custody_job_bootstraps_once_at_the_broker_and_revokes_its_tokens(self):
