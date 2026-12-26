@@ -514,7 +514,8 @@ after verifying the new host key fingerprint on the host.
 ## Example: an Odoo API key for an application
 
 An application on a host calls Odoo as a user of its own. The project declares the
-key in its signed scope, `apply` has it minted, and only the host can read it.
+key in its signed scope, `apply` has it minted, and only the host and, when the
+tenant configures one, its recovery recipient can read it.
 Nobody creates or copies the key by hand.
 
 ### Prerequisites

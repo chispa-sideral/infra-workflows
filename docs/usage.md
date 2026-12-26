@@ -451,7 +451,8 @@ follows such a key from the declaration to the application.
 - **It does not expire,** and nothing here rotates or revokes it. Removing the
   declaration leaves the key valid. An Odoo administrator can delete it in Odoo.
 - **Another user needs another name.** Changing only the ID keeps the file, and
-  with it the key of the previous user.
+  with it the key of the previous user. In a repository without an `opentofu`
+  stack so does dropping a name and declaring it again, because its file stays.
 - **A recipient change mints a new key,** because the broker keeps no copy of the
   old one, which stays valid in Odoo. An export without explicit recipients
   follows the state recipients, so [rotating the state

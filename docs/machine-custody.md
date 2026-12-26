@@ -10,8 +10,8 @@ providers when narrower authority is unavailable.
 
 No organization or repository stores a static bootstrap credential. Each job of
 `infra.yml` except `report`, which holds no custody, exchanges its GitHub
-Actions OIDC token once at the operator's [token broker](broker.md) and
-receives only what its verified identity allows:
+Actions OIDC token at the operator's [token broker](broker.md), in one bootstrap
+per job, and receives only what its verified identity allows:
 
 - a state-repository token: `contents: write` for `apply` on a non-PR event,
   `contents: read` for every other job;
@@ -37,7 +37,7 @@ exist only in Cloud KMS. The tenant's key registry (`config/keys.json`) admits
 each repository to these credentials and holds its age identities wrapped by
 the tenant's KMS key.
 
-The `github-provider` step makes the one broker call and passes the answer to
+The `github-provider` step makes the bootstrap call and passes the answer to
 the job's later steps as step outputs, which each step receives through its own
 `env`. Nothing is written to `GITHUB_ENV`. Every returned token and age
 identity is registered for log masking and failure-detail redaction as soon as

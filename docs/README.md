@@ -3,7 +3,7 @@
 Read [intent](intent.md), [usage](usage.md) and [architecture](architecture.md)
 for the product. [Consumer setup](../CONSUMERS.md) covers callers. Optional
 consumer examples cover [project credentials](consumers/credentials.md),
-including an [in-repo SOPS file](consumers/credentials.md#example-an-in-repo-sops-file)
+including an [in-repo SOPS file](consumers/credentials.md#example-an-in-repo-sops-file),
 [SSH delivery](consumers/credentials.md#example-ssh-delivery-to-a-host) and an
 [Odoo API key for an application](consumers/credentials.md#example-an-odoo-api-key-for-an-application),
 [Cloudflare](consumers/cloudflare.md),
