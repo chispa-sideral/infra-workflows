@@ -206,7 +206,7 @@ class SchedulingTests(unittest.TestCase):
                     self.assertNotIn("inputs.tailscale", str(step))
             login = next((step.get("with", {}) for step in spec["steps"] if step.get("id") == "github-provider"), {})
             if job not in joining:
-                self.assertNotIn("inputs.tailscale", str(login))
+                self.assertEqual(login, {})
                 continue
             self.assertEqual(spec["permissions"]["id-token"], "write")
             # Without the delimiters GitHub would pass the expression as literal text.
@@ -227,6 +227,9 @@ class SchedulingTests(unittest.TestCase):
             self.assertLess(ids.index("github-provider"), ids.index("gate"))
             login = self.jobs[job]["steps"][ids.index("github-provider")]
             self.assertNotIn("tailscale-exit-node", login["with"])
+        self.assertEqual(
+            self.jobs["scope-gate"]["env"]["INFRA_CONFIG_COMMIT"], "${{ needs.trust-gate.outputs.config_commit }}"
+        )
         login = yaml.load(
             (root / "components/workflow/jobs/github-provider/action.yml").read_text(), Loader=UniqueLoader
         )
@@ -241,6 +244,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(prepare["env"]["INFRA_REQUIRE_CONFIG_PIN"], "${{ inputs.require-config-pin }}")
         join = next(step for step in login["runs"]["steps"] if step.get("uses", "").startswith("tailscale/"))
         self.assertEqual(join["if"], "steps.tailscale.outputs.oauth-client-id != ''")
+        self.assertEqual(join["env"], {"GH_TOKEN": ""})
         self.assertEqual(
             join["with"],
             {

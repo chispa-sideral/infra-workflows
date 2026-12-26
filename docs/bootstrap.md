@@ -473,8 +473,9 @@ and the run stops in `trust-gate`. Configure the identity with:
 
 Check the `sub` format of the owner's repositories first. Older repositories
 use `repo:OWNER/REPO:...` without the IDs, unless they opted in to the
-immutable format, and an organization can define its own template. Opt the older
-ones in so that one subject matches them all. If you cannot, use
+immutable format, and an organization can define its own template. If all of them
+use the older format, the subject is `repo:OWNER/*`. If the owner has both, opt
+the older ones in so that one subject matches them all. If you cannot, use
 `repo:OWNER*/*`, and only together with the `repository_owner_id` rule: the
 pattern alone also matches other owners whose name starts the same way.
 Tailscale does not allow editing the `Subject` match after creation, so
@@ -487,7 +488,7 @@ What this admits:
   consumer repository can open a pull request whose `trust-gate` joins. The gates
   execute no code from the consumer, and the reviewer runs without tools, so
   that person gets no connection of their own. A pull request from a fork gets no
-  OIDC token, unless a private repository enables "Send write tokens to
+  OIDC token, unless a private or internal repository enables "Send write tokens to
   workflows from pull requests"; keep that setting off.
 - **All four jobs share the tags.** The gates can reach every service the tags
   can. Let the tags reach only services that authenticate their callers, or that

@@ -220,6 +220,10 @@ class PrepareTests(unittest.TestCase):
         for job_pin in [None, "", "b" * 40]:
             with self.subTest(job_pin=job_pin), self.assertRaises(Rejected):
                 self.tailscale_outputs(settings, "false", job_pin=job_pin)
+        # Only the exact opt-out lifts the requirement.
+        for require_pin in ["", "False", "0"]:
+            with self.subTest(require_pin=require_pin), self.assertRaises(Rejected):
+                self.tailscale_outputs(settings, "false", require_pin=require_pin, job_pin=None)
 
     def test_exit_request_requires_tenant_and_exit_node(self):
         for settings in [{}, {"tailscale": {"oauth_client_id": "client", "tags": ["tag:ci"]}}]:
