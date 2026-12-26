@@ -102,7 +102,7 @@ stacks:
   - id: erp
     adapter: odoo
     path: infra/erp
-    odoo_user: 34  # admin@example.com
+    odoo_user: 34  # infra-runner@example.com
 ```
 
 [The `odoo` adapter](adapters.md#the-odoo-adapter) says what the stack's
@@ -131,7 +131,8 @@ directory holds.
   read-only form. Name a user with no more rights than the stack needs.
 
 The tenant administrator first sets up
-[Odoo job keys](bootstrap.md#odoo-job-keys).
+[Odoo job keys](bootstrap.md#odoo-job-keys), which includes a dedicated
+infra-runner user that stacks can name.
 
 The prose after the frontmatter may be at most 6144 bytes. The trust gate
 refuses a longer one on PR and push runs, and the report gives its size. Only
