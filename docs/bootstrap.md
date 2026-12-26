@@ -288,28 +288,45 @@ A repository with an `odoo` [stack](usage.md#the-odoo-user-of-a-stack) needs no
 such stack of a job; [the Odoo issuer](broker.md#the-odoo-issuer) describes how. The same
 action mints the [runtime keys](usage.md#runtime-keys) that consumers declare for
 their applications. The setup
-is one server action and one cron in the tenant's Odoo 18, and nothing else.
-They ship with this project as a `@godoo-dev/stateman` module,
+in the tenant's Odoo 18 is one server action, one cron and two users. The action
+and the cron ship with this project as a `@godoo-dev/stateman` module,
 [`job-keys.mjs`](../components/odoo/job-keys.mjs).
 
-1. **Service account.** Choose the internal Odoo user the broker logs in as and
-   note its numeric user ID. It needs no administrator rights, and password
-   login over RPC must work for it, so without two-factor authentication. The
-   action accepts calls from this user ID only. Whoever holds its password can
-   obtain a key of any other user, so use it for nothing broader.
+Keep the two users separate, and use neither as a person's account:
+
+| User | Rights | Used by |
+| --- | --- | --- |
+| Broker account | Internal user without administrator rights, with password login over RPC. | The broker, only to run the server action. The action refuses to mint a key for it. |
+| Infra-runner user | Internal user with **Administration / Settings** rights, without a password. | `odoo` stacks, which name its ID in [`odoo_user`](usage.md#the-odoo-user-of-a-stack) and receive a key for each job. |
+
+1. **Broker account.** Create the internal Odoo user the broker logs in as and
+   note its numeric user ID. Password login over RPC must work for it, so without
+   two-factor authentication. The action accepts calls from this user ID only.
+   Whoever holds its password can obtain a key of any other user, so use it for
+   nothing broader.
 2. **Resources.** In `OWNER/infra-state`, create a directory for the stack, such
    as `infra/odoo`. Copy `job-keys.mjs` there from the release tag in use, and
-   beside it write `resources.mjs`:
+   beside it write `resources.mjs`, which also declares the infra-runner user:
    ```js
+   import { lookup, resource } from '@godoo-dev/stateman';
    import { jobKeys } from './job-keys.mjs';
 
-   export const resources = jobKeys({ brokerUserId: 123 });
+   export const resources = [
+     ...jobKeys({ brokerUserId: 123 }),
+     resource('res.users', 'infra_workflows.runner_user', {
+       name: 'Infra runner',
+       login: 'infra-runner@example.com',
+       groups_id: [lookup('res.groups', { full_name: 'Administration / Settings' })],
+     }),
+   ];
    ```
+   The lookup matches the group's English name.
 3. **First deployment, by hand.** The broker cannot mint until the action
    exists. A tenant administrator runs stateman once with an existing Odoo
-   administrator login, from a machine that may hold it. With Node.js 24, work
-   in a copy of the stack directory outside the repository, so that nothing
-   below is committed:
+   administrator login, from a machine that may hold it. This run creates the
+   action, the cron and the infra-runner user. With Node.js 24, work in a copy of
+   the stack directory outside the repository, so that nothing below is
+   committed:
    ```sh
    mkdir odoo-setup && cd odoo-setup
    cp -r PATH_TO_INFRA_STATE/infra/odoo resources
@@ -334,10 +351,10 @@ They ship with this project as a `@godoo-dev/stateman` module,
    ```
    `drift` must exit `0`. Check in Odoo that the scheduled action
    "infra-workflows: remove expired job keys" is active, and note the record ID
-   of the server action "infra-workflows: job keys". The cron runs as the
-   administrator who created it, and Odoo stops running it when that user is no
-   longer an administrator; assign it to another one before that happens, or
-   afterwards and activate it again.
+   of the server action "infra-workflows: job keys" and the user ID of the
+   infra-runner user. The cron runs as the administrator who created it, and Odoo
+   stops running it when that user is no longer an administrator; assign it to
+   the infra-runner user now.
    Delete `plan.json`, and keep `recovery.json`.
 4. **Broker.** Give the operator the origin, database, service login, action ID
    and the [wrapped password](broker.md#wrap-an-issuers-secret) for the tenant's
@@ -348,14 +365,23 @@ They ship with this project as a `@godoo-dev/stateman` module,
    an `odoo` stack; the broker reads the signed scope with it. The state
    repository needs nothing more.
 6. **Maintenance.** Declare the directory
-   as an ordinary [`odoo` stack](adapters.md#the-odoo-adapter) of `OWNER/infra-state`, which maintains both
-   records from then on. Its `odoo_user` must be the ID of an Odoo administrator, because
-   only administrators can edit server actions. To update, copy the module from
+   as an ordinary [`odoo` stack](adapters.md#the-odoo-adapter) of `OWNER/infra-state`, which maintains these
+   records from then on. Set its `odoo_user` to the infra-runner user's ID; only
+   an administrator can edit server actions. To update, copy the module from
    the new release tag in a reviewed pull request.
+
+Every other `odoo` stack of the tenant can name the infra-runner user too, so a
+new consumer needs no Odoo setup of its own. Its jobs then hold administrator
+keys, previews included; where a stack needs less, name a service user with
+narrower rights for that consumer.
+
+A stack that has to run before the infra-runner user exists names an existing
+administrator's ID. Once an apply or the first deployment has created the user,
+change `odoo_user` and [retire the stack's journal](#repair-an-odoo-recovery-journal).
 
 An Odoo administrator can edit the action and so decide who gets a key. The
 action's checks protect against every other user. To move the broker to another
-service account, change `brokerUserId` and the broker's settings together.
+account, change `brokerUserId` and the broker's settings together.
 
 ### Repair an Odoo recovery journal
 
