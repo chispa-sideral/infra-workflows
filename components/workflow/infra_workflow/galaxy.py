@@ -120,7 +120,7 @@ def artifact_zip(client, repository, artifact_id):
 
 
 def restore(client, repository, store):
-    """Fill `store` from the repository's newest artifacts; whether it is complete and need not be uploaded again.
+    """Fill `store` from the newest artifacts; whether the newest alone is complete and not about to expire.
 
     Any workflow of the repository, on any branch, can write such an artifact. So nothing of it is
     unpacked: only the pinned names are read, in memory, and only the pinned bytes are written.
@@ -129,7 +129,7 @@ def restore(client, repository, store):
     missing = {archive_name(name, version): digest for name, version, digest in COLLECTIONS}
     listed = client.get(f"repos/{repository}/actions/artifacts?name={STORE}&per_page=30")["artifacts"]
     usable = [item for item in listed if not item["expired"] and item["size_in_bytes"] <= ARTIFACT_LIMIT]
-    renewal, lasting = (datetime.now(UTC) + RENEWAL).strftime("%Y-%m-%dT%H:%M:%SZ"), True
+    renewal = (datetime.now(UTC) + RENEWAL).strftime("%Y-%m-%dT%H:%M:%SZ")
     for item in usable[:3]:
         try:
             with artifact_zip(client, repository, item["id"]) as archive:
@@ -139,10 +139,10 @@ def restore(client, repository, store):
                     if sha256(data) == missing[name]:
                         keep(store / name, data)
                         del missing[name]
-                        lasting = lasting and item["expires_at"] > renewal
         except Exception:
             # A damaged artifact must not hide an older good one.
             continue
         if not missing:
-            return lasting
+            # Otherwise the caller uploads again, so that bad artifacts cannot push the last good one out of reach.
+            return item is usable[0] and (item["expires_at"] or "") > renewal
     return False

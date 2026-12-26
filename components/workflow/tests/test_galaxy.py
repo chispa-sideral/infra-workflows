@@ -151,8 +151,8 @@ class RestoreTests(StoreCase):
         self.assertEqual(list(self.store.iterdir()), [])
         self.assertEqual([path.name for path in self.store.parent.iterdir()], ["store"])
 
-    def test_an_older_good_artifact_is_found_behind_bad_ones(self):
-        self.assertTrue(self.restore(b"not a zip", zipped({FIRST: b"poisoned"}), zipped({FIRST: ONE, SECOND: TWO})))
+    def test_an_older_good_artifact_is_found_behind_bad_ones_and_uploaded_again(self):
+        self.assertFalse(self.restore(b"not a zip", zipped({FIRST: b"poisoned"}), zipped({FIRST: ONE, SECOND: TWO})))
         self.assertEqual(self.kept(), {FIRST: ONE, SECOND: TWO})
 
     def test_what_is_incomplete_or_about_to_expire_is_uploaded_again(self):
