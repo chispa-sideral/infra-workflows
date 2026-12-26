@@ -89,6 +89,19 @@ For a tenant that will use an `odoo` stack, the order is: deploy the broker
 its grants), set up [Odoo job keys](bootstrap.md#odoo-job-keys), and only then
 sign a scope with the stack and its `odoo_user`.
 
+**Runtime keys.** An `odoo` stack can declare
+[`runtime_keys`](usage.md#runtime-keys): Odoo API keys without an expiry date for
+the project's application, which `apply` delivers through `exports`. Scopes that
+declare none change nothing. Before anyone signs a scope with them, the operator
+deploys the broker (`broker-v0.2.0` has the new `/v1/runtime-keys`; an older one
+refuses the whole scope and its grants), and a tenant that already deployed
+`job-keys.mjs` from a candidate replaces it with this release's
+([maintenance](bootstrap.md#odoo-job-keys)): the earlier action refuses to mint
+such a key, which fails the apply with `HTTP 502: odoo` before any stack runs.
+Before `v2` moves to this release, maintainers confirm on `v2-rc`, against a
+staging Odoo, that a runtime key is delivered, still works after the job's cleanup
+and the next cron run, and is not minted again by the next run.
+
 `read-state` takes an optional `stack`, and `age-key` is optional for a job that
 needs only `commit` or `blob`. Finish running applies before `v2` moves: a saved
 plan of one release cannot be applied by the other. State files, exports and

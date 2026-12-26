@@ -612,11 +612,11 @@ class OdooKeyTests(unittest.TestCase):
         self.propose(ODOO_STACK, ODOO_STACK | {"id": "crm", "path": "infra/crm", "odoo_user": 8})
         connect(self, self.world)
 
-    def propose(self, *stacks):
+    def propose(self, *stacks, **changes):
         """Sign a scope with these stacks onto the pull request's head."""
         own = {"repository": REPOSITORY, "repository_id": REPOSITORY_ID, "owner_id": OWNER}
         self.stacks = list(stacks)
-        raw = scope_document(**own, grants=None, stacks=self.stacks)
+        raw = scope_document(**own, grants=None, stacks=self.stacks, **changes)
         self.world.propose(raw, self.sign(raw), self.signers)
 
     def step(self, operation, check="9001", **env):
@@ -719,6 +719,43 @@ class OdooKeyTests(unittest.TestCase):
         self.assertEqual([name.split()[-1] for name in self.names()], ["9003", "key"])
         # Every run, because Odoo's own cleanup may have deleted the row without clearing its cache.
         self.assertEqual(self.odoo.cleared, cleared + 2)
+
+    def ask(self, *names, check="9001", **job):
+        """Ask for runtime keys as `apply` does, in a push run of the commit the signed scope is on."""
+        self.world.job = {
+            "job_workflow_ref": WORKFLOW_REF,
+            "event_name": "push",
+            "environment": "machines-executor",
+            "check_run_id": check,
+            "ref": "refs/heads/main",
+            "sha": HEAD,
+        } | job
+        location = broker_client.managed(LOCATION, WORKFLOW_REF)
+        return broker_client.runtime_keys(location, REQUEST, list(names), HEAD)
+
+    def test_a_runtime_key_has_no_expiry_and_outlives_the_cleanup_of_its_job_and_the_cron(self):
+        self.propose(ODOO_STACK | {"runtime_keys": {"app_odoo": 8, "other": 7}}, exports={"app_odoo": [], "other": []})
+        self.step(prepare.prepare_bootstrap)
+        keys = self.ask("app_odoo")
+        _, row = self.odoo.keys
+        self.assertEqual(keys, {"app_odoo": row["key"]})
+        self.assertEqual((row["user_id"], row["scope"], row["expiration_date"]), (8, None, None))
+        self.step(prepare.revoke_tokens)
+        self.odoo.run(self.odoo.cron["code"], 1, {})
+        self.assertEqual(self.odoo.keys, [row])
+
+    def test_a_job_asks_once_for_runtime_keys_also_when_it_needed_none(self):
+        self.propose(ODOO_STACK | {"runtime_keys": {"app_odoo": 8}}, exports={"app_odoo": []})
+        self.assertEqual(self.ask(), {})
+        with self.assertRaisesRegex(Rejected, "HTTP 409: replayed"):
+            self.ask("app_odoo")
+        with self.assertRaisesRegex(Rejected, "HTTP 403: environment"):
+            self.ask("app_odoo", check="9002", environment="machines-planner")
+        # As for a job's own key: with one of the broker's user, its holder could mint more.
+        self.propose(ODOO_STACK | {"runtime_keys": {"app_odoo": 6}}, exports={"app_odoo": []})
+        with self.assertRaisesRegex(Rejected, "HTTP 502: odoo"):
+            self.ask("app_odoo", check="9003")
+        self.assertEqual(self.odoo.keys, [])
 
     def test_the_action_serves_the_broker_alone_and_only_its_own_kind_of_job_name(self):
         settings = dict(self.world.broker.config["tenants"][OWNER]["issuers"]["odoo"])
@@ -848,6 +885,17 @@ class SharedRuleTests(unittest.TestCase):
                 ]
             },
             "sixteen stacks": {"stacks": [stack | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(16)]},
+            "runtime keys of two stacks": {
+                "stacks": [
+                    ODOO_STACK | {"runtime_keys": {"app": 57, "web": 57}},
+                    ODOO_STACK | {"id": "crm", "path": "infra/crm", "runtime_keys": {"batch": 7}},
+                ],
+                "exports": {"app": [recipient], "web": [], "batch": None, "an_output": []},
+            },
+            "sixteen runtime keys": {
+                "stacks": [ODOO_STACK | {"runtime_keys": {f"k{n}": 7 for n in range(16)}}],
+                "exports": {f"k{n}": [] for n in range(16)},
+            },
         }
         refused = {
             "unknown schema": {"schema_version": 4},
@@ -905,6 +953,31 @@ class SharedRuleTests(unittest.TestCase):
             **{
                 f"odoo user {value!r}": {"stacks": [ODOO_STACK | {"odoo_user": value}]}
                 for value in [0, -7, 1 << 31, 7.0, "7", "erp@example.invalid", True, None, [7]]
+            },
+            **{
+                f"runtime keys {value!r}": {"stacks": [ODOO_STACK | {"runtime_keys": value}], "exports": {"app": []}}
+                for value in [None, {}, [], ["app"], "app", 57]
+                + [{"app": user} for user in [0, -7, 1 << 31, 7.0, "57", True, None, [57], {"user": 57}]]
+            },
+            "runtime key without exports": {"stacks": [ODOO_STACK | {"runtime_keys": {"app": 57}}]},
+            "runtime key without its export": {
+                "stacks": [ODOO_STACK | {"runtime_keys": {"app": 57, "web": 57}}],
+                "exports": {"app": []},
+            },
+            "one runtime key of two stacks": {
+                "stacks": [
+                    ODOO_STACK | {"runtime_keys": {"app": 57}},
+                    ODOO_STACK | {"id": "crm", "path": "infra/crm", "runtime_keys": {"app": 57}},
+                ],
+                "exports": {"app": []},
+            },
+            "too many runtime keys": {
+                "stacks": [ODOO_STACK | {"runtime_keys": {f"k{n}": 7 for n in range(17)}}],
+                "exports": {f"k{n}": [] for n in range(17)},
+            },
+            "another adapter with runtime keys": {
+                "stacks": [stack | {"runtime_keys": {"app": 57}}],
+                "exports": {"app": []},
             },
             "repeated stack id": {"stacks": [stack, stack | {"path": "infra/other"}]},
             "repeated stack path": {"stacks": [stack, stack | {"id": "other"}]},

@@ -179,6 +179,18 @@ def call(path, broker, env, body):
     return grant
 
 
+def runtime_keys(broker, env, names, source_sha):
+    """Lasting keys by name, as the signed scope at `source_sha` declares them. A job can ask once, also for none."""
+    answer = request("/v1/runtime-keys", broker, env, {"names": names})
+    keys = answer.get("runtime_keys")
+    # Masked by hand: the consumer chose the names, and masking otherwise goes by a name that looks secret.
+    for key in keys.values() if isinstance(keys, dict) else ():
+        redaction.protect(key)
+    require(isinstance(keys, dict) and keys.keys() == set(names) and all(map(valid_value, keys.values())), UNAVAILABLE)
+    require(not names or answer.get("source_sha") == source_sha, "the broker read the scope of another commit")
+    return keys
+
+
 def revoke_issued(broker, env, adapters):
     """End everything the broker issued to this job, which the broker identifies by the verified job alone."""
     try:

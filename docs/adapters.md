@@ -268,7 +268,10 @@ more are removed wherever they occur. Any other value is shown as it is written:
 pass a secret for a field with an ordinary name as a project input.
 
 The receipt lists the managed records with their IDs, as read again after apply.
-The stack has no outputs and no `exports`.
+The stack has no outputs. Its [runtime keys](usage.md#runtime-keys), and nothing
+else of it, are delivered through `exports`; the workflow has them minted itself,
+and neither stateman nor the definitions receive one. Each key to be minted is an
+entry of `effects.resources` with the type `runtime_key`.
 
 ### The recovery journal
 

@@ -8,13 +8,16 @@ export const CRON = 'infra_workflows.job_key_cron';
 
 // Only keys with this prefix are ever deleted.
 const PREFIX = 'infra-workflows job ';
+// Keys of consumers' applications. They stay until someone deletes them in Odoo.
+const RUNTIME_PREFIX = 'infra-workflows runtime ';
 // A managed job runs for at most 45 minutes. Odoo keeps accepting an expired key it has cached until
 // the next cron run, and its scheduler can start that a minute or more late: together within an hour.
 const LIFETIME_MINUTES = 50;
 const CRON_MINUTES = 5;
 
 const actionCode = (brokerUserId) => `
-# Mints and revokes the Odoo keys of one infra-workflows job. Managed by infra-workflows; do not edit.
+# Mints and revokes the Odoo keys of one infra-workflows job, and mints the keys it delivers to applications.
+# Managed by infra-workflows; do not edit.
 # Internal users may start this action, so the caller is checked before anything else.
 if env.uid != ${brokerUserId}:
     raise UserError('Only the infra-workflows broker may run this action.')
@@ -23,8 +26,11 @@ check_run_id = request.get('check_run_id')
 if not (isinstance(check_run_id, str) and check_run_id.isascii() and check_run_id.isdigit()):
     raise UserError('A job execution ID is required.')
 name = '${PREFIX}' + check_run_id
-if request.get('operation') == 'mint':
+if request.get('operation') in ('mint', 'mint_runtime'):
     expires = datetime.datetime.utcnow() + datetime.timedelta(minutes=${LIFETIME_MINUTES})
+    if request.get('operation') == 'mint_runtime':
+        # For an application: no expiry date, and a name that neither the revoke below nor the cron matches.
+        name, expires = '${RUNTIME_PREFIX}' + check_run_id, None
     minted = []
     # One key per requested user, in order. An error undoes them all.
     for user_id in request.get('user_ids'):

@@ -220,6 +220,36 @@ class CallTests(unittest.TestCase):
         self.assertEqual(set(redaction.redacted(leaked).split()), {redaction.REDACTED})
         printed.assert_any_call("::add-mask::issued-key-value", flush=True)
 
+    def test_runtime_keys_are_masked_under_any_name_and_must_be_the_ones_asked_for_at_the_reviewed_commit(self):
+        def ask(answer, *names):
+            with (
+                patch.object(broker_client, "request", return_value=answer) as request,
+                patch.dict(redaction.os.environ, GITHUB_ACTIONS="true"),
+            ):
+                try:
+                    return broker_client.runtime_keys(self.location, OIDC, list(names), "a" * 40)
+                finally:
+                    request.assert_called_once_with("/v1/runtime-keys", self.location, OIDC, {"names": list(names)})
+
+        printed = self.enterContext(patch("builtins.print"))
+
+        good = {"source_sha": "a" * 40, "runtime_keys": {"app": "lasting-key-of-app"}}
+        self.assertEqual(ask(good, "app"), good["runtime_keys"])
+        printed.assert_any_call("::add-mask::lasting-key-of-app", flush=True)
+        self.assertEqual(ask({"runtime_keys": {}}), {})
+        for name, answer in {
+            "another name": good | {"runtime_keys": {"web": "refused-key-of-web"}},
+            "one more": good | {"runtime_keys": good["runtime_keys"] | {"web": "x"}},
+            "no key": good | {"runtime_keys": {"app": ""}},
+            "a list": good | {"runtime_keys": ["app"]},
+            "nothing": {},
+            "another commit": good | {"source_sha": "b" * 40},
+        }.items():
+            with self.subTest(name), self.assertRaises(Rejected):
+                ask(answer, "app")
+        # Also a key that is then refused.
+        self.assertEqual(redaction.redacted("refused-key-of-web"), redaction.REDACTED)
+
     def test_a_job_without_the_oidc_capability_sends_nothing(self):
         for env in [{}, {"ACTIONS_ID_TOKEN_REQUEST_URL": OIDC["ACTIONS_ID_TOKEN_REQUEST_URL"]}]:
             with self.subTest(env=env), self.assertRaisesRegex(Rejected, "id-token: write"):

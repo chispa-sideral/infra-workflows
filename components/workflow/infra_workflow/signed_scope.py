@@ -139,6 +139,13 @@ def parse_stacks(stacks):
     return stacks
 
 
+def check_runtime_keys(header):
+    """Hold the names of the `runtime_keys` of all stacks, already valid for their adapters, to `exports`."""
+    names = [name for stack in header.get("stacks", []) for name in stack.get("runtime_keys", {})]
+    require(len(names) == len(set(names)) <= 16, "expected at most 16 runtime keys, each name in one stack")
+    require(set(names) <= set(header.get("exports", {})), "each runtime key needs an entry in scope exports")
+
+
 def parse_reviewer(raw_reviewer):
     """Validate optional `reviewer` frontmatter mapping with required `adapter` and `model`."""
     require(
@@ -275,6 +282,7 @@ def document(raw, expected, required=JOB_CONTEXT):
         header["grants"] = parse_grants(header["grants"])
     if "stacks" in header:
         header["stacks"] = parse_stacks(header["stacks"])
+        check_runtime_keys(header)
     require(bool(match[2].strip()), "scope permission document is empty")
     return header, text
 

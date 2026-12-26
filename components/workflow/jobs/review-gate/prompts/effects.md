@@ -27,6 +27,12 @@ ownership, destruction and exposure, never reject or escalate one only because i
 holds or reads a secret. The preview shows a sensitive attribute that holds a
 value as redacted and an empty one as empty; a redacted value alone does not make
 an effect unassessable.
+An effect of type runtime_key is a lasting API key for a consumer's application. Apply
+has it minted for the user in `after` and exports it encrypted to the recipients there;
+its value is never shown. The runtime_keys and exports of the signed scope declare the
+user and the recipients, and that declaration is its authority: do not reject or
+escalate it as an exported credential, a new privilege or a new recipient. Limits in the
+scope's prose still apply to it.
 Reject planned effects that persist or export privileged provider credentials.
 Assess credential flows from source and the redacted plan together.
 Approve covered work automatically, reject contradictory or unsafe work, and

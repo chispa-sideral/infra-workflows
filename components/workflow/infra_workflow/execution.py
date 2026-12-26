@@ -171,6 +171,29 @@ class Executor:
         names = {stack["id"]: state_name(stack) for stack in self.stacks}
         return {stack_id: self.snapshot.state(name) for stack_id, name in names.items() if name is not None}
 
+    def export_path(self, name):
+        return f"{self.store.outputs_prefix}{name}.sops.json"
+
+    def exported_to(self, path, recipients):
+        """Whether the snapshot holds this export file, encrypted to exactly these recipients."""
+        from . import state_codec
+
+        blob = dict(self.snapshot.outputs).get(path)
+        return blob is not None and state_codec.sops_recipients(self.store.read_blob(blob)) == set(recipients)
+
+    def runtime_keys_due(self, stack):
+        """What a review reads about each runtime key `apply` has minted for lack of its export file, by name."""
+        return {
+            name: {
+                "address": "runtime_keys." + name,
+                "type": "runtime_key",
+                "actions": ["create"],
+                "after": {"user": user, "recipients": self.export_recipients[name]},
+            }
+            for name, user in stack.get("runtime_keys", {}).items()
+            if not self.exported_to(self.export_path(name), self.export_recipients[name])
+        }
+
     def _login(self, stack):
         """The stack's provider logins and, where its adapter has one, the login the broker issued for it."""
         credentials, use_oidc, files = self._provider_login(stack)
@@ -260,6 +283,7 @@ class Executor:
         plans = Path(area) / "plans"
         plans.mkdir(mode=0o700)
         entries, exported = [], set()
+        runtime_keys = {name for stack in self.stacks for name in stack.get("runtime_keys", {})}
         for stack in self.stacks:
             try:
                 instance = self.stack(stack)
@@ -272,6 +296,11 @@ class Executor:
                 names = {n for n in self.export_recipients if n in outputs and outputs[n]["actions"] != ["delete"]}
                 require(names.isdisjoint(exported), "two stacks produce the same exported output")
                 exported |= names
+                # Also one that is being deleted: its file would pass for the key's.
+                require(runtime_keys.isdisjoint(outputs), "a runtime key has the name of an OpenTofu output")
+            if due := self.runtime_keys_due(stack):
+                effects = preview["effects"] | {"resources": [*preview["effects"]["resources"], *due.values()]}
+                preview = preview | {"status": "changes", "effects": effects}
             private_write(plans / f"{stack['id']}.plan", sealed)
             entries.append({"id": stack["id"], "preview": preview | {"plan_sha256": sha256(sealed)}})
         return {

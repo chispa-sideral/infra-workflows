@@ -39,6 +39,7 @@ STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
+RUNTIME_KEY_LIMIT = 16
 
 GRANT_FIELDS = {
     "caller_owner_id",
@@ -216,6 +217,12 @@ def valid_stacks(stacks):
     )
 
 
+def valid_runtime_keys(header):
+    """Each name once in the whole scope and with an entry in `exports`; few enough to name in one request."""
+    names = [name for stack in header.get("stacks", []) for name in stack.get("runtime_keys", {})]
+    return len(names) == len(set(names)) <= RUNTIME_KEY_LIMIT and set(names) <= set(header.get("exports", {}))
+
+
 def valid_exports(exports):
     return (
         isinstance(exports, dict)
@@ -281,6 +288,7 @@ def document(raw, expected):
         and header["infrastructure_path"] == "infra"
         and ("exports" not in header or valid_exports(header["exports"]))
         and ("stacks" not in header or valid_stacks(header["stacks"]))
+        and valid_runtime_keys(header)
         and ("reviewer" not in header or valid_reviewer(header["reviewer"]))
         and ("reviewers" not in header or "reviewer" not in header)
         and ("reviewers" not in header or strings(header["reviewers"], REVIEWER_PREFERENCE.fullmatch, 1 << 14))
@@ -311,6 +319,14 @@ def issuable(header):
             stacks.setdefault(stack["adapter"], {})[stack["id"]] = own_fields(stack)
     need(stacks, "scope")
     return stacks
+
+
+def runtime_users(header):
+    """The user of each declared runtime key, by adapter and name."""
+    users: dict[str, dict] = {}
+    for stack in header.get("stacks", []):
+        users.setdefault(stack["adapter"], {}).update(stack.get("runtime_keys", {}))
+    return users
 
 
 def covers(grant, claims, permissions):

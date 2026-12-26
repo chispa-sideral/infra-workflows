@@ -68,6 +68,7 @@ stacks:
 | `path` | Distinct directory of the stack: `infra` or one below it. |
 | `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. An `ansible.microsoft.ad` stack gets only the logins it lists, such as `microsoft/ad`. An `odoo` stack cannot list any. |
 | `odoo_user` | Belongs to the adapter `odoo`, which requires it: the numeric ID of the [Odoo user the stack runs as](#the-odoo-user-of-a-stack). |
+| `runtime_keys` | Optional, belongs to the adapter `odoo`: [lasting API keys for the project's application](#runtime-keys), as a map from a name to the numeric ID of an Odoo user. |
 
 The first four fields are common to every stack. Any other field belongs to one
 adapter and is refused on a stack of another.
@@ -167,13 +168,13 @@ onboarding when neither `infra/scope.md` nor `infra/scope.md.sig` exists on the
 admitted base branch, PR runs inherit the tenant or shared defaults. The PR's proposed scope
 is still verified for signature validity, context, and allowlist compliance.
 
-`exports` maps sensitive output names of `opentofu` stacks to lists of public age
-recipients (`age1...`). Omitting recipients for a declared export (leaving the
+`exports` maps sensitive output names of `opentofu` stacks, and the names of
+[runtime keys](#runtime-keys), to lists of public age recipients (`age1...`). Omitting recipients for a declared export (leaving the
 value empty or `[]`) defaults to the established state recipients
 (`state_age_recipient`, `project-age-recipient`, and `recovery_recipient` when
 configured). When explicit recipients are listed, `recovery_recipient` (if
 configured) is included automatically so no exported output can land
-unencrypted or unrecoverable. Declared outputs must be marked `sensitive = true`
+unencrypted or unrecoverable. Declared OpenTofu outputs must be marked `sensitive = true`
 in OpenTofu; preview and apply reject nonsensitive exports. Two stacks cannot
 produce the same exported name.
 
@@ -395,7 +396,8 @@ the `state` branch at `outputs/<repository-id>/<output>.sops.json`.
   when both are unchanged. Stale export files are removed when an export is
   removed from `infra/scope.md` or is no longer produced by OpenTofu. With
   several `opentofu` stacks, removal waits until the last of them succeeded.
-  Stacks of other adapters never touch these files.
+  A repository without an `opentofu` stack removes no export file. The file of a
+  [runtime key](#runtime-keys) has its own rule for when it is written.
 - **Retrieving and decrypting on a host:** fetch
   `outputs/<repository-id>/<output>.sops.json` from the `state` branch using a
   read-only credential for the state repository, then decrypt locally with the
@@ -409,6 +411,54 @@ the `state` branch at `outputs/<repository-id>/<output>.sops.json`.
 - **Revocation:** removing a recipient from `exports` stops future exports to
   that identity; rotate the underlying credential to revoke access to values
   already retrieved from earlier commits.
+
+### Runtime keys
+
+An application that calls Odoo needs a login that outlives the job that deployed
+it. An `odoo` stack can declare one API key per name, for any Odoo user, and
+`apply` delivers it as an [export](#exported-sensitive-outputs) of the same name:
+
+```yaml
+stacks:
+  - id: erp
+    adapter: odoo
+    path: infra/erp
+    odoo_user: 34
+    runtime_keys:
+      app_odoo: 57  # the user the application runs as
+exports:
+  app_odoo: [age1<runtime recipient>]
+```
+
+[Project credentials](consumers/credentials.md#example-an-odoo-api-key-for-an-application)
+follows such a key from the declaration to the application.
+
+- **Names:** each needs an entry in `exports`, belongs to one stack and must not
+  be the name of an OpenTofu output, not even of one the same run removes. A
+  scope can declare 16 keys.
+- **The user:** the numeric ID follows the rules of
+  [`odoo_user`](#the-odoo-user-of-a-stack), and the signature is the permission
+  here too. The two users need not be the same.
+- **When a key is minted:** only by `apply`, and only when the export file does
+  not exist yet or its recipients changed. The preview lists the key as
+  `runtime_keys.<name>` with its user and everyone who can decrypt it, for the
+  scope gate to review. Otherwise the key is left alone.
+- **How it is delivered:** before the first stack runs, `apply` has the
+  [token broker](broker.md#runtime-keys) mint the key, encrypts it and commits
+  `outputs/<repository-id>/<name>.sops.json` on the `state` branch. The
+  decrypted value is the key as a JSON string. It is never part of a plan, the log,
+  the report or the recovery journal.
+- **It does not expire,** and nothing here rotates or revokes it. Removing the
+  declaration leaves the key valid. An Odoo administrator can delete it in Odoo.
+- **Another user needs another name.** Changing only the ID keeps the file, and
+  with it the key of the previous user.
+- **A recipient change mints a new key,** because the broker keeps no copy of the
+  old one, which stays valid in Odoo. An export without explicit recipients
+  follows the state recipients, so [rotating the state
+  identity](broker.md#rotate-keys) counts as such a change.
+- **A failed delivery:** if `apply` stops after the key was minted and before its
+  file was committed, nobody has that key. The next run mints another, and the
+  unused one stays in Odoo.
 
 ## Failures and recovery
 

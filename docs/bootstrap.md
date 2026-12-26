@@ -285,7 +285,9 @@ Use native OIDC when the provider needs to request fresh tokens itself.
 
 A repository with an `odoo` [stack](usage.md#the-odoo-user-of-a-stack) needs no
 `ODOO_*` login in the provider files. The broker issues an Odoo API key for each
-such stack of a job; [the Odoo issuer](broker.md#the-odoo-issuer) describes how. The setup
+such stack of a job; [the Odoo issuer](broker.md#the-odoo-issuer) describes how. The same
+action mints the [runtime keys](usage.md#runtime-keys) that consumers declare for
+their applications. The setup
 is one server action and one cron in the tenant's Odoo 18, and nothing else.
 They ship with this project as a `@godoo-dev/stateman` module,
 [`job-keys.mjs`](../components/odoo/job-keys.mjs).

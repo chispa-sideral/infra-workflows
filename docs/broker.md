@@ -21,6 +21,9 @@ The broker itself holds no secret:
   account's password, is in the broker's configuration, wrapped by the tenant's
   KMS key.
 
+One kind of credential outlasts the job: a [runtime key](#runtime-keys), which a
+signed scope declares for the project's application.
+
 ## Responsibilities and boundaries
 
 The broker has a core and issuer modules. The core decides who a job is and
@@ -33,9 +36,10 @@ issuer module knows one target system and nothing about jobs beyond an ID.
 | State tokens, age identities and GitHub App tokens | Its tenant settings |
 | Verifying the signed scope at the job's commit | Issuing and revoking through its target's API |
 | Unwrapping secrets, calling issuers and returning credentials per stack | |
+| Who may ask for a [runtime key](#runtime-keys), once per job | Minting a runtime key that its own revocation and cleanup leave alone |
 
 A module receives its own settings and unwrapped secret, the job execution ID
-and its stacks' own fields. It receives no token, repository name, state
+and its stacks' own fields, or the users of the runtime keys to mint. It receives no token, repository name, state
 identity or other stack. The common stack fields (`id`, `adapter`, `path`,
 `providers`) are the core's; any other field must be claimed by the module of
 the stack's adapter, or the whole scope is refused.
@@ -52,8 +56,9 @@ login stays in the tenant's `providers-*.sops.json`.
 
 1. Write one module in
    [`infra_broker/issuers/`](../components/broker/infra_broker/issuers/__init__.py)
-   with the four functions its package describes: `valid_fields`,
-   `valid_settings`, `issue` and `revoke`. `revoke` must be repeatable and must
+   with the functions its package describes: `valid_fields`,
+   `valid_settings`, `issue`, `revoke` and, when its fields include
+   `runtime_keys`, `issue_runtime`. `revoke` must be repeatable and must
    find everything issued to a job from the job execution ID alone, because the
    broker remembers nothing it issued. Each secret value that `issue` returns has
    at least 8 characters, surrounding spaces not counted, and a name that
@@ -93,8 +98,9 @@ against GitHub's published keys, issuer, the broker's own audience, and the
 | `POST /v1/state-reader` | [`read-state`](../.github/actions/read-state/action.yml) in a consumer's own job | The job is not one of `infra.yml` | `state_repository` and a `state_token` with `contents: read`; no age identity |
 | `POST /v1/github-token` | [`github-token`](../.github/actions/github-token/action.yml) in a consumer's own job | The job is not one of `infra.yml`; the target repository's signed scope [grants](#tokens-for-another-repository) this job the requested permissions | `token`, an installation token for the one target repository with exactly the requested permissions |
 | `POST /v1/revoke` | The cleanup step of `plans-preview` and `apply` | Everything `/v1/bootstrap` requires of the job except an unused `check_run_id`, and environment `machines-planner` or `machines-executor`; it may be called again | `revoked`, the adapters whose issuer ended what it had [issued](#issued-credentials) to this job execution |
+| `POST /v1/runtime-keys` | `apply`, before it runs a stack | Everything `/v1/bootstrap` requires of the job, environment `machines-executor`, and the first such request of this `check_run_id` | `runtime_keys`, a [lasting key](#runtime-keys) for each name asked for |
 
-`/v1/bootstrap` and `/v1/state-reader` release nothing unless the tenant's
+`/v1/bootstrap`, `/v1/runtime-keys` and `/v1/state-reader` release nothing unless the tenant's
 [key registry](#tenant-key-registry) lists the calling repository.
 `/v1/github-token` does not consult the registry: its authority is the target
 repository's signed grant.
@@ -304,6 +310,30 @@ Provider App, `scope`, `context` and `signature` that the signed scope is not
 one this job can use, and `key` that the wrapped secret is not for this tenant,
 issuer or target. Other categories come from the issuer.
 
+### Runtime keys
+
+A signed scope can declare [runtime keys](usage.md#runtime-keys) on a stack whose
+adapter has an issuer. They are the one exception to credentials that end with
+the job: a runtime key belongs to the project's application and has no expiry
+date. The broker mints it and, as with every credential, keeps no copy.
+
+`/v1/runtime-keys` takes the body `{"names": [...]}`. The broker reads the signed
+scope at the job's verified commit as it does to
+[issue a job's credentials](#issued-credentials), refuses a name that scope does
+not declare, and mints a key for the user the scope gives. The answer holds the
+keys by name and `source_sha`. The request cannot name a user.
+
+- **Only `apply`** receives one: the endpoint requires the environment
+  `machines-executor`, which never admits a pull request, and the branch the
+  signed scope admits.
+- **Once per job.** Whether a key is due shows only on the `state` branch, so
+  `apply` asks after its bootstrap. The request takes a lease of its own,
+  `leases/<owner_id>/<check_run_id>-runtime-keys`. `apply` makes it before any
+  stack runs, with an empty list when no key is due, so code of a stack that can
+  request the job's OIDC token finds it used up.
+- **`/v1/revoke` leaves runtime keys alone,** and so must whatever else an issuer
+  uses to clean up after a job.
+
 ### The Odoo issuer
 
 It serves stacks with adapter `odoo` and issues Odoo 18 API keys. The broker
@@ -317,6 +347,11 @@ there, which the tenant [deploys once](bootstrap.md#odoo-job-keys).
 - **Credentials:** `url`, `database`, `login` and `api_key`.
 - **Name and lifetime:** a key is named after the `check_run_id` and expires
   after 50 minutes. Revoking deletes every key with that name.
+- **Runtime keys:** the same action mints them, with no expiry date and the name
+  `infra-workflows runtime <check_run_id>`. A job's own keys are named
+  `infra-workflows job <check_run_id>`, and revoking and the cron below select
+  by that prefix alone. As for `odoo_user`, any active user except the service
+  account can have one.
 - **Keys left behind:** Odoo keeps accepting an expired or deleted key it has
   cached. A cron in Odoo runs every 5 minutes to delete expired keys and clear
   that cache, so a key left behind stops working within an hour only while the
@@ -344,6 +379,8 @@ What a key allows:
 - Whoever may sign a scope chooses the Odoo user, an administrator included. An
   older signed scope stays valid while its signer is listed, so whoever can
   push a branch can propose one again; the source review sees the ID it names.
+- A runtime key works until someone deletes it in Odoo, also after the scope that
+  declared it is gone.
 - A user ID is valid for one database only. The same number can be another user
   in another database, or in a database restored from elsewhere.
 
@@ -665,7 +702,9 @@ the tests cannot:
   broker reaches Odoo over public HTTPS from Cloud Run, a pull request run and a
   push run each get a key for the signed user, so the token's `sha` and
   `base_ref` arrive in the form the broker reads, and Odoo refuses each key
-  after its job. The apply publishes the stack's `.sops.json` journal on the
+  after its job. A runtime key the scope declares arrives in its export file, still
+  works after the job and the next cron run, and is not minted again by the next
+  push run. The apply publishes the stack's `.sops.json` journal on the
   `state` branch, and the next preview reports no changes.
 
 Then commit the production digest under `refs/tags/v2` and move `v2`.
@@ -697,7 +736,8 @@ Then commit the production digest under `refs/tags/v2` and move `v2`.
   replaced. Jobs then decrypt with either and
   encrypt only to the new one. The next `apply` of that repository republishes
   its state, and its exports that use the default recipients, for the new
-  recipient. Then commit the kept ciphertext, the entry without
+  recipient. For a [runtime key](usage.md#runtime-keys) among those it mints a new
+  one. Then commit the kept ciphertext, the entry without
   `previous_age_key`. Let
   running workflow runs finish first: a saved plan is encrypted with a key
   derived from the current identity.
@@ -804,6 +844,7 @@ The same command takes a stack's `.sops.json` snapshot, such as the
   the snapshot and re-encrypt again, so that newer state is not overwritten.
   Commit the new registry entry on `main`, then start a new run: plans made
   from the old snapshot are refused. The next `apply` re-encrypts exports that
-  use the default recipients.
+  use the default recipients, and mints a new key for a
+  [runtime key](usage.md#runtime-keys) among them.
 - **Old commits** on the `state` branch stay readable by the old identity. If it
   may be exposed, also rotate the credentials the state contains.

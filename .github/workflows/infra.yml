@@ -267,6 +267,7 @@ jobs:
       - id: apply
         uses: $/components/workflow/jobs/apply
         env:
+          INFRA_BROKER: ${{ inputs.broker }}
           INFRA_BOOTSTRAP: ${{ steps.github-provider.outputs.bootstrap }}
           INFRA_IMPLEMENTATION_SHA: ${{ job.workflow_sha }}
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
