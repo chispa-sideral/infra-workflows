@@ -64,9 +64,9 @@ stacks:
 | Field | Value |
 | --- | --- |
 | `id` | Distinct name of at most 32 lowercase letters, digits and inner hyphens. It also names the stack's state, [project inputs](adapters.md#project-exclusive-secret-inputs) and outputs, so do not rename it. |
-| `adapter` | The tool that runs the stack. This release has [`opentofu`](adapters.md#the-opentofu-adapter) and [`ansible.microsoft.ad`](adapters.md#the-ansiblemicrosoftad-adapter). |
+| `adapter` | The tool that runs the stack. This release has [`opentofu`](adapters.md#the-opentofu-adapter), [`ansible.microsoft.ad`](adapters.md#the-ansiblemicrosoftad-adapter) and [`odoo`](adapters.md#the-odoo-adapter). |
 | `path` | Distinct directory of the stack: `infra` or one below it. |
-| `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. An `ansible.microsoft.ad` stack gets only the logins it lists, such as `microsoft/ad`. |
+| `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. An `ansible.microsoft.ad` stack gets only the logins it lists, such as `microsoft/ad`. An `odoo` stack cannot list any. |
 | `odoo_user` | Belongs to the adapter `odoo`, which requires it: the numeric ID of the [Odoo user the stack runs as](#the-odoo-user-of-a-stack). |
 
 The first four fields are common to every stack. Any other field belongs to one
@@ -84,7 +84,8 @@ otherwise leave its resources unmanaged or plan them again. To retire a stack,
 first apply it with its resources removed, then have the tenant administrator
 delete its state file from the `state` branch before the scope without it is
 merged. An `ansible.microsoft.ad` stack keeps no state: dropping it stops no run
-and leaves what it created in the directory.
+and leaves what it created in the directory. An `odoo` stack removes a record
+only when its [`options.json`](adapters.md#the-odoo-adapter) says so.
 
 ### The Odoo user of a stack
 
@@ -103,9 +104,8 @@ stacks:
     odoo_user: 34  # admin@example.com
 ```
 
-This release admits and verifies the field, and the broker issues keys for it.
-The `odoo` adapter itself is not part of this release yet, so the trust gate
-still refuses such a stack; `ansible.microsoft.ad` is.
+[The `odoo` adapter](adapters.md#the-odoo-adapter) says what the stack's
+directory holds.
 
 - **What it does:** `plans-preview` and `apply` each get an Odoo API key of that
   user for that stack, issued by the
@@ -121,6 +121,8 @@ still refuses such a stack; `ansible.microsoft.ad` is.
   such as `034` or `0x22`, which YAML reads as another number than a person does.
 - **One database:** an ID is valid for the tenant's one Odoo database. In
   another database the same number can be someone else.
+- **Changing it** also changes whose [recovery journal](adapters.md#the-recovery-journal)
+  the stack needs, so the tenant administrator retires the old one first.
 - **One key per stack:** two `odoo` stacks may name different users, and neither
   receives the other's key.
 - **A preview's key can write.** Preview and apply use the same user, so that a

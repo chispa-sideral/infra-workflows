@@ -11,7 +11,7 @@ outputs:
     description: Sanitized failure metadata for the terminal diagnostics job
     value: >-
       ${{ steps.operation.outputs.failure
-          || ((steps.uv.outcome == 'failure' || steps.tofu.outcome == 'failure') && '{"stage":"setup"}')
+          || ((steps.uv.outcome == 'failure' || steps.tofu.outcome == 'failure' || steps.node.outcome == 'failure') && '{"stage":"setup"}')
           || ((steps.handoff.outcome == 'failure' || steps.plans.outcome == 'failure') && '{"stage":"artifact_upload"}')
           || '' }}
   artifact_id:
@@ -38,6 +38,18 @@ runs:
       with:
         tofu_version: 1.12.5
         tofu_wrapper: false
+    - id: node
+      if: contains(fromJSON(env.INFRA_STACKS).*.adapter, 'odoo')
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      env:
+        GH_TOKEN: ''
+        INFRA_BOOTSTRAP: ''
+        INFRA_STATE_TOKEN: ''
+        INFRA_GITHUB_PROVIDER_TOKEN: ''
+        INFRA_ISSUED: ''
+        INFRA_PROJECT_INPUTS: ''
+      with:
+        node-version: '24'
     - id: operation
       shell: bash
       run: PYTHONPATH="$GITHUB_ACTION_PATH/../.." uv run --script "$GITHUB_ACTION_PATH/scripts/preview.py"

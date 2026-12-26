@@ -3,7 +3,7 @@
 Follow these steps to manage a repository's infrastructure through
 `chispa-sideral/infra-workflows`. Infra-workflows supplies ordinary OpenTofu
 execution, [Ansible](docs/adapters.md#the-ansiblemicrosoftad-adapter) for
-on-premises Active Directory, the two signed-scope review gates and encrypted Git state storage.
+on-premises Active Directory, [stateman](docs/adapters.md#the-odoo-adapter) for Odoo, the two signed-scope review gates and encrypted Git state storage.
 The project owns its OpenTofu root, signed scope, CI, release jobs,
 project-owned credentials and their delivery. See [intent and ownership](docs/intent.md).
 

@@ -221,15 +221,23 @@ def decrypt_state(executable, ciphertext, identity):
 
 
 def reencrypt_state(executable, ciphertext, identity, age_recipients, new_identity=None):
-    """Encrypt a snapshot's own encrypted paths for other recipients, without an OpenTofu view.
+    """Encrypt a snapshot for other recipients: its own encrypted paths, or all of one that is encrypted whole.
 
     `new_identity` proves the result: it must decrypt it to the same native state.
     """
+    from . import sops as sops_bin
+
     recipients(age_recipients)
-    raw = decrypt_state(executable, ciphertext, identity)
-    encrypted = seal(executable, load(raw), load(ciphertext)["encrypted_paths"], age_recipients)
+    document = load(ciphertext)
+    # What `encrypt_recovery` writes: the state of a tool without its own encryption.
+    whole = isinstance(document, dict) and set(document) == {"data", "sops"}
+    decrypt = sops_bin.decrypt_recovery if whole else decrypt_state
+    raw = decrypt(executable, ciphertext, identity)
+    if whole:
+        encrypted = sops_bin.encrypt_recovery(executable, raw, age_recipients)
+        require(sops_recipients(encrypted) == set(age_recipients), "SOPS recipients differ")
+    else:
+        encrypted = seal(executable, load(raw), document["encrypted_paths"], age_recipients)
     if new_identity is not None:
-        require(
-            decrypt_state(executable, encrypted, new_identity) == raw, "re-encrypted state differs from the snapshot"
-        )
+        require(decrypt(executable, encrypted, new_identity) == raw, "re-encrypted state differs from the snapshot")
     return encrypted

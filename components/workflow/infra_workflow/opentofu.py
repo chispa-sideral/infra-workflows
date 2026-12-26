@@ -202,7 +202,8 @@ def failure_stage(diagnostic):
 
 
 def command(args, cwd, env, allowed=(0,)):
-    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=1200)
+    # No shared standard input: npm makes the one it inherits non-blocking, and Ansible refuses to start on such a one.
+    result = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=1200)
     if result.returncode not in allowed:
         # Provider logs can contain values and are not reported. OpenTofu's one-line summaries and,
         # for native JSON runs, each error's address and detail are reported with every known
@@ -242,6 +243,20 @@ def command(args, cwd, env, allowed=(0,)):
 
 def shorten(text, limit):
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def run_failure(tool, stage, exit_code, details):
+    """The failure of another adapter's tool, with `details` scrubbed; known secrets go before anything is cut."""
+    lines = []
+    for detail in details[:3]:
+        text = "".join(character if character.isprintable() else " " for character in redaction.redacted(detail))
+        lines.append(shorten(" ".join(text.split()), 500))
+    failure = ToolFailure(
+        "; ".join([f"{tool} failed (exit {exit_code}); effects require inspection", *lines]),
+        {"stage": stage, "exit_code": exit_code},
+    )
+    failure.detail = shorten(" | ".join(lines), 1000) or None
+    return failure
 
 
 def error_detail(error):

@@ -345,8 +345,8 @@ They ship with this project as a `@godoo-dev/stateman` module,
 5. **Org Provider App.** Install it with `Contents: Read` on each consumer with
    an `odoo` stack; the broker reads the signed scope with it. The state
    repository needs nothing more.
-6. **Maintenance.** Once a release has the `odoo` adapter, declare the directory
-   as an ordinary `odoo` stack of `OWNER/infra-state`, which maintains both
+6. **Maintenance.** Declare the directory
+   as an ordinary [`odoo` stack](adapters.md#the-odoo-adapter) of `OWNER/infra-state`, which maintains both
    records from then on. Its `odoo_user` must be the ID of an Odoo administrator, because
    only administrators can edit server actions. To update, copy the module from
    the new release tag in a reviewed pull request.
@@ -354,6 +354,48 @@ They ship with this project as a `@godoo-dev/stateman` module,
 An Odoo administrator can edit the action and so decide who gets a key. The
 action's checks protect against every other user. To move the broker to another
 service account, change `brokerUserId` and the broker's settings together.
+
+### Repair an Odoo recovery journal
+
+An `odoo` stack's [journal](adapters.md#the-recovery-journal) can stop every later
+preview of that stack in two ways. The tenant administrator settles them, with write access to the `state` branch and an identity that decrypts it,
+normally the recovery identity.
+
+- **`RECOVERY_REQUIRED: Uncertain create for XML_ID`:** a creation was started and
+  the journal has no record ID for it. This also happens when Odoo plainly
+  refused the record, for example because a value was invalid; then the consumer
+  can instead [declare it under another XML ID](adapters.md#preview-and-apply).
+  Look for the record in Odoo.
+- **`RECOVERY_TARGET`:** the stack's `odoo_user`, or the URL or name of its
+  database, changed.
+
+Let running workflow runs finish. Then, in a private directory outside any
+repository, decrypt `state/<repository-id>/<stack-id>.sops.json` of the `state`
+branch:
+
+```sh
+SOPS_AGE_KEY_FILE=recovery.agekey sops --config /dev/null decrypt \
+  --input-type json --output-type binary STACK_ID.sops.json > recovery.json
+```
+
+Every entry has a `state`; `complete` ones need no attention.
+
+- **Uncertain creation, no record in Odoo:** delete the entry.
+- **Uncertain creation, the record exists:** set `"state": "record-created"` and
+  add its `"id"`. The next preview shows that the stack adopts this record.
+- **Changed user or database:** settle uncertain entries first. When all are
+  `complete`, delete the journal from the `state` branch instead of editing it;
+  the records keep their XML IDs. In a different database, not only a renamed or
+  moved one, the stack starts from what that database holds.
+
+Encrypt an edited journal again for all the recipients the workflow uses, as in
+[re-encrypt a state snapshot](broker.md#re-encrypt-a-state-snapshot), which also
+says how to publish the file. Then delete the plaintext and start a new run.
+
+```sh
+sops --config /dev/null encrypt --age STATE_RECIPIENT,RECOVERY_RECIPIENT,PROJECT_AGE_RECIPIENT \
+  --input-type binary --output-type json recovery.json > STACK_ID.sops.json
+```
 
 ### Tailscale connectivity
 

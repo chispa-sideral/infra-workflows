@@ -499,6 +499,10 @@ class EffectReviewTests(unittest.TestCase):
         self.assertEqual(text, " ".join(["[redacted]"] * 4))
         self.assertEqual(redaction.redacted("repos/public-owner/x owner-token"), "repos/public-owner/x [redacted]")
 
+    def test_a_tool_shares_no_standard_input_with_another(self):
+        shown = command(["readlink", "/proc/self/fd/0"], "/", {"PATH": os.environ["PATH"]}).stdout
+        self.assertEqual(shown, b"/dev/null\n")
+
     def test_secret_diagnostics_and_unrelated_environment_are_not_reported(self):
         sentinel = "private-test-diagnostic"
         env = process_environment(dict(PATH=os.environ["PATH"], PROVIDER_SECRET=sentinel))

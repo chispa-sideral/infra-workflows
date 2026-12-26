@@ -131,6 +131,25 @@ class ReencryptTests(unittest.TestCase):
                 container[key] = None
         self.assertEqual(before, after)
 
+    def test_moves_a_snapshot_that_is_encrypted_whole(self):
+        journal = b'[{"externalId": "example.private-value", "state": "complete"}]\n'
+        snapshot = self.work / "erp.sops.json"
+        snapshot.write_bytes(sops.encrypt_recovery(self.executable, journal, self.recipients("old", "recovery")))
+        targets = self.recipients("new", "recovery")
+        status, printed = self.run_command(targets, verify="new", snapshot=snapshot)
+        self.assertEqual(status, 0, printed)
+        encrypted = self.output.read_bytes()
+        self.assertEqual(codec.sops_recipients(encrypted), set(targets))
+        self.assertNotIn(b"private-value", encrypted)
+        for name in ("new", "recovery"):
+            self.assertEqual(sops.decrypt_recovery(self.executable, encrypted, self.keys[name][0].read_text()), journal)
+        for options in ({"identity": "project"}, {"verify": "project"}):
+            with self.subTest(options):
+                status, printed = self.run_command(targets, snapshot=snapshot, **options)
+                self.assertEqual(status, 1)
+                self.assertIn("could not decrypt SOPS document", printed)
+                self.assertEqual(self.output.read_bytes(), encrypted)
+
     def test_rejections_leave_the_output_alone(self):
         new = self.recipients("new")
         original = self.snapshot.read_bytes()

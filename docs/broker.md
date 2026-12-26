@@ -338,8 +338,9 @@ What a key allows:
   keeps the permanent login from leaking; it does not contain harmful code that
   passes review.
 - A preview's key can write, because Odoo keys have no read-only scope. The
-  source review runs first and the client is to refuse writes during a preview,
-  but Odoo does not enforce it.
+  source review runs first and the workflow's
+  [connection](adapters.md#preview-and-apply) refuses writes during a preview, but
+  Odoo does not enforce it.
 - Whoever may sign a scope chooses the Odoo user, an administrator included. An
   older signed scope stays valid while its signer is listed, so whoever can
   push a branch can propose one again; the source review sees the ID it names.
@@ -660,11 +661,12 @@ the tests cannot:
   answered `403 denied`, and the token no longer works after the job, so the
   token's `ref`, `event_name`, `workflow_ref` and `runner_environment` arrive
   in the form the grant is matched against and the `node24` post step revokes;
-- for a tenant with an `odoo` issuer, once a release has the `odoo` adapter: the
+- for a tenant with an `odoo` issuer and a test repository with an `odoo` stack: the
   broker reaches Odoo over public HTTPS from Cloud Run, a pull request run and a
   push run each get a key for the signed user, so the token's `sha` and
   `base_ref` arrive in the form the broker reads, and Odoo refuses each key
-  after its job.
+  after its job. The apply publishes the stack's `.sops.json` journal on the
+  `state` branch, and the next preview reports no changes.
 
 Then commit the production digest under `refs/tags/v2` and move `v2`.
 
@@ -781,18 +783,23 @@ PYTHONPATH=INFRA_WORKFLOWS_CHECKOUT/components/workflow \
   --output reencrypted.enc.tfstate
 ```
 
+The same command takes a stack's `.sops.json` snapshot, such as the
+[recovery journal](adapters.md#the-recovery-journal) of an `odoo` stack.
+
+
 - **Recipients:** give one to three, the same ones the workflow uses: the new
   state recipient, `recovery_recipient` when the tenant sets it, and the
   project's `project-age-recipient` when it passes one. The result is encrypted
   to exactly these; nothing carries over from the old snapshot.
-- **Result:** the same `.enc.tfstate` format with the same values encrypted.
+- **Result:** the same format, with the same values of an `.enc.tfstate` encrypted
+  and a `.sops.json` encrypted whole.
   `--verify-identity` is optional and makes the command decrypt the result with
   that identity and compare it before writing. The output file has mode `0600`
   and is replaced only on success. Decrypted state is neither printed nor
   written to disk.
 - **Publish it:** on top of the `state` commit the snapshot was read from,
-  commit the file at the snapshot's existing path (each `opentofu`
-  [stack](machine-custody.md#state-encryption) has its own) and push without force, with
+  commit the file at the snapshot's existing path (each
+  [stack that keeps state](machine-custody.md#state-encryption) has its own) and push without force, with
   administrator access. If the push is rejected, the branch has moved: fetch
   the snapshot and re-encrypt again, so that newer state is not overwritten.
   Commit the new registry entry on `main`, then start a new run: plans made

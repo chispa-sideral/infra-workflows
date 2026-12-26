@@ -58,13 +58,26 @@ moves to this release, maintainers confirm on `v2-rc`, against a test
 organizational unit, that the preview account cannot write and that the apply
 account can write only there.
 
+**Odoo.** The new [`odoo`](adapters.md#the-odoo-adapter) adapter applies
+declared Odoo 18 records with `@godoo-dev/stateman`, as the user the stack names
+and with a key the broker issues for each job.
+It is optional, and stacks of other adapters install nothing for it. The tenant
+administrator sets up [Odoo job keys](bootstrap.md#odoo-job-keys) first. Its
+recovery journal is a new kind of file on the `state` branch,
+`state/<repository-id>/<stack-id>.sops.json`, which
+[`infra_workflow.reencrypt`](broker.md#re-encrypt-a-state-snapshot) now takes as
+well. A failed creation [blocks the stack](adapters.md#preview-and-apply) under its
+XML ID. Before `v2`
+moves to this release, maintainers confirm on `v2-rc`, against a staging Odoo,
+that preview and apply work with their issued keys, that Odoo refuses those keys
+afterwards and that the journal is published.
+
 What a tenant administrator checks: a provider profile may no longer set a
 variable that starts with `NODE_`, `NPM_` or `ANSIBLE_`.
 
 **Issued logins.** The broker can [issue a login](broker.md#issued-credentials)
 for one stack and job and revoke it when the job ends. Odoo is the first target:
-an `odoo` stack names a user ID in `odoo_user`. The adapter that runs such a
-stack follows in a later release, and until then the trust gate refuses it.
+an `odoo` stack names a user ID in `odoo_user`.
 Callers, tenants and scopes without an `odoo` stack change nothing. No release
 could run an `odoo` stack, but a broker accepted a scope that listed one without
 `odoo_user`. The new broker refuses that scope and its grants, and the old one

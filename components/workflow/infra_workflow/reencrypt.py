@@ -29,7 +29,7 @@ def replace_file(path, contents):
 
 def arguments(argv):
     parser = argparse.ArgumentParser(prog="python -m infra_workflow.reencrypt", description=__doc__)
-    parser.add_argument("snapshot", type=Path, help="the .enc.tfstate file to read")
+    parser.add_argument("snapshot", type=Path, help="the .enc.tfstate or .sops.json file to read")
     parser.add_argument("--identity", type=Path, required=True, help="age identity file that decrypts the snapshot")
     parser.add_argument(
         "--recipient", action="append", required=True, help="age1... public key to encrypt to; repeat for each (1-3)"
