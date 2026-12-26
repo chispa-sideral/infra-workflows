@@ -22,9 +22,20 @@ def matches(value, patterns):
     )
 
 
+def valid_user(value):
+    """The numeric ID of an Odoo user. An integer spelled in another base has another type here."""
+    return type(value) is int and 0 < value < 1 << 31
+
+
 def valid_fields(fields):
-    """The numeric ID of the Odoo user. An integer spelled in another base has another type here."""
-    return set(fields) == {"odoo_user"} and type(fields["odoo_user"]) is int and 0 < fields["odoo_user"] < 1 << 31
+    """The user the stack runs as and, by name, the user of each runtime key."""
+    keys = fields.get("runtime_keys")
+    return (
+        {"odoo_user"} <= set(fields) <= {"odoo_user", "runtime_keys"}
+        and valid_user(fields["odoo_user"])
+        and ("runtime_keys" not in fields or (isinstance(keys, dict) and bool(keys)))
+        and all(valid_user(user) for user in (keys or {}).values())
+    )
 
 
 def valid_settings(settings):
@@ -38,13 +49,21 @@ def valid_settings(settings):
 
 
 def issue(settings, secret, job, stacks):
-    """A key per stack, in two calls and one Odoo transaction: all of them or none."""
-    request = {"operation": "mint", "check_run_id": job, "user_ids": [stack["odoo_user"] for stack in stacks]}
-    keys = run(settings, secret, request).get("keys")
-    need(isinstance(keys, list) and len(keys) == len(stacks))
-    need(all(isinstance(key, dict) and matches(key, KEY) for key in keys))
+    keys = mint(settings, secret, "mint", job, [stack["odoo_user"] for stack in stacks])
     target = {"url": settings["url"], "database": settings["database"]}
     return [target | {"login": key["login"], "api_key": key["api_key"]} for key in keys]
+
+
+def issue_runtime(settings, secret, job, users):
+    return [key["api_key"] for key in mint(settings, secret, "mint_runtime", job, users)]
+
+
+def mint(settings, secret, operation, job, users):
+    """A key per user, in two calls and one Odoo transaction: all of them or none."""
+    keys = run(settings, secret, {"operation": operation, "check_run_id": job, "user_ids": users}).get("keys")
+    need(isinstance(keys, list) and len(keys) == len(users))
+    need(all(isinstance(key, dict) and matches(key, KEY) for key in keys))
+    return keys
 
 
 def revoke(settings, secret, job):

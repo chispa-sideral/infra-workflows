@@ -92,6 +92,26 @@ class Stateless(Journal):
     STATE = None
 
 
+class Exporter(Journal):
+    """Keeps the outputs its definition lists in its state, as OpenTofu does."""
+
+    EXPORTS = True
+
+    def preview(self, exports=()):
+        del exports
+        preview = super().preview()
+        outputs = {name: {"actions": ["no-op"]} for name in self.definition["outputs"]}
+        return preview | {"effects": preview["effects"] | {"outputs": outputs}}
+
+    def apply(self):
+        self.record("apply")
+        assert self.state_file is not None
+        outputs = {name: {"value": "output", "sensitive": True} for name in self.definition["outputs"]}
+        self.state_file.write_text(json.dumps({"outputs": outputs}))
+        if self.definition.get("fails"):
+            raise ToolFailure("stub apply failed")
+
+
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
 class StackTests(unittest.TestCase):
     def setUp(self):
@@ -100,11 +120,9 @@ class StackTests(unittest.TestCase):
         self.remote.mkdir()
         self.git("init", "--bare", "--quiet")
         self.git("update-ref", "refs/heads/state", self.git("commit-tree", self.git("mktree"), "-m", "Initialize"))
-        keys = []
-        for _ in range(2):
-            raw = subprocess.check_output(["age-keygen"], stderr=subprocess.DEVNULL, text=True)
-            keys.append(next(line for line in raw.splitlines() if line.startswith("AGE-SECRET-KEY-")))
-        self.state_key, self.project_key = keys
+        self.state_key, self.project_key = self.identity(), self.identity()
+        self.runtime_keys: dict[str, dict[str, int]] = {}
+        self.exports: dict[str, list[str]] = {}
         self.sops = shutil.which("sops") or sops.binary(self.root / "tools")
         self.enterContext(patch("infra_workflow.execution.sops.binary", return_value=self.sops))
         self.enterContext(
@@ -116,7 +134,10 @@ class StackTests(unittest.TestCase):
             )
         )
         self.enterContext(patch.object(TenantConfig, "provider_payload", return_value=json.dumps(PROFILES).encode()))
-        self.enterContext(patch.dict(ADAPTERS, {"journal": Journal, "stateless": Stateless, "odoo": Stateless}))
+        stubs = {"journal": Journal, "stateless": Stateless, "odoo": Stateless, "exporter": Exporter}
+        self.enterContext(patch.dict(ADAPTERS, stubs))
+        self.enterContext(patch.object(apply.broker_client, "managed", return_value="broker"))
+        self.enterContext(patch.object(apply.broker_client, "runtime_keys", side_effect=self.mint))
         self.enterContext(patch.object(Journal, "runs", []))
         self.boot = runtime.Bootstrap(
             state_repository="org/infra-state",
@@ -137,6 +158,20 @@ class StackTests(unittest.TestCase):
         }
         self.turn = 0
 
+    @staticmethod
+    def identity():
+        raw = subprocess.check_output(["age-keygen"], stderr=subprocess.DEVNULL, text=True)
+        return next(line for line in raw.splitlines() if line.startswith("AGE-SECRET-KEY-"))
+
+    def mint(self, broker, env, names, source_sha):
+        """The broker's answer; the request joins the record of what the stacks ran."""
+        self.assertEqual((broker, env, source_sha), ("broker", self.env, "a" * 40))
+        Journal.runs.append(("ask", ",".join(names), {}, {}))
+        return {name: f"runtime-key-{len(Journal.runs)}-of-{name}" for name in names}
+
+    def asked(self):
+        return [run[1] for run in Journal.runs if run[0] == "ask"]
+
     def git(self, *args):
         identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
         return subprocess.check_output(["git", "-C", str(self.remote), *identity, *args], input=b"").decode().strip()
@@ -154,6 +189,7 @@ class StackTests(unittest.TestCase):
             {"id": name, "adapter": adapter, "path": f"infra/{name}"}
             | ({"providers": [f"stub/{name}"]} if f"stub/{name}" in PROFILES else {})
             | ({"odoo_user": 34} if adapter == "odoo" else {})
+            | ({"runtime_keys": self.runtime_keys[name]} if name in self.runtime_keys else {})
             for name, adapter in stacks
         ]
         identity = {
@@ -162,7 +198,7 @@ class StackTests(unittest.TestCase):
             **{"workflow_repository": "product/infra-workflows", "state_repository": "org/infra-state"},
             **{"run_id": "1", "run_attempt": "1", "operation": "apply", "operation_id": "fixture"},
         }
-        scope = {"github": {"repository": "org/project"}, "stacks": signed}
+        scope = {"github": {"repository": "org/project"}, "stacks": signed, "exports": self.exports}
         return packet("source", identity, discover(consumer, signed), scope, sources)
 
     def preview(self, prepared):
@@ -268,6 +304,108 @@ class StackTests(unittest.TestCase):
             self.assertRaisesRegex(Rejected, "sets a variable of the login issued"),
         ):
             self.preview(self.prepared(("one", "odoo"), ("two", "journal")))
+
+    def runtime_key(self, user=57):
+        """Declare one runtime key for the application whose new identity this returns."""
+        application = self.identity()
+        self.runtime_keys = {"erp": {"app": user}}
+        self.exports = {"app": [runtime.derive_age_recipient(application)]}
+        self.env |= {"INFRA_ISSUED": json.dumps(ISSUED), "INFRA_PROJECT_INPUTS": ""}
+        return application
+
+    def exported(self, name, key):
+        """The value in an export file as the holder of `key` reads it."""
+        store = self.executor.store
+        ciphertext = store.read_blob(dict(store.snapshot().outputs)[f"outputs/123/{name}.sops.json"])
+        return json.loads(sops.decrypt_recovery(self.sops, ciphertext, key))
+
+    def test_a_runtime_key_is_reviewed_then_delivered_before_any_stack_runs_and_then_left_alone(self):
+        application = self.runtime_key()
+        prepared = self.prepared(("two", "journal"), ("erp", "odoo"))
+        artifact, approved = self.preview(prepared)
+        # The review names the user and who can decrypt the key. A preview asks for none.
+        effects = json.loads((artifact / "review.json").read_bytes())["stacks"][1]["preview"]["effects"]
+        self.assertEqual(
+            effects["resources"][1:],
+            [
+                {
+                    "address": "runtime_keys.app",
+                    "type": "runtime_key",
+                    "actions": ["create"],
+                    "after": {"user": 57, "recipients": self.exports["app"]},
+                }
+            ],
+        )
+        self.assertEqual(self.asked(), [])
+        Journal.runs.clear()
+        self.apply(prepared, artifact, approved)
+        self.assertEqual([run[:2] for run in Journal.runs], [("ask", "app"), ("apply", "two"), ("apply", "erp")])
+        key = "runtime-key-1-of-app"
+        self.assertEqual(self.exported("app", application), key)
+        with self.assertRaisesRegex(Rejected, "could not decrypt"):
+            self.exported("app", self.state_key)
+        self.assertNotIn(key, json.dumps([self.receipt, *Journal.runs]))
+        with self.assertRaisesRegex(Rejected, "private credential"):
+            execution.reject_private_evidence(key.encode(), *self.executor.private_values)
+
+        # Neither another run nor another user under the same name replaces it.
+        for user in (57, 58):
+            self.runtime_keys = {"erp": {"app": user}}
+            prepared = self.prepared(("two", "journal"), ("erp", "odoo"))
+            artifact, approved = self.preview(prepared)
+            self.assertNotIn(b"runtime_key", (artifact / "review.json").read_bytes())
+            Journal.runs.clear()
+            self.apply(prepared, artifact, approved)
+            # The request is made all the same, so that no stack's code can make it.
+            self.assertEqual(Journal.runs[0][:2], ("ask", ""))
+            self.assertEqual(self.exported("app", application), key)
+
+        other = self.runtime_key()
+        prepared = self.prepared(("two", "journal"), ("erp", "odoo"))
+        self.apply(prepared, *self.preview(prepared))
+        self.assertRegex(self.exported("app", other), "of-app$")
+        with self.assertRaisesRegex(Rejected, "could not decrypt"):
+            self.exported("app", application)
+
+    def test_a_runtime_key_that_became_due_after_the_review_is_not_minted(self):
+        self.runtime_key()
+        prepared = self.prepared(("erp", "odoo"))
+        self.apply(prepared, *self.preview(prepared))
+        reviewed = self.preview(prepared)
+        store = self.writer()
+        store.publish(store.snapshot(), {}, remove_outputs=["outputs/123/app.sops.json"])
+        Journal.runs.clear()
+        with self.assertRaisesRegex(Rejected, "the review did not show"):
+            self.apply(prepared, *reviewed)
+        self.assertEqual(Journal.runs, [])
+
+    def test_runtime_keys_and_the_exports_of_another_stack_leave_each_other_alone(self):
+        application = self.runtime_key()
+        self.exports["out"] = []
+        stacks = ("tf", "exporter"), ("erp", "odoo")
+        prepared = self.prepared(*stacks, tf={"outputs": ["out"]})
+        self.apply(prepared, *self.preview(prepared))
+        # The exporting stack removes files nothing declares, and this is none of them.
+        self.assertRegex(self.exported("app", application), "of-app$")
+        self.assertEqual(self.exported("out", self.state_key), "output")
+
+        # Its marker of exports still to be written outlives a delivery, and never replaces a key.
+        store = self.writer()
+        store.publish(store.snapshot(), {}, exports_pending=True)
+        application = self.runtime_key()
+        self.exports["out"] = []
+        failing = self.prepared(*stacks, tf={"outputs": ["out"], "fails": True})
+        with self.assertRaises(ToolFailure):
+            self.apply(failing, *self.preview(failing))
+        key = self.exported("app", application)
+        self.assertTrue(store.snapshot().exports_pending)
+        prepared = self.prepared(*stacks, tf={"outputs": ["out"]})
+        self.apply(prepared, *self.preview(prepared))
+        self.assertFalse(store.snapshot().exports_pending)
+        self.assertEqual((self.asked()[-1], self.exported("app", application)), ("", key))
+
+        with self.assertRaisesRegex(Rejected, "name of an OpenTofu output"):
+            self.preview(self.prepared(*stacks, tf={"outputs": ["app"]}))
 
     def test_a_failure_publishes_what_ran_and_starts_nothing_after_it(self):
         prepared = self.prepared(("one", "journal"), ("two", "journal"), ("three", "journal"), two={"fails": True})

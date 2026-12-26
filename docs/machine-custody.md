@@ -10,8 +10,8 @@ providers when narrower authority is unavailable.
 
 No organization or repository stores a static bootstrap credential. Each job of
 `infra.yml` except `report`, which holds no custody, exchanges its GitHub
-Actions OIDC token once at the operator's [token broker](broker.md) and
-receives only what its verified identity allows:
+Actions OIDC token at the operator's [token broker](broker.md), in one bootstrap
+per job, and receives only what its verified identity allows:
 
 - a state-repository token: `contents: write` for `apply` on a non-PR event,
   `contents: read` for every other job;
@@ -24,7 +24,10 @@ receives only what its verified identity allows:
   repository;
 - for `plans-preview` and `apply`, for each stack whose adapter has an
   [issuer](broker.md#responsibilities-and-boundaries), a login issued for that
-  stack and job execution.
+  stack and job execution;
+- for `apply` only, the [runtime keys](broker.md#runtime-keys) that are due. `apply`
+  asks for them itself and holds them in memory until they are encrypted for
+  their recipients.
 
 The broker derives the tenant from the token's `repository_owner_id` and
 `repository_id`, so a caller cannot name another state repository or signer
@@ -34,7 +37,7 @@ exist only in Cloud KMS. The tenant's key registry (`config/keys.json`) admits
 each repository to these credentials and holds its age identities wrapped by
 the tenant's KMS key.
 
-The `github-provider` step makes the one broker call and passes the answer to
+The `github-provider` step makes the bootstrap call and passes the answer to
 the job's later steps as step outputs, which each step receives through its own
 `env`. Nothing is written to `GITHUB_ENV`. Every returned token and age
 identity is registered for log masking and failure-detail redaction as soon as
@@ -102,8 +105,9 @@ expires within an hour; see
 `check_run_id` and refuses a second bootstrap for it. Code that runs later in
 the job, such as an OpenTofu provider or a `local-exec` of the reviewed root,
 may be able to request a GitHub OIDC token when a tenant uses a native `oidc`
-provider profile, but that token is refused by `/v1/bootstrap` (lease consumed)
-and by `/v1/state-reader` and `/v1/github-token` (managed job). With it such
+provider profile, but that token is refused by `/v1/bootstrap` and, where the scope
+declares runtime keys, `/v1/runtime-keys` (leases consumed; without them there is
+nothing to mint) and by `/v1/state-reader` and `/v1/github-token` (managed job). With it such
 code can only end the logins issued to its own job (`/v1/revoke`). A provider profile cannot name the
 broker's audience or the federation audience used to reach it. Prefer
 [`token_file` profiles](bootstrap.md#github-oidc-token-files): they hand
@@ -118,6 +122,8 @@ its own signed scope and can have only those revoked, and each stack's process
 receives only its own. For Odoo the password is sent only to the host it was
 wrapped for, the action in Odoo refuses every caller but the service account and
 never mints for that account, so a job's key cannot be used to mint another.
+A [runtime key](broker.md#runtime-keys) is no job credential: it lasts, and whoever
+holds an identity among its export's recipients can use it as the user it names.
 Issuer modules share the broker's process and are
 [not isolated](broker.md#responsibilities-and-boundaries) from each other. What
 a key does not protect against is listed under
@@ -228,8 +234,8 @@ all of them before the first stack runs.
 This SOPS layer is strictly internal to `infra-workflows` (`<state-repo>`
 `config/*.sops.json`, everything under `state/`, and
 `outputs/<repository-id>/*.sops.json`). When a consumer's signed scope declares
-`exports`, `apply` also writes `outputs/<repository-id>/<output>.sops.json` on
-the `state` branch encrypted with SOPS binary mode to the configured age
+`exports`, `apply` also writes each OpenTofu output or runtime key it names to
+`outputs/<repository-id>/<name>.sops.json` on the `state` branch encrypted with SOPS binary mode to the configured age
 recipients (defaulting to the state recipients above, or explicit recipients
 plus the tenant's optional `recovery_recipient`), without requiring CI to hold
 any recipient's private key. Any SOPS setup inside a consumer repository (app

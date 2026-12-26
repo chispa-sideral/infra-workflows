@@ -22,7 +22,7 @@ from infra_broker.transport import Denied
 KMS_KEY = "projects/example/locations/global/keyRings/ring/cryptoKeys/tenant"
 WORKFLOW = "product/infra-workflows/.github/workflows/infra.yml@refs/tags/v2"
 CONFIG_COMMIT, PUSHED, MERGE, HEAD = "c" * 40, "a" * 40, "b" * 40, "d" * 40
-SECRET, CREDENTIAL = "target-secret", "issued-credential"
+SECRET, CREDENTIAL, LASTING = "target-secret", "issued-credential", "lasting-key"
 SETTINGS = {"host": "target.example.invalid"}
 ISSUERS_CONFIG = {"stub": SETTINGS | {"secret": "wrappedStub"}}
 ASK = {"issue": True}
@@ -36,7 +36,7 @@ class Stub:
         self.calls, self.failure = [], None
 
     def valid_fields(self, fields):
-        return set(fields) == {"stub_role"}
+        return {"stub_role"} <= set(fields) <= {"stub_role", "runtime_keys"}
 
     def valid_settings(self, settings):
         return settings == SETTINGS
@@ -46,6 +46,10 @@ class Stub:
         if self.failure:
             raise self.failure
         return [{"key": f"{CREDENTIAL}-{stack['stub_role']}"} for stack in stacks]
+
+    def issue_runtime(self, settings, secret, job, users):
+        self.calls.append(("issue_runtime", settings, secret, job, users))
+        return [f"{LASTING}-{user}" for user in users]
 
     def revoke(self, settings, secret, job):
         self.calls.append(("revoke", settings, secret, job))
@@ -254,6 +258,56 @@ class IssuedCredentialTests(unittest.TestCase):
         self.refused("context", **PULL_REQUEST | {"base_ref": "other"})
         self.refused("claims", **PULL_REQUEST | {"base_ref": None})
 
+    def runtime_scope(self):
+        """Two stacks that declare three runtime keys, signed onto the pushed commit."""
+        stacks = [
+            {"id": name, "adapter": "stub", "path": "infra/" + name, "stub_role": name, "runtime_keys": keys}
+            for name, keys in {"reader": {"app": 57, "web": 58}, "writer": {"batch": 57}}.items()
+        ]
+        exports: dict[str, list] = {"app": [], "web": [], "batch": []}
+        self.cloud.scopes[PUSHED] = self.sign(scope(stacks=stacks, exports=exports))
+
+    def runtime_keys(self, *names, body=None, **claims):
+        self.claims = job(**claims)
+        return self.broker.runtime_keys("token", {"names": list(names)} if body is None else body, {})
+
+    def test_apply_receives_the_runtime_keys_it_names_for_the_users_its_signed_scope_declares(self):
+        self.runtime_scope()
+        self.assertEqual(
+            self.runtime_keys("batch", "app"),
+            {"source_sha": PUSHED, "runtime_keys": {"app": LASTING + "-57", "batch": LASTING + "-57"}},
+        )
+        self.assertEqual(self.stub.calls, [("issue_runtime", SETTINGS, {"token": SECRET}, "9001", [57, 57])])
+        # One request per job, on a lease of its own that is taken first.
+        self.assertEqual(self.cloud.calls[0], ("lease", "lease-bucket", "456", "9001-runtime-keys"))
+
+    def test_a_job_that_needs_no_runtime_key_still_uses_up_its_one_request(self):
+        self.assertEqual(self.runtime_keys(), {"runtime_keys": {}})
+        self.assertEqual(self.cloud.calls, [("lease", "lease-bucket", "456", "9001-runtime-keys")])
+
+    def test_no_other_job_or_name_gets_a_runtime_key(self):
+        self.runtime_scope()
+        other = "tenant/project/.github/workflows/release.yml@refs/heads/main"
+        for category, claims in [
+            ("environment", {"environment": service.PLANNER}),
+            ("environment", {"environment": None}),
+            ("environment", PULL_REQUEST),
+            ("environment", PULL_REQUEST | {"environment": service.EXECUTOR}),
+            ("workflow", {"job_workflow_ref": other}),
+            ("context", {"ref": "refs/heads/other"}),
+        ]:
+            with self.subTest(claims=claims):
+                self.refused(category, call=lambda: self.runtime_keys("app", **claims))
+        self.refused("scope", call=lambda: self.runtime_keys("app", "other"))
+        for body in ({}, {"names": "app"}, {"names": [57]}, {"names": ["app", "app"]}, {"names": ["app"], "user": 1}):
+            with self.subTest(body=body):
+                self.refused("body", 400, call=lambda: self.runtime_keys(body=body))
+        self.refused("body", 400, call=lambda: self.runtime_keys(*map(str, range(17))))
+        raw, _ = self.cloud.scopes[PUSHED]
+        self.cloud.scopes[PUSHED] = self.sign(raw, "stranger")
+        self.refused("signature", call=lambda: self.runtime_keys("app"))
+        self.assertEqual(self.stub.calls, [])
+
     def test_a_secret_serves_only_the_issuer_and_purpose_it_was_wrapped_for(self):
         for name, plaintext in {
             "another issuer": self.cloud.wrapped["wrappedOther"],
@@ -319,6 +373,10 @@ class IssuedCredentialTests(unittest.TestCase):
         job_ids = {"owner_id": "456", "repository_id": "123", "check_run_id": "9001"}
         _, log = call("/v1/bootstrap", b'{"issue": true}')
         self.assertEqual(json.loads(log), {"path": "/v1/bootstrap", "status": 200, "error": ""} | job_ids)
+        self.runtime_scope()
+        answer, log = call("/v1/runtime-keys", b'{"names": ["app"]}')
+        self.assertEqual(answer["runtime_keys"], {"app": LASTING + "-57"})
+        self.assertEqual(json.loads(log), {"path": "/v1/runtime-keys", "status": 200, "error": ""} | job_ids)
         self.stub.failure = Denied(502, "target")
         answer, log = call("/v1/revoke", b"{}")
         self.assertEqual(answer, {"error": "target"})

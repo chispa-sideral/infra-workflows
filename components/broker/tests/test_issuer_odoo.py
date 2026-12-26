@@ -64,6 +64,15 @@ class OdooIssuerTests(unittest.TestCase):
             {"context": {"infra_workflows": {"operation": "mint", "check_run_id": "9001", "user_ids": [34, 7]}}},
         )
 
+    def test_a_runtime_key_is_asked_for_apart_from_the_jobs_own_and_only_the_key_is_returned(self):
+        self.answers["mint_runtime"] = self.answers["mint"]
+        self.assertEqual(odoo.issue_runtime(SETTINGS, SECRET, "9001", [57, 58]), [KEY, KEY[::-1]])
+        self.assertEqual(
+            self.requests[-1][3]["args"][6]["context"]["infra_workflows"],
+            {"operation": "mint_runtime", "check_run_id": "9001", "user_ids": [57, 58]},
+        )
+        self.refused(502, "odoo", lambda: odoo.issue_runtime(SETTINGS, SECRET, "9001", [57]))
+
     def test_revocation_names_the_job_alone(self):
         odoo.revoke(SETTINGS, SECRET, "9001")
         self.assertEqual(

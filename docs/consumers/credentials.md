@@ -15,6 +15,7 @@ can use the outputs however the project needs. These are example destinations.
 | --- | --- |
 | GitHub Actions or environment secret | The root writes it with the `github` provider. See the [Cloudflare examples](cloudflare.md). |
 | Encrypted output on the state branch | Declare the sensitive output under `exports` in `infra/scope.md`; `apply` commits `outputs/<repository-id>/<output>.sops.json` encrypted to the configured age recipients. See [exported sensitive outputs](../usage.md#exported-sensitive-outputs). |
+| Odoo API key for the application | Declare it under `runtime_keys` and `exports`; `apply` has it minted and commits it encrypted like any export. See the [example](#example-an-odoo-api-key-for-an-application). |
 | Encrypted file in the consumer repository | A project job extracts a sensitive output after apply and the project commits SOPS ciphertext. See the [SOPS example](#example-an-in-repo-sops-file). |
 | A file on a host | Use [native OpenTofu delivery](#example-native-delivery-from-apply) or a [project-owned SSH job](#example-ssh-delivery-to-a-host). |
 | The project's own secret manager | The root writes it with that manager's provider, under the project's own login passed as [project inputs](../adapters.md). |
@@ -43,7 +44,9 @@ each preview and apply job gets an API key of that user for that stack, which is
 revoked when the job ends. Four limits remain: the reviewed resource definitions
 run beside the live key, a preview's key can write in Odoo, whoever may sign the
 scope chooses the user, and a user ID is valid for one database only. See
-[the Odoo issuer](../broker.md#the-odoo-issuer).
+[the Odoo issuer](../broker.md#the-odoo-issuer). The key an application needs at
+run time is a separate one; see the
+[example](#example-an-odoo-api-key-for-an-application).
 
 For workload federation, declare the project's workload identity and its
 permissions with the native provider in `infra/`. When the operator configures
@@ -507,3 +510,87 @@ Rotate by changing the credential's source in `infra/`; the next apply
 delivers the new file. Rotate the login key by replacing `DEPLOY_SSH_KEY` and
 the `authorized_keys` entry together, and update `DEPLOY_KNOWN_HOSTS` only
 after verifying the new host key fingerprint on the host.
+
+## Example: an Odoo API key for an application
+
+An application on a host calls Odoo as a user of its own. The project declares the
+key in its signed scope, `apply` has it minted, and only the host and, when the
+tenant configures one, its recovery recipient can read it.
+Nobody creates or copies the key by hand.
+
+### Prerequisites
+
+- The tenant administrator has set up [Odoo job keys](../bootstrap.md#odoo-job-keys).
+- The repository has an [`odoo` stack](../adapters.md#the-odoo-adapter).
+- The application's user exists in Odoo with the rights the application needs. Its
+  numeric ID is in the user's URL; this example uses `57`.
+- `sops` and `jq` on the host, and a read-only credential there for the state
+  repository.
+
+### 1. Create the recipient
+
+On the host, create an age identity for the service account and print its public
+recipient:
+
+```sh
+sudo install -d -o deploy -g deploy -m 700 /etc/app /srv/app
+sudo -u deploy age-keygen -o /etc/app/host.agekey
+sudo -u deploy age-keygen -y /etc/app/host.agekey
+```
+
+### 2. Declare the key
+
+Name the key in `infra/scope.md`, once with its user and once with its recipient:
+
+```yaml
+stacks:
+  - id: erp
+    adapter: odoo
+    path: infra/erp
+    odoo_user: 34
+    runtime_keys:
+      app_odoo: 57  # the user the application runs as
+exports:
+  app_odoo: [age1<host recipient>]
+```
+
+[Sign the scope](../usage.md#signed-scope) and open a PR. Its preview lists
+`runtime_keys.app_odoo` with user `57` and the recipients, and mints nothing. After
+the merge, `apply` commits the encrypted key as
+`outputs/<repository-id>/app_odoo.sops.json` on the `state` branch. Later runs leave
+it alone.
+
+### 3. Read the key
+
+Fetch the file to the host. It is ciphertext, so its copy needs no protection:
+
+```sh
+gh api -H 'Accept: application/vnd.github.raw' \
+  'repos/OWNER/infra-state/contents/outputs/REPOSITORY_ID/app_odoo.sops.json?ref=state' \
+  > /srv/app/app_odoo.sops.json
+```
+
+The decrypted value is a JSON string, which `jq -r .` unquotes. Start the
+application with the key in its environment:
+
+```sh
+key=$(SOPS_AGE_KEY_FILE=/etc/app/host.agekey \
+  sops decrypt --output-type binary /srv/app/app_odoo.sops.json | jq -r .)
+ODOO_API_KEY=$key exec /srv/app/start
+```
+
+Odoo accepts the key wherever its external API takes the user's password:
+
+```python
+import os
+import xmlrpc.client
+
+url, database, login = "https://ODOO_HOST", "ODOO_DATABASE", "APPLICATION_LOGIN"
+key = os.environ["ODOO_API_KEY"]
+user = xmlrpc.client.ServerProxy(url + "/xmlrpc/2/common").authenticate(database, login, key, {})
+odoo = xmlrpc.client.ServerProxy(url + "/xmlrpc/2/object")
+print(odoo.execute_kw(database, user, key, "res.partner", "search_count", [[]]))
+```
+
+The key does not expire. [Runtime keys](../usage.md#runtime-keys) says what a changed
+user or recipient does, and what stays valid in Odoo.

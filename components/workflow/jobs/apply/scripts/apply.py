@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from infra_workflow import sops, state_codec
+from infra_workflow import broker_client, sops, state_codec
 from infra_workflow.contracts import encoded, require, sha256, source_path
 from infra_workflow.execution import Executor, approved, execution_copy, reject_private_evidence, state_name
 from infra_workflow.git_state import private_write
@@ -43,7 +43,7 @@ class Apply(Executor):
             if name not in state_outputs:
                 continue
             require(state_outputs[name].get("sensitive") is True, "exported output must be marked sensitive")
-            desired[f"{self.store.outputs_prefix}{name}.sops.json"] = (state_outputs[name]["value"], recipients)
+            desired[self.export_path(name)] = (state_outputs[name]["value"], recipients)
         return desired
 
     def _reconcile_exports(self, stack, raw, refresh):
@@ -54,19 +54,44 @@ class Apply(Executor):
         it may have taken the file over from a later one; if the run stops, the next one writes all again.
         """
         desired = self._desired_exports(raw)
-        existing = dict(self.snapshot.outputs)
         outputs = {
             path: state_codec.encrypt_output(self.executable, value, recipients)
             for path, (value, recipients) in desired.items()
-            if refresh
-            or path not in existing
-            or state_codec.sops_recipients(self.store.read_blob(existing[path])) != set(recipients)
+            if refresh or not self.exported_to(path, recipients)
         }
         *earlier, last = [other for other in self.stacks if ADAPTERS[other["adapter"]].EXPORTS]
         if stack["id"] != last["id"]:
             return outputs, [], bool(outputs) or self.snapshot.exports_pending
         produced = set(desired).union(*(self._desired_exports(self.states[other["id"]]) for other in earlier))
-        return outputs, sorted(set(existing) - produced), False
+        produced |= {self.export_path(name) for other in self.stacks for name in other.get("runtime_keys", {})}
+        return outputs, sorted(set(dict(self.snapshot.outputs)) - produced), False
+
+    def deliver_runtime_keys(self, review):
+        """Have the reviewed runtime keys minted, and publish each encrypted to its export's recipients.
+
+        Before any stack runs. The broker takes one such request per job, so it is made even when no key
+        is due: the code of a stack can then not make it instead.
+        """
+        if not any("runtime_keys" in stack for stack in self.stacks):
+            return
+        due = []
+        for stack, entry in zip(self.stacks, review["stacks"], strict=True):
+            for name, key in self.runtime_keys_due(stack).items():
+                require(
+                    key in entry["preview"]["effects"]["resources"], "a runtime key is due that the review did not show"
+                )
+                due.append(name)
+        broker = broker_client.managed(self.env.get("INFRA_BROKER", ""), self.env.get("INFRA_WORKFLOW_REF", ""))
+        keys = broker_client.runtime_keys(broker, self.env, due, self.identity["source_sha"])
+        self.private_values.append(keys)
+        if keys:
+            outputs = {
+                self.export_path(name): state_codec.encrypt_output(self.executable, key, self.export_recipients[name])
+                for name, key in keys.items()
+            }
+            self.snapshot = self.store.publish(
+                self.snapshot, {}, outputs=outputs, exports_pending=self.snapshot.exports_pending
+            )
 
     def publish(self, stack, instance, recovery, *, succeeded):
         """Store what `stack` changed, on top of what this run last published."""
@@ -118,6 +143,7 @@ class Apply(Executor):
         ]
         # A marker left by an earlier failure makes every exporting stack write its exports again.
         self.refresh_exports = self.snapshot.exports_pending
+        self.deliver_runtime_keys(review)
         results = {}
         for stack, outcome in zip(self.stacks, result["stacks"], strict=True):
             try:

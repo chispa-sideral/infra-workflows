@@ -267,6 +267,9 @@ class SchedulingTests(unittest.TestCase):
                 self.assertEqual(revoke["env"]["INFRA_STATE_TOKEN"], "${{ steps.github-provider.outputs.state-token }}")
                 location = {name: revoke["env"].get(name) for name in logins[0]["env"]}
                 self.assertEqual(location, logins[0]["env"] if operation else dict.fromkeys(location))
+                # Of the other steps only `apply` asks the broker for anything: the runtime keys.
+                askers = [s["id"] for s in job["steps"] if "INFRA_BROKER" in s.get("env", {}) and "id" in s]
+                self.assertEqual(askers, ["github-provider", *(["apply"] if name == "apply" else [])])
                 holders = [s for s in job["steps"] if "INFRA_ISSUED" in s.get("env", {})]
                 self.assertEqual([s["id"] for s in holders], [name.removeprefix("plans-")] if operation else [])
                 for step in holders:

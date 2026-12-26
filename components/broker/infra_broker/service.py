@@ -16,6 +16,7 @@ import sys
 from . import grants
 from .auth import GITHUB_ACTIONS, GITHUB_ACTIONS_JWKS, Issuer, verify
 from .cloud import CONFIG_FILES
+from .grants import RUNTIME_KEY_LIMIT
 from .issuers import ISSUERS
 from .transport import Denied, json_object
 
@@ -291,8 +292,35 @@ class Broker:
             issued |= dict(zip(fields, credentials, strict=True))
         return {"source_sha": commit, "issued": issued}
 
+    def runtime_keys(self, token, body, context):
+        """Lasting keys for the consumer's application, by the names its own signed scope declares."""
+        names = body.get("names")
+        allow(set(body) == {"names"} and (names == [] or grants.strings(names, bool, RUNTIME_KEY_LIMIT)), "body", 400)
+        claims, tenant, environment, check = self._managed(token, context)
+        allow(environment == EXECUTOR, "environment")
+        # The workflow asks once, before it runs a stack, and also when it needs none: code of a
+        # stack that obtains this job's token later then finds the request used up.
+        self.cloud.lease(self.config["lease_bucket"], claims["repository_owner_id"], check + "-runtime-keys")
+        if not names:
+            return {"runtime_keys": {}}
+        reader, _, _, files = self._admitted(tenant, claims["repository_id"], (*CONFIG_FILES, "allowed_signers"))
+        commit, scope = self._own_scope(claims, tenant, reader, files)
+        requested = {
+            adapter: {name: user for name, user in users.items() if name in names}
+            for adapter, users in grants.runtime_users(scope).items()
+        }
+        allow(sum(map(len, requested.values())) == len(names), "scope")
+        requested = {adapter: users for adapter, users in requested.items() if users}
+        allow(requested.keys() <= tenant.get("issuers", {}).keys(), "issuer_settings")
+        minted = {}
+        for adapter, users in requested.items():
+            settings, secret = self._issuer(tenant, claims["repository_owner_id"], adapter)
+            keys = ISSUERS[adapter].issue_runtime(settings, secret, check, list(users.values()))
+            minted |= dict(zip(users, keys, strict=True))
+        return {"source_sha": commit, "runtime_keys": minted}
+
     def revoke(self, token, body, context):
-        """End everything issued to this job execution. Repeatable, and needs no proof that anything was."""
+        """End what this job execution was issued for itself. Repeatable, and needs no proof that anything was."""
         allow(body == {}, "body", 400)
         claims, tenant, environment, check = self._managed(token, context)
         allow(environment is not None, "environment")
@@ -419,6 +447,7 @@ ROUTES = {
     "/v1/state-reader": Broker.state_reader,
     "/v1/github-token": Broker.github_token,
     "/v1/revoke": Broker.revoke,
+    "/v1/runtime-keys": Broker.runtime_keys,
 }
 
 
