@@ -287,8 +287,8 @@ A job of `infra.yml` cannot use this action.
 | `project-age-recipient` | The project's public age recipient, normally `vars.INFRA_STATE_AGE_RECIPIENT`. Optional when the [state repository manages itself](bootstrap.md#self-managed-infra-in-state-repo). |
 | `state-commit` | The `commit` output of `read-state` in the caller. PR previews plan against it. |
 | `paths` | Optional include patterns for additional source files outside `infra/`. |
-| `tailscale` | Boolean, default `false`. Set to `true` to join the tenant’s tailnet in preview and apply. The job fails before any stack runs if the tenant does not configure Tailscale. |
-| `tailscale-exit-node` | Boolean, default `false`. Set to `true` to join the tailnet, with or without `tailscale: true`, and route preview and apply through the tenant’s configured exit node. The job fails before any stack runs if the exit node or Tailscale configuration is missing. |
+| `tailscale` | Boolean, default `false`. Set to `true` to join the tenant’s tailnet in both gates, preview and apply. The run fails in `trust-gate`, before the review, if the tenant does not configure Tailscale. |
+| `tailscale-exit-node` | Boolean, default `false`. Set to `true` to join the tailnet in the same jobs, with or without `tailscale: true`, and route preview and apply, not the gates, through the tenant’s configured exit node. The run fails in `trust-gate` if the tenant does not configure Tailscale, and in `plans-preview`, before any stack runs, if it configures no exit node. |
 | `runs-on` | Optional JSON runner selector (default `'["ubuntu-24.04"]'`). |
 | `broker` | Required. The operator's `INFRA_BROKER` variable, passed as `${{ vars.INFRA_BROKER }}`. The release pins its digest, so only the operator's broker is ever contacted; see [token broker](broker.md#publish-the-broker-location). |
 | `project-inputs` secret | Optional JSON object of project-exclusive secret inputs by stack ID; see [project inputs](adapters.md#project-exclusive-secret-inputs). |
@@ -296,7 +296,9 @@ A job of `infra.yml` cannot use this action.
 Tenants enable private connectivity with the optional `tailscale` block in
 the pinned state repository's `config/settings.json`. A consumer joins only
 when it passes `tailscale: true`, which keeps the usual internet route, or
-`tailscale-exit-node: true`. Only `plans-preview` and `apply` join. Joining
+`tailscale-exit-node: true`. `trust-gate`, `plans-preview`, `scope-gate` and
+`apply` then join; the gates do so to reach a reviewer endpoint on the tailnet,
+and never use the exit node. Joining
 needs a runner that can start `tailscaled`, which an unprivileged container
 runner without `/dev/net/tun` or `CAP_NET_ADMIN` cannot.
 See [Tailscale connectivity](bootstrap.md#tailscale-connectivity)

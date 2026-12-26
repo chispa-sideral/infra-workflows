@@ -16,11 +16,11 @@ on:
         default: ''
         type: string
       tailscale:
-        description: Join the tailnet in tenant settings during preview and apply
+        description: Join the tailnet in tenant settings in the gates, preview and apply
         default: false
         type: boolean
       tailscale-exit-node:
-        description: Join the tailnet and route preview and apply through the exit node in tenant settings
+        description: Join the tailnet like `tailscale`, and route preview and apply through the exit node in tenant settings
         default: false
         type: boolean
       runs-on:
@@ -84,6 +84,11 @@ jobs:
           fetch-depth: 0
       - id: github-provider
         uses: $/components/workflow/jobs/github-provider
+        # The gates join to reach a private reviewer, never through the exit node.
+        with:
+          prepare-tailscale: ${{ inputs.tailscale || inputs.tailscale-exit-node }}
+          # This job chooses the config commit that every later job is held to.
+          require-config-pin: 'false'
         env:
           INFRA_BROKER: ${{ inputs.broker }}
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}
@@ -198,6 +203,9 @@ jobs:
           fetch-depth: 0
       - id: github-provider
         uses: $/components/workflow/jobs/github-provider
+        # The gates join to reach a private reviewer, never through the exit node.
+        with:
+          prepare-tailscale: ${{ inputs.tailscale || inputs.tailscale-exit-node }}
         env:
           INFRA_BROKER: ${{ inputs.broker }}
           INFRA_WORKFLOW_REF: ${{ job.workflow_ref }}

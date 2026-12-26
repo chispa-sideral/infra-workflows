@@ -173,16 +173,18 @@ class PrepareTests(unittest.TestCase):
                 prepare.revoke_tokens()
                 self.assertEqual([call.args[0] for call in revoke.call_args_list], revoked)
 
-    def tailscale_outputs(self, settings, exit_requested):
+    def tailscale_outputs(self, settings, exit_requested, *, require_pin="true", job_pin="a" * 40):
         with tempfile.TemporaryDirectory() as area:
             outputs = Path(area) / "outputs"
             pin = "a" * 40
             with (
                 patch.dict(
                     os.environ,
+                    {} if job_pin is None else {"INFRA_CONFIG_COMMIT": job_pin},
+                    clear=True,
                     RUNNER_TEMP=area,
                     GITHUB_OUTPUT=str(outputs),
-                    INFRA_CONFIG_COMMIT=pin,
+                    INFRA_REQUIRE_CONFIG_PIN=require_pin,
                     GITHUB_REPOSITORY_ID="1",
                     GITHUB_REPOSITORY="tenant/repo",
                     INFRA_STATE_TOKEN="token",
@@ -210,6 +212,18 @@ class PrepareTests(unittest.TestCase):
                     "args": args,
                 },
             )
+
+    def test_only_the_trust_gate_joins_without_a_config_pin(self):
+        settings = {"tailscale": {"oauth_client_id": "client", "tags": ["tag:ci"]}}
+        joined = self.tailscale_outputs(settings, "false", require_pin="false", job_pin=None)
+        self.assertEqual(joined["oauth-client-id"], "client")
+        for job_pin in [None, "", "b" * 40]:
+            with self.subTest(job_pin=job_pin), self.assertRaises(Rejected):
+                self.tailscale_outputs(settings, "false", job_pin=job_pin)
+        # Only the exact opt-out lifts the requirement.
+        for require_pin in ["", "False", "0"]:
+            with self.subTest(require_pin=require_pin), self.assertRaises(Rejected):
+                self.tailscale_outputs(settings, "false", require_pin=require_pin, job_pin=None)
 
     def test_exit_request_requires_tenant_and_exit_node(self):
         for settings in [{}, {"tailscale": {"oauth_client_id": "client", "tags": ["tag:ci"]}}]:
