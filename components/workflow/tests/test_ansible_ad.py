@@ -1,6 +1,7 @@
 """The `ansible.microsoft.ad` adapter: its structure rules, and the real pinned Ansible on local stub modules."""
 
 from contextlib import ExitStack
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -277,8 +278,7 @@ class ToolTests(unittest.TestCase):
             Path(area, "source").mkdir()
             stack = MicrosoftAD(Path(area, "source"), Path(area, "work"), {"PATH": "/bin", "AD_PASSWORD": LOGIN})
             install = patches.enter_context(patch.object(ansible_ad, "command"))
-            urlopen = patches.enter_context(patch.object(galaxy, "urlopen"))
-            urlopen.return_value.__enter__.return_value.read = lambda _: b"another archive"
+            patches.enter_context(patch.object(galaxy, "urlopen", return_value=BytesIO(b"another archive")))
             with self.assertRaisesRegex(Rejected, "microsoft.ad collection digest differs"):
                 stack.initialize()
             self.assertEqual(set(install.call_args.args[2]), {"PATH", "UV_PROJECT_ENVIRONMENT"})

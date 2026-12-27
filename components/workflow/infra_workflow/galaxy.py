@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 import fcntl
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from io import BytesIO
 import os
 import tarfile
@@ -33,6 +33,8 @@ ARCHIVE_LIMIT = 16 * (1 << 20)
 ARTIFACT_LIMIT = 32 * (1 << 20)
 # Seconds before the second and the third attempt.
 RETRY_DELAYS = (2, 8)
+# Seconds one attempt may stay silent, and may spend on the body. The largest archive is below 1 MiB.
+SILENCE_LIMIT, BODY_LIMIT = 20, 60
 RENEWAL = timedelta(days=7)
 
 
@@ -57,14 +59,28 @@ def keep(path, data):
     os.replace(temporary, path)
 
 
-def fetch(url):
+def body(response):
+    """At most one byte more than an archive may have, within the time limit however slowly it arrives."""
+    data, deadline = bytearray(), time.monotonic() + BODY_LIMIT
+    while len(data) <= ARCHIVE_LIMIT and (chunk := response.read1(1 << 16)):
+        data += chunk
+        if time.monotonic() > deadline:
+            raise TimeoutError
+    # What is left of the announced length: a cut connection ends such a read without an error.
+    if len(data) <= ARCHIVE_LIMIT and getattr(response, "length", None):
+        raise IncompleteRead(b"")
+    return bytes(data)
+
+
+def fetch(url, send):
     """The body, or None with the host that failed, the kind of failure and its HTTP status, if it had one."""
-    request = Request(url, headers={"User-Agent": "infra-workflows"})
     for delay in (*RETRY_DELAYS, None):
         host, status = urlsplit(url).hostname, {}
+        # A new one for each attempt: urllib rewrites a request that it sends through a proxy.
+        request = Request(url, headers={"User-Agent": "infra-workflows"})
         try:
-            with urlopen(request, timeout=60) as response:
-                return response.read(ARCHIVE_LIMIT + 1), None, {}
+            with send(request, timeout=SILENCE_LIMIT) as response:
+                return body(response), None, {}
         except HTTPError as error:
             error.close()
             # The host that answered, after any redirect. Never the whole URL, which may be signed.
@@ -85,8 +101,12 @@ def fetch(url):
 def download(name, version, digest):
     """The pinned archive from Galaxy, or from the mirror when Galaxy does not deliver one."""
     failures = []
-    for url in (COLLECTION_URL + archive_name(name, version), f"{MIRROR_URL}{digest[:2]}/{digest}.tar.gz"):
-        data, problem, status = fetch(url)
+    for url, send in (
+        (COLLECTION_URL + archive_name(name, version), urlopen),
+        # The mirror needs no redirect, and must not choose where a job with credentials sends a request.
+        (f"{MIRROR_URL}{digest[:2]}/{digest}.tar.gz", build_opener(NoRedirect).open),
+    ):
+        data, problem, status = fetch(url, send)
         if data is not None:
             require(sha256(data) == digest, f"{name} collection digest differs at {urlsplit(url).hostname}")
             return data
@@ -160,5 +180,5 @@ def restore(client, repository, store):
             continue
         if not missing:
             # Otherwise the caller uploads again, so that bad artifacts cannot push the last good one out of reach.
-            return item is usable[0] and (item["expires_at"] or "") > renewal
+            return item is listed[0] and (item["expires_at"] or "") > renewal
     return False

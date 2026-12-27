@@ -3,10 +3,13 @@
 from contextlib import ExitStack
 from email.message import Message
 from http.client import IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+from itertools import count
 from pathlib import Path
 import tarfile
 import tempfile
+from threading import Thread
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -58,6 +61,7 @@ class StoreCase(unittest.TestCase):
         self.enterContext(patch.object(redaction, "_secrets", set()))
         self.sleep = self.enterContext(patch.object(galaxy.time, "sleep"))
         self.urlopen = self.enterContext(patch.object(galaxy, "urlopen"))
+        self.mirror = self.enterContext(patch.object(galaxy, "build_opener")).return_value.open
 
     def installed(self):
         return {path.parent.name: path.read_bytes() for path in self.directory.rglob("README.md")}
@@ -87,9 +91,10 @@ class InstallTests(StoreCase):
         self.assertEqual(outside.read_bytes(), b"untouched")
 
     def test_another_archive_is_neither_kept_nor_extracted_whoever_sent_it(self):
-        for answers, host in [([], "galaxy.ansible.com"), ([refusal(404)], "dl.alai.sh")]:
+        for answer, host in [(BytesIO(tarball(b"another")), "galaxy.ansible.com"), (refusal(404), "dl.alai.sh")]:
             with self.subTest(host):
-                self.urlopen.side_effect = [*answers, BytesIO(tarball(b"another"))]
+                self.urlopen.side_effect = [answer]
+                self.mirror.side_effect = [BytesIO(tarball(b"another"))]
                 with self.assertRaisesRegex(Rejected, f"example.one collection digest differs at {host}"):
                     galaxy.install(self.directory, self.store)
                 self.assertEqual((self.kept(), self.installed()), ({}, {}))
@@ -103,14 +108,17 @@ class InstallTests(StoreCase):
                 self.sleep.assert_called_once_with(galaxy.RETRY_DELAYS[0])
 
     def test_the_mirror_is_asked_by_digest_only_after_galaxy_failed(self):
-        self.urlopen.side_effect = [*[refusal(503)] * 3, BytesIO(ONE)]
+        self.urlopen.side_effect = [refusal(503)] * 3
+        self.mirror.side_effect = [BytesIO(ONE)]
         self.assertEqual(galaxy.download("example.one", "1.0.0", sha256(ONE)), ONE)
-        requests = [call.args[0] for call in self.urlopen.call_args_list]
+        requests = [call.args[0] for call in [*self.urlopen.call_args_list, *self.mirror.call_args_list]]
         digest = sha256(ONE)
         self.assertEqual(
             [request.full_url for request in requests],
             [galaxy.COLLECTION_URL + FIRST] * 3 + [f"https://dl.alai.sh/sha256/{digest[:2]}/{digest}.tar.gz"],
         )
+        # Sent through a proxy, a request is changed, so no attempt may reuse one.
+        self.assertEqual(len({id(request) for request in requests}), 4)
         # The mirror refuses the default agent of urllib.
         self.assertEqual({request.get_header("User-agent") for request in requests}, {"infra-workflows"})
 
@@ -126,14 +134,66 @@ class InstallTests(StoreCase):
         ]:
             with self.subTest(problem):
                 self.urlopen.reset_mock()
-                self.urlopen.side_effect = [failure] * attempts + [refusal(403, galaxy.MIRROR_URL)]
+                self.urlopen.side_effect = [failure] * attempts
+                self.mirror.side_effect = [refusal(403, galaxy.MIRROR_URL)]
                 with self.assertRaises(ToolFailure) as raised:
                     galaxy.install(self.directory, self.store)
-                self.assertEqual(self.urlopen.call_count, attempts + 1)
+                self.assertEqual(self.urlopen.call_count, attempts)
                 message = f"{subject}{problem}, then from dl.alai.sh: HTTP 403"
                 self.assertEqual(str(raised.exception), message)
                 self.assertEqual(raised.exception.detail, message)
                 self.assertEqual(failure_diagnostic(raised.exception), {"stage": "collection_download"} | status)
+
+    def test_a_body_that_trickles_in_is_given_up(self):
+        self.urlopen.side_effect = [BytesIO(ONE) for _ in range(3)]
+        self.mirror.side_effect = [BytesIO(ONE) for _ in range(3)]
+        with patch.object(galaxy.time, "monotonic", side_effect=count(step=galaxy.BODY_LIMIT + 1)):
+            with self.assertRaisesRegex(ToolFailure, "galaxy.ansible.com: TimeoutError, then from dl.alai.sh: Timeout"):
+                galaxy.download("example.one", "1.0.0", sha256(ONE))
+
+
+class TransportTests(unittest.TestCase):
+    """The same download against a real server, for what a stand-in for urllib cannot show."""
+
+    def setUp(self):
+        self.answers, self.paths = {}, []
+
+        def answer(handler):
+            self.paths.append(handler.path)
+            status, headers, data = self.answers[handler.path].pop(0)
+            handler.send_response(status)
+            for name, value in headers.items():
+                handler.send_header(name, value)
+            handler.end_headers()
+            handler.wfile.write(data)
+
+        methods = {"do_GET": answer, "log_message": lambda *arguments: None}
+        handler = type("Handler", (BaseHTTPRequestHandler,), methods)
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.address = f"http://127.0.0.1:{server.server_port}"
+        self.enterContext(patch.object(galaxy, "COLLECTION_URL", self.address + "/galaxy/"))
+        self.enterContext(patch.object(galaxy, "MIRROR_URL", self.address + "/mirror/"))
+        self.enterContext(patch.object(galaxy, "RETRY_DELAYS", (0,)))
+        self.enterContext(patch.dict("os.environ", {"no_proxy": "127.0.0.1"}))
+
+    def test_a_cut_connection_is_retried_rather_than_taken_for_another_archive(self):
+        length = {"Content-Length": str(len(ONE))}
+        self.answers["/galaxy/" + FIRST] = [(200, length, ONE[:20]), (200, length, ONE)]
+        self.assertEqual(galaxy.download("example.one", "1.0.0", sha256(ONE)), ONE)
+
+    def test_only_galaxy_may_redirect(self):
+        digest = sha256(ONE)
+        mirror = f"/mirror/{digest[:2]}/{digest}.tar.gz"
+        elsewhere = {"Location": self.address + "/elsewhere"}
+        self.answers = {"/galaxy/" + FIRST: [(302, elsewhere, b"")], "/elsewhere": [(200, {}, ONE)]}
+        self.assertEqual(galaxy.download("example.one", "1.0.0", digest), ONE)
+        self.paths.clear()
+        self.answers = {"/galaxy/" + FIRST: [(404, {}, b"")], mirror: [(302, elsewhere, b"")]}
+        with self.assertRaisesRegex(ToolFailure, "then from 127.0.0.1: HTTP 302"):
+            galaxy.download("example.one", "1.0.0", digest)
+        self.assertEqual(self.paths, ["/galaxy/" + FIRST, mirror])
 
 
 class RestoreTests(StoreCase):
