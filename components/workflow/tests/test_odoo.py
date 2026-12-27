@@ -357,6 +357,11 @@ class StatemanTests(Case):
             ],
         )
         self.assertEqual(applying.outputs(), {})
+        # Stateman 0.4.3 also recorded the user, here another one than `odoo_user` names now.
+        receipts = json.loads(applying.state_file.read_bytes())
+        for receipt in receipts:
+            receipt["target"]["uid"] = 99
+        applying.state_file.write_text(json.dumps(receipts))
         journal = self.journal(applying)
         self.assert_no_secret(journal)
 

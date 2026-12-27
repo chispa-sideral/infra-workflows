@@ -330,7 +330,7 @@ Keep the two users separate, and use neither as a person's account:
    ```sh
    mkdir odoo-setup && cd odoo-setup
    cp -r PATH_TO_INFRA_STATE/infra/odoo resources
-   npm init --yes && npm install @godoo-dev/stateman@0.4.3
+   npm init --yes && npm install @godoo-dev/stateman@0.5.0
    ```
    Write `connection.mjs` there. The client reads the login from the
    environment:
@@ -377,7 +377,7 @@ narrower rights for that consumer.
 
 A stack that has to run before the infra-runner user exists names an existing
 administrator's ID. Once an apply or the first deployment has created the user,
-change `odoo_user` and [retire the stack's journal](#repair-an-odoo-recovery-journal).
+change `odoo_user`.
 
 An Odoo administrator can edit the action and so decide who gets a key. The
 action's checks protect against every other user. To move the broker to another
@@ -394,8 +394,7 @@ normally the recovery identity.
   refused the record, for example because a value was invalid; then the consumer
   can instead [declare it under another XML ID](adapters.md#preview-and-apply).
   Look for the record in Odoo.
-- **`RECOVERY_TARGET`:** the stack's `odoo_user`, or the URL or name of its
-  database, changed.
+- **`RECOVERY_TARGET`:** the URL or name of the stack's database changed.
 
 Let running workflow runs finish. Then, in a private directory outside any
 repository, decrypt `state/<repository-id>/<stack-id>.sops.json` of the `state`
@@ -411,7 +410,7 @@ Every entry has a `state`; `complete` ones need no attention.
 - **Uncertain creation, no record in Odoo:** delete the entry.
 - **Uncertain creation, the record exists:** set `"state": "record-created"` and
   add its `"id"`. The next preview shows that the stack adopts this record.
-- **Changed user or database:** settle uncertain entries first. When all are
+- **Changed database:** settle uncertain entries first. When all are
   `complete`, delete the journal from the `state` branch instead of editing it;
   the records keep their XML IDs. In a different database, not only a renamed or
   moved one, the stack starts from what that database holds.

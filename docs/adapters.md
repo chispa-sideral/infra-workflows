@@ -186,7 +186,7 @@ Applies declared Odoo 18 records with
 | Required in the stack directory | At least one `.ts` or `.mjs` resource definition, also after the last record is removed. It lies directly in the directory or, instead, directly in its `odoo-resources/`. |
 | Usual beside them | `options.json`, helper modules in subdirectories, static content |
 | Refused at any depth | `node_modules/`, `package.json`, `recovery.json*`, `connection.*`, symlinks |
-| Tool | Node.js 24 and `@godoo-dev/stateman` 0.4.3, installed from [a lockfile](../components/workflow/odoo-tool/package-lock.json) that pins every package it needs. Preview runs `stateman plan`, apply runs `stateman apply` on the saved plan. |
+| Tool | Node.js 24 and `@godoo-dev/stateman` 0.5.0, installed from [a lockfile](../components/workflow/odoo-tool/package-lock.json) that pins every package it needs. Preview runs `stateman plan`, apply runs `stateman apply` on the saved plan. |
 | Providers | None; a `providers` list is refused. The broker issues [the stack's login](#issued-logins). |
 | State | `.sops.json`: stateman's recovery journal, encrypted whole |
 
@@ -233,11 +233,11 @@ does not contain the definitions themselves, which are reviewed code with a key
 that can write.
 
 Apply does not evaluate the definitions again. It writes the values in the saved
-plan, and stateman refuses the plan when the user, the journal or anything it
-read has changed since. The records are saved one at a time, so an apply that
-fails keeps those it had already saved. Scheduled actions of the stack are paused
-while its records change, and a failed apply leaves them inactive until one
-succeeds.
+plan, and stateman refuses the plan when the database, the journal or anything it
+read has changed since. Both jobs log in as the user the signed scope names. The
+records are saved one at a time, so an apply that fails keeps those it had already
+saved. Scheduled actions of the stack are paused while its records change, and a
+failed apply leaves them inactive until one succeeds.
 
 A failed creation blocks the stack while a definition keeps that XML ID, even when
 Odoo plainly refused the record. If Odoo refused it, correct the definition
@@ -281,10 +281,10 @@ outcome is unknown. It is published after every apply that changed it, a failed
 one included, and any of the [state identities](machine-custody.md#state-encryption)
 can decrypt it.
 
-The journal belongs to one Odoo URL, database and user. After a change of
-`odoo_user` or of the database's address, stateman refuses it with
-`RECOVERY_TARGET` until the tenant administrator
-[retires it](bootstrap.md#repair-an-odoo-recovery-journal).
+The journal belongs to one Odoo URL and database. After a change of either,
+stateman refuses it with `RECOVERY_TARGET` until the tenant administrator
+[retires it](bootstrap.md#repair-an-odoo-recovery-journal). A change of
+`odoo_user` keeps it.
 
 ## Issued logins
 

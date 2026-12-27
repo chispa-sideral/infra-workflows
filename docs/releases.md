@@ -1,5 +1,12 @@
 # Releases and migration
 
+## v2.1.2 — Odoo journals no longer belong to a user
+
+The [`odoo`](adapters.md#the-odoo-adapter) adapter runs `@godoo-dev/stateman`
+0.5.0. Changing a stack's `odoo_user` no longer requires the tenant administrator
+to retire its [recovery journal](adapters.md#the-recovery-journal). Existing
+journals keep working, and no caller changes anything.
+
 ## v2.1.1 — review gates join the tailnet
 
 With `tailscale: true` or `tailscale-exit-node: true`, `trust-gate` and

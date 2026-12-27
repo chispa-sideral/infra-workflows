@@ -122,8 +122,7 @@ directory holds.
   such as `034` or `0x22`, which YAML reads as another number than a person does.
 - **One database:** an ID is valid for the tenant's one Odoo database. In
   another database the same number can be someone else.
-- **Changing it** also changes whose [recovery journal](adapters.md#the-recovery-journal)
-  the stack needs, so the tenant administrator retires the old one first.
+- **Changing it** keeps the stack's [recovery journal](adapters.md#the-recovery-journal).
 - **One key per stack:** two `odoo` stacks may name different users, and neither
   receives the other's key.
 - **A preview's key can write.** Preview and apply use the same user, so that a
