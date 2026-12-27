@@ -131,11 +131,14 @@ Commit both files. Any change to the scope needs a new signature. See
 ## 4. Create the state identity
 
 Each project has its own age identity for its state. Generate it in a private
-directory, store it, and keep a backup in the project's secret manager:
+directory, store it, and keep a backup in the project's secret manager. It must
+be a classic X25519 key; post-quantum keys are refused. age 1.4 and later
+generate post-quantum keys unless given `-pq=false` (age 1.2 and earlier has no
+such flag; leave it out there):
 
 ```sh
 umask 077
-age-keygen -o state.agekey
+age-keygen -pq=false -o state.agekey
 gh secret set INFRA_STATE_AGE_KEY --repo OWNER/REPO < state.agekey
 gh variable set INFRA_STATE_AGE_RECIPIENT --repo OWNER/REPO --body "$(age-keygen -y state.agekey)"
 rm state.agekey

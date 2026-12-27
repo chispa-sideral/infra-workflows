@@ -215,11 +215,13 @@ The value stays in encrypted state until the project's own job reads it.
 
 Create a release identity and keep a maintainer identity of your own. Run this
 in a private directory and keep the release identity's backup in the project's
-secret manager.
+secret manager. Use classic X25519 keys: age 1.4 and later generate
+post-quantum ones unless given `-pq=false` (age 1.2 and earlier has no such
+flag; leave it out there).
 
 ```sh
 umask 077
-age-keygen -o release.agekey
+age-keygen -pq=false -o release.agekey
 gh secret set RELEASE_SOPS_AGE_KEY --repo OWNER/REPO --env production < release.agekey
 age-keygen -y release.agekey
 age-keygen -y ~/.config/sops/age/keys.txt
@@ -413,11 +415,12 @@ locally with the host's age identity.
 ### 1. Set up the host identity, login and host key
 
 On the host, create the delivery directory and an age identity for the service
-account. Print the recipient and host key fingerprint.
+account, a classic X25519 one (`-pq=false`; leave the flag out on age 1.2 or
+earlier). Print the recipient and host key fingerprint.
 
 ```sh
 sudo install -d -o deploy -g deploy -m 700 /etc/app /srv/app
-sudo -u deploy age-keygen -o /etc/app/host.agekey
+sudo -u deploy age-keygen -pq=false -o /etc/app/host.agekey
 sudo -u deploy age-keygen -y /etc/app/host.agekey
 sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
@@ -529,12 +532,13 @@ Nobody creates or copies the key by hand.
 
 ### 1. Create the recipient
 
-On the host, create an age identity for the service account and print its public
-recipient:
+On the host, create a classic X25519 age identity for the service account and
+print its public recipient (`-pq=false`; leave the flag out on age 1.2 or
+earlier):
 
 ```sh
 sudo install -d -o deploy -g deploy -m 700 /etc/app /srv/app
-sudo -u deploy age-keygen -o /etc/app/host.agekey
+sudo -u deploy age-keygen -pq=false -o /etc/app/host.agekey
 sudo -u deploy age-keygen -y /etc/app/host.agekey
 ```
 

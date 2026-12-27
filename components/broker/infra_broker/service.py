@@ -167,6 +167,8 @@ class Broker:
         """Unwrap one age identity and check it was wrapped for this purpose and repository."""
         plain = self._unwrap(tenant, owner, ciphertext)
         optional = {"previous_age_key"} if binding["purpose"] == "state" else set()
+        post_quantum = any(str(plain.get(name)).startswith("AGE-SECRET-KEY-PQ-1") for name in {"age_key"} | optional)
+        allow(not post_quantum, "post_quantum_key_use_x25519")
         allow(
             set(binding) | {"age_key"} <= set(plain) <= set(binding) | {"age_key"} | optional
             and all(plain[name] == value for name, value in binding.items())

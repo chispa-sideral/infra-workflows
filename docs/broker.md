@@ -488,11 +488,16 @@ for `/v1/state-reader` and for the jobs that receive only the config identity.
 When a job is due an identity, the broker unwraps the entry and refuses a
 plaintext that names another purpose or repository, so an entry copied into
 another slot never releases the identity it wraps. Wrap an entry where the
-plaintext identity is generated, without writing the identity to disk:
+plaintext identity is generated, without writing the identity to disk.
+
+Every identity and recipient, including the recovery key, must be classic
+X25519. age 1.4 and later generate post-quantum keys unless given `-pq=false`
+(age 1.2 and earlier has no such flag; leave it out there). The broker refuses a
+post-quantum identity with `post_quantum_key_use_x25519`:
 
 ```sh
 printf '%s' "OWNER_ID:OWNER/infra-state" > aad
-age-keygen | grep AGE-SECRET-KEY \
+age-keygen -pq=false | grep AGE-SECRET-KEY \
   | jq -Rc '{purpose: "state", repository_id: "REPOSITORY_ID", age_key: .}' \
   | gcloud kms encrypt --key TENANT_KEY --keyring RING --location LOCATION \
       --additional-authenticated-data-file aad \
