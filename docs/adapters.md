@@ -55,7 +55,7 @@ remoting (PSRP).
 | Required in the stack directory | Either `playbook.yml` or `site.yml`, and `inventory.yml` |
 | Usual beside them | `group_vars/`, `host_vars/`, `roles/` |
 | Refused at any depth | `ansible.cfg`; directories named `collections`, `library`, `module_utils` or ending in `plugins`; executable files; Ansible Vault data; YAML that does not parse; a `check_mode` other than `true`; `ansible_check_mode` and `ansible_diff_mode` |
-| Tool | ansible-core 2.21.7 and pypsrp 0.10.0, with the collections `microsoft.ad` 1.12.1, `ansible.windows` 3.9.2 and `ansible.posix` 2.2.2, each checked against a pinned hash. Preview runs `ansible-playbook --check --diff`, apply runs `ansible-playbook`. |
+| Tool | ansible-core 2.21.7 and pypsrp 0.10.0, with the collections `microsoft.ad` 1.12.1, `ansible.windows` 3.9.2 and `ansible.posix` 2.2.2. Each archive is [checked against a pinned hash](#where-the-collections-come-from) before use. Preview runs `ansible-playbook --check --diff`, apply runs `ansible-playbook`. |
 | Providers | Those the stack lists under `providers`. Only `env` logins are accepted, and not `integrations/github`. |
 | State | None. The directory itself is the record. |
 
@@ -161,6 +161,32 @@ These rules catch ordinary mistakes; they do not prove that apply matches the
 preview. What keeps a preview from changing the directory is its read-only
 account.
 
+### Where the collections come from
+
+A run downloads the pinned collections from Ansible Galaxy, or from the mirror
+`dl.alai.sh` when Galaxy fails, and keeps them in
+the workflow artifact `infra-ansible-collections` of the consumer repository.
+Later previews and applies read them from there, so a Galaxy outage does not
+stop them. The artifact lives as long as the repository keeps artifacts and is
+renewed before it expires.
+
+Any workflow of the repository, on any branch, can write such an artifact.
+Preview and apply therefore unpack nothing from it: they read the archives in
+memory and accept only one with the SHA-256 pinned in this release. A missing
+or different archive is downloaded and passes the same check, from the mirror
+too. For the same
+reason these jobs never restore the Actions cache, which unpacks files to any
+path before a hash could be checked.
+
+Each host is tried three times when it answers 5xx or not at all. If both fail,
+the run fails with the collection, and for each host the HTTP status or the kind
+of connection error, for example `could not download Ansible collection
+microsoft.ad 1.12.1 from galaxy.ansible.com: HTTP 503, then from dl.alai.sh:
+HTTP 502`. Rerun it when a host answers again. This can happen only when no kept
+archive is usable, as in the first run, or the first one after a release changes
+a pinned version. Self-hosted runners with restricted egress need to reach
+`galaxy.ansible.com` or `dl.alai.sh`.
+
 ### What leaves the job
 
 The scope gate sees, for each host, task and loop item, its name, module,
@@ -186,7 +212,7 @@ Applies declared Odoo 18 records with
 | Required in the stack directory | At least one `.ts` or `.mjs` resource definition, also after the last record is removed. It lies directly in the directory or, instead, directly in its `odoo-resources/`. |
 | Usual beside them | `options.json`, helper modules in subdirectories, static content |
 | Refused at any depth | `node_modules/`, `package.json`, `recovery.json*`, `connection.*`, symlinks |
-| Tool | Node.js 24 and `@godoo-dev/stateman` 0.4.3, installed from [a lockfile](../components/workflow/odoo-tool/package-lock.json) that pins every package it needs. Preview runs `stateman plan`, apply runs `stateman apply` on the saved plan. |
+| Tool | Node.js 24 and `@godoo-dev/stateman` 0.5.1, installed from [a lockfile](../components/workflow/odoo-tool/package-lock.json) that pins every package it needs. Preview runs `stateman plan`, apply runs `stateman apply` on the saved plan. |
 | Providers | None; a `providers` list is refused. The broker issues [the stack's login](#issued-logins). |
 | State | `.sops.json`: stateman's recovery journal, encrypted whole |
 
@@ -233,16 +259,17 @@ does not contain the definitions themselves, which are reviewed code with a key
 that can write.
 
 Apply does not evaluate the definitions again. It writes the values in the saved
-plan, and stateman refuses the plan when the user, the journal or anything it
-read has changed since. The records are saved one at a time, so an apply that
-fails keeps those it had already saved. Scheduled actions of the stack are paused
-while its records change, and a failed apply leaves them inactive until one
-succeeds.
+plan, and stateman refuses the plan when the database, the journal or anything it
+read has changed since. Both jobs log in as the user the signed scope names. The
+records are saved one at a time, so an apply that fails keeps those it had already
+saved. Scheduled actions of the stack are paused while its records change, and a
+failed apply leaves them inactive until one succeeds.
 
-A failed creation blocks the stack while a definition keeps that XML ID, even when
-Odoo plainly refused the record. If Odoo refused it, correct the definition
-and give it another XML ID. Otherwise the tenant administrator
-[repairs the journal](bootstrap.md#repair-an-odoo-recovery-journal).
+When Odoo plainly refuses a new record, for example because a value is invalid,
+correct the definition and run again; the record keeps its XML ID. A creation
+that fails in any other way, such as on a lost connection, may have happened. It
+blocks the stack while a definition keeps that XML ID, until the tenant
+administrator [repairs the journal](bootstrap.md#repair-an-odoo-recovery-journal).
 
 [Project inputs](#project-exclusive-secret-inputs) reach the definitions as
 `process.env.PROJECT_INPUT_<name>`, during preview only. The values they end up
@@ -281,10 +308,10 @@ outcome is unknown. It is published after every apply that changed it, a failed
 one included, and any of the [state identities](machine-custody.md#state-encryption)
 can decrypt it.
 
-The journal belongs to one Odoo URL, database and user. After a change of
-`odoo_user` or of the database's address, stateman refuses it with
-`RECOVERY_TARGET` until the tenant administrator
-[retires it](bootstrap.md#repair-an-odoo-recovery-journal).
+The journal belongs to one Odoo URL and database. After a change of either,
+stateman refuses it with `RECOVERY_TARGET` until the tenant administrator
+[retires it](bootstrap.md#repair-an-odoo-recovery-journal). A change of
+`odoo_user` keeps it.
 
 ## Issued logins
 

@@ -5,7 +5,7 @@ import json
 import unittest
 
 from infra_workflow.contracts import Rejected, encoded, sha256
-from infra_workflow.review import adapter_result, effects_packet, packet, review_document, validate
+from infra_workflow.review import adapter_result, effects_packet, packet, prompt, review_document, validate
 
 IDENTITY = dict(
     repository_id="123",
@@ -112,6 +112,31 @@ class ReviewTests(unittest.TestCase):
         ]:
             with self.subTest(changed=changed), self.assertRaises(Rejected):
                 effects_packet(source(), changed, REVIEW)
+
+    def test_an_empty_journal_is_explained_for_odoo_stacks_alone_and_excuses_no_incomplete_preview(self):
+        stacks = [{"id": "default", "adapter": "odoo", "path": "infra/erp"}]
+        prepared = packet("source", IDENTITY, {"stacks": stacks}, {"scope": "approved"}, {"infra/erp/main.ts": "x"})
+        unchanged = review("no_changes") | {"state_blobs": {"default": ""}}
+        unchanged["stacks"][0]["preview"]["effects"] = {"resources": []}
+        reviewed = effects_packet(prepared, unchanged, REVIEW)
+        # What the prompt refers to is in the packet.
+        self.assertEqual(reviewed["specification"]["stacks"][0]["adapter"], "odoo")
+        self.assertEqual(reviewed["preview"]["status"], "no_changes")
+        self.assertEqual(reviewed["preview"]["state_blobs"], {"default": ""})
+        text = " ".join(prompt("effects").split())
+        for sentence in (
+            "For a stack whose adapter in specification.stacks is odoo, that blob is only stateman's recovery journal",
+            "In a complete preview, an empty blob and no effects on records are therefore expected",
+            "It excuses nothing else: judge drift, limitations, other contradictions and every effect as usual, "
+            "and the state of other adapters as before.",
+            "An incomplete or failed preview cannot become approval or no_changes.",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, text)
+        for status in ("incomplete", "failed"):
+            unchanged["stacks"][0]["preview"]["status"] = status
+            with self.subTest(status=status), self.assertRaisesRegex(Rejected, "incomplete preview"):
+                effects_packet(prepared, unchanged, REVIEW)
 
     def test_review_document_is_accepted_only_with_the_planner_digest(self):
         data = encoded(review())

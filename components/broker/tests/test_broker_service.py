@@ -286,6 +286,19 @@ class PolicyTests(unittest.TestCase):
                 self.cloud.wrapped["state-123" if plaintext["purpose"] == "state" else "config"] = plaintext
                 self.refused("key", environment=service.PLANNER, check_run_id=str(len(self.cloud.leases) + 1))
 
+    def test_a_post_quantum_identity_is_refused_by_name(self):
+        # The workflow client drops a category outside this alphabet, so the job would not see it.
+        self.assertRegex("post_quantum_key_needs_classic", r"^[a-z_]{1,32}$")
+        state = dict(self.cloud.wrapped["state-123"])
+        for field in ("age_key", "previous_age_key"):
+            with self.subTest(field):
+                self.cloud.wrapped["state-123"] = state | {field: "AGE-SECRET-KEY-PQ-1" + "Q" * 58}
+                self.refused(
+                    "post_quantum_key_needs_classic",
+                    environment=service.EXECUTOR,
+                    check_run_id=str(len(self.cloud.leases) + 1),
+                )
+
     def test_a_state_key_being_rotated_also_releases_the_previous_identity(self):
         self.cloud.wrapped["state-123"] |= {"previous_age_key": age("Y")}
         grant = self.bootstrap(environment=service.EXECUTOR)

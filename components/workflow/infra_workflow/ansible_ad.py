@@ -1,31 +1,20 @@
 """The `ansible.microsoft.ad` adapter: one reviewed playbook against Active Directory, without saved plan or state."""
 
-from io import BytesIO
 import json
 from pathlib import Path
 import re
 import shutil
 import sys
-import tarfile
-from urllib.request import urlopen
 
 import yaml
 
-from infra_workflow import redaction
+from infra_workflow import galaxy, redaction
 from infra_workflow.adapter import Adapter
-from infra_workflow.contracts import encoded, require, sha256
+from infra_workflow.contracts import encoded, require
 from infra_workflow.git_state import private_write
 from infra_workflow.opentofu import ToolFailure, command, process_environment, run_failure, shorten
 
 TOOL = Path(__file__).resolve().parents[1] / "ansible-tool"
-COLLECTION_URL = "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/"
-# Name, version and archive SHA-256. ansible-core redirects its `ansible.builtin.json` callback to ansible.posix.
-COLLECTIONS = (
-    ("microsoft.ad", "1.12.1", "54c949639f5db705ca23140a20e7b0e3a724a44d805fd7edc664568faae5943b"),
-    ("ansible.windows", "3.9.2", "d1452eb1fa6b55ec75a81be32daa08e9ab0d5086dc3ad5ec8687e3a80b366422"),
-    ("ansible.posix", "2.2.2", "00a58c5d804c9adc99c3c3dc1b9f2246f4bb5f7337941440e0956f0e31c3b82b"),
-)
-
 PLAYBOOKS = ("playbook.yml", "site.yml")
 PLUGIN_DIRECTORIES = {"collections", "library", "module_utils"}
 VARIABLE_DIRECTORIES = {"group_vars", "host_vars"}
@@ -88,15 +77,6 @@ def forbidden(directory, path):
         path.relative_to(directory).parts
     )
     return mode_dependence(body) if readable else None
-
-
-def install_collections(directory):
-    for name, version, digest in COLLECTIONS:
-        with urlopen(f"{COLLECTION_URL}{name.replace('.', '-')}-{version}.tar.gz", timeout=60) as response:
-            data = response.read(16 * (1 << 20) + 1)
-        require(sha256(data) == digest, f"{name} collection digest differs")
-        with tarfile.open(fileobj=BytesIO(data)) as archive:
-            archive.extractall(directory / "ansible_collections" / name.replace(".", "/"), filter="data")
 
 
 def literal(value):
@@ -252,7 +232,8 @@ class MicrosoftAD(Adapter):
             self.scratch,
             process_environment(self.env) | {"UV_PROJECT_ENVIRONMENT": str(self.tool)},
         )
-        install_collections(self.scratch / "collections")
+        store = Path(self.env.get("RUNNER_TEMP", self.scratch)) / galaxy.STORE
+        galaxy.install(self.scratch / "collections", store)
         # Ansible reads the first configuration file it finds; an empty one leaves only the settings below.
         private_write(self.scratch / "ansible.cfg", b"")
         self.env.update(

@@ -102,8 +102,9 @@ def sops(executable, operation, data, options, identity=""):
 
 
 def recipients(values):
-    from .runtime import AGE_RECIPIENT_PATTERN
+    from .runtime import AGE_RECIPIENT_PATTERN, require_classic_recipients
 
+    require_classic_recipients(values)
     require(
         1 <= len(values) <= 3
         and all(isinstance(key, str) and AGE_RECIPIENT_PATTERN.fullmatch(key) for key in values)

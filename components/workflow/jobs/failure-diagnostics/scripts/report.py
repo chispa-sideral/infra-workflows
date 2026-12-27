@@ -28,6 +28,7 @@ STAGES = {
     "authorization": "run and review authorization",
     "broker_bootstrap": "the broker bootstrap",
     "checkout": "checkout",
+    "collection_download": "an Ansible collection download",
     "github_api": "a GitHub API request",
     "odoo": "Odoo execution",
     "oidc_request": "the GitHub OIDC token request",

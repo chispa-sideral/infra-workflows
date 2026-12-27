@@ -63,10 +63,10 @@ git push -u origin state
    [imports it into Cloud KMS](broker.md#deploy) and records the App's Client
    ID in the broker configuration, and the downloaded file is deleted, so that
    key exists only in KMS.
-4. **Config identity**: generate one age identity for the tenant's
+4. **Config identity**: generate one classic X25519 age identity for the tenant's
    `config/*.sops.json`, wrap it for the broker and keep only its public
    recipient; see [tenant key registry](broker.md#tenant-key-registry).
-5. **State identities**: generate and wrap one age identity per repository
+5. **State identities**: generate and wrap one classic X25519 age identity per repository
    that will call `infra.yml`, the state repository included when it
    [manages itself](#self-managed-infra-in-state-repo). Infra-workflows derives
    each repository's `state_age_recipient` and saved-plan master key from its
@@ -330,7 +330,7 @@ Keep the two users separate, and use neither as a person's account:
    ```sh
    mkdir odoo-setup && cd odoo-setup
    cp -r PATH_TO_INFRA_STATE/infra/odoo resources
-   npm init --yes && npm install @godoo-dev/stateman@0.4.3
+   npm init --yes && npm install @godoo-dev/stateman@0.5.1
    ```
    Write `connection.mjs` there. The client reads the login from the
    environment:
@@ -377,7 +377,7 @@ narrower rights for that consumer.
 
 A stack that has to run before the infra-runner user exists names an existing
 administrator's ID. Once an apply or the first deployment has created the user,
-change `odoo_user` and [retire the stack's journal](#repair-an-odoo-recovery-journal).
+change `odoo_user`.
 
 An Odoo administrator can edit the action and so decide who gets a key. The
 action's checks protect against every other user. To move the broker to another
@@ -390,12 +390,9 @@ preview of that stack in two ways. The tenant administrator settles them, with w
 normally the recovery identity.
 
 - **`RECOVERY_REQUIRED: Uncertain create for XML_ID`:** a creation was started and
-  the journal has no record ID for it. This also happens when Odoo plainly
-  refused the record, for example because a value was invalid; then the consumer
-  can instead [declare it under another XML ID](adapters.md#preview-and-apply).
-  Look for the record in Odoo.
-- **`RECOVERY_TARGET`:** the stack's `odoo_user`, or the URL or name of its
-  database, changed.
+  the journal has no record ID for it. Releases before v2.1.2 also left such an
+  entry when Odoo plainly refused the record. Look for the record in Odoo.
+- **`RECOVERY_TARGET`:** the URL or name of the stack's database changed.
 
 Let running workflow runs finish. Then, in a private directory outside any
 repository, decrypt `state/<repository-id>/<stack-id>.sops.json` of the `state`
@@ -406,15 +403,15 @@ SOPS_AGE_KEY_FILE=recovery.agekey sops --config /dev/null decrypt \
   --input-type json --output-type binary STACK_ID.sops.json > recovery.json
 ```
 
-Every entry has a `state`; `complete` ones need no attention.
+Every entry has a `state`; `complete` and `refused` ones need no attention.
 
 - **Uncertain creation, no record in Odoo:** delete the entry.
 - **Uncertain creation, the record exists:** set `"state": "record-created"` and
   add its `"id"`. The next preview shows that the stack adopts this record.
-- **Changed user or database:** settle uncertain entries first. When all are
-  `complete`, delete the journal from the `state` branch instead of editing it;
-  the records keep their XML IDs. In a different database, not only a renamed or
-  moved one, the stack starts from what that database holds.
+- **Changed database:** settle uncertain entries first. When all are
+  `complete` or `refused`, delete the journal from the `state` branch instead of
+  editing it; the records keep their XML IDs. In a different database, not only a
+  renamed or moved one, the stack starts from what that database holds.
 
 Encrypt an edited journal again for all the recipients the workflow uses, as in
 [re-encrypt a state snapshot](broker.md#re-encrypt-a-state-snapshot), which also
