@@ -493,7 +493,7 @@ plaintext identity is generated, without writing the identity to disk.
 Every identity and recipient, including the recovery key, must be classic
 X25519. age 1.4 and later generate post-quantum keys unless given `-pq=false`
 (age 1.2 and earlier has no such flag; leave it out there). The broker refuses a
-post-quantum identity with `post_quantum_key_use_x25519`:
+post-quantum identity with `post_quantum_key_needs_classic`:
 
 ```sh
 printf '%s' "OWNER_ID:OWNER/infra-state" > aad
