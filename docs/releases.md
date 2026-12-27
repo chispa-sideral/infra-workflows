@@ -1,15 +1,24 @@
 # Releases and migration
 
-## v2.1.2 — kept Ansible collections
+## v2.1.2 — kept Ansible collections, empty Odoo recovery journals
 
-Previews and applies of an `ansible.microsoft.ad` stack keep the pinned Ansible
-collections in a workflow artifact of the consumer repository,
-`infra-ansible-collections`, and no longer need Ansible Galaxy on every run.
-[Each archive is checked against its pinned hash](adapters.md#where-the-collections-come-from)
-before use. The first run after the upgrade still downloads them. A download is
-retried, then falls back from Galaxy to the mirror `dl.alai.sh` under the same
-check; if both fail, the error names the collection, the hosts and their HTTP
-status. No caller changes anything.
+No caller changes anything.
+
+- **Ansible collections:** previews and applies of an `ansible.microsoft.ad`
+  stack keep the pinned Ansible collections in a workflow artifact of the
+  consumer repository, `infra-ansible-collections`, and no longer need Ansible
+  Galaxy on every run.
+  [Each archive is checked against its pinned hash](adapters.md#where-the-collections-come-from)
+  before use. The first run after the upgrade still downloads them. A download
+  is retried, then falls back from Galaxy to the mirror `dl.alai.sh` under the
+  same check; if both fail, the error names the collection, the hosts and their
+  HTTP status.
+- **Odoo recovery journals:** `scope-gate` no longer has a reason to escalate an
+  `odoo` stack only because it has no
+  [recovery journal](adapters.md#the-recovery-journal) yet while its preview
+  changes no record. Its prompt now says that the journal is not an inventory of
+  the managed records, so this is expected when they already match the source.
+  Other adapters and incomplete or failed previews are judged as before.
 
 ## v2.1.1 — review gates join the tailnet
 
