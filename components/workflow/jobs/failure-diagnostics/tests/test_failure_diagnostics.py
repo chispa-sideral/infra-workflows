@@ -133,6 +133,8 @@ class FailureDiagnosticsTests(unittest.TestCase):
             {"stage": "setup"},
             {"stage": "artifact_download"},
             {"stage": "token_exchange", "http_status": 403, "exit_code": 1},
+            {"stage": "collection_download", "http_status": 503},
+            {"stage": "collection_download"},
         ]:
             with self.subTest(details=details):
                 (event,) = self.events(
@@ -141,7 +143,7 @@ class FailureDiagnosticsTests(unittest.TestCase):
                 tags = {{"http_status": "http.status_code"}.get(key, key): str(value) for key, value in details.items()}
                 self.assertEqual(event["tags"], {"job": "plans-preview"} | tags)
                 if "http_status" in details:
-                    self.assertIn("(HTTP 403)", event["message"])
+                    self.assertIn(f"(HTTP {details['http_status']})", event["message"])
 
     def test_redacted_detail_reaches_the_message_and_bad_detail_is_dropped(self):
         detail = "Error: Failed to create key: tailscale_tailnet_key.cluster: requested tags are invalid (400)"

@@ -1,18 +1,32 @@
 # Releases and migration
 
-## v2.1.2 — refused Odoo records and changed users
+## v2.1.2 — kept Ansible collections, Odoo recovery journals
 
-The [`odoo`](adapters.md#the-odoo-adapter) adapter runs `@godoo-dev/stateman`
-0.5.1:
+No caller changes anything.
 
-- A new record that Odoo plainly refuses no longer
-  [blocks the stack](adapters.md#preview-and-apply): correct the definition and
-  run again. An entry that an earlier release left for such a record still needs
-  [one repair](bootstrap.md#repair-an-odoo-recovery-journal).
-- Changing a stack's `odoo_user` no longer requires the tenant administrator to
-  retire its [recovery journal](adapters.md#the-recovery-journal).
-
-Existing journals keep working, and no caller changes anything.
+- **Ansible collections:** previews and applies of an `ansible.microsoft.ad`
+  stack keep the pinned Ansible collections in a workflow artifact of the
+  consumer repository, `infra-ansible-collections`, and no longer need Ansible
+  Galaxy on every run.
+  [Each archive is checked against its pinned hash](adapters.md#where-the-collections-come-from)
+  before use. The first run after the upgrade still downloads them. A download
+  is retried, then falls back from Galaxy to the mirror `dl.alai.sh` under the
+  same check; if both fail, the error names the collection, the hosts and their
+  HTTP status.
+- **Odoo recovery journals:** `scope-gate` no longer has a reason to escalate an
+  `odoo` stack only because it has no
+  [recovery journal](adapters.md#the-recovery-journal) yet while its preview
+  changes no record. Its prompt now says that the journal is not an inventory of
+  the managed records, so this is expected when they already match the source.
+  Other adapters and incomplete or failed previews are judged as before.
+- **Refused Odoo records:** the [`odoo`](adapters.md#the-odoo-adapter) adapter
+  runs `@godoo-dev/stateman` 0.5.1. A new record that Odoo plainly refuses no
+  longer [blocks the stack](adapters.md#preview-and-apply): correct the
+  definition and run again. An entry that an earlier release left for such a
+  record still needs [one repair](bootstrap.md#repair-an-odoo-recovery-journal).
+- **Changed Odoo users:** changing a stack's `odoo_user` no longer requires the
+  tenant administrator to retire its recovery journal. Existing journals keep
+  working.
 
 ## v2.1.1 — review gates join the tailnet
 
