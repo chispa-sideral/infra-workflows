@@ -163,7 +163,8 @@ account.
 
 ### Where the collections come from
 
-A run downloads the pinned collections from Ansible Galaxy and keeps them in
+A run downloads the pinned collections from Ansible Galaxy, or from the mirror
+`dl.alai.sh` when Galaxy fails, and keeps them in
 the workflow artifact `infra-ansible-collections` of the consumer repository.
 Later previews and applies read them from there, so a Galaxy outage does not
 stop them. The artifact lives as long as the repository keeps artifacts and is
@@ -172,16 +173,19 @@ renewed before it expires.
 Any workflow of the repository, on any branch, can write such an artifact.
 Preview and apply therefore unpack nothing from it: they read the archives in
 memory and accept only one with the SHA-256 pinned in this release. A missing
-or different archive is downloaded and passes the same check. For the same
+or different archive is downloaded and passes the same check, from the mirror
+too. For the same
 reason these jobs never restore the Actions cache, which unpacks files to any
 path before a hash could be checked.
 
-A download that gets a 5xx answer or no answer is tried three times. The run
-then fails with the collection, the host and the HTTP status or the kind of
-connection error, for example `could not download Ansible collection
-microsoft.ad 1.12.1 from galaxy.ansible.com: HTTP 503`. Rerun it when the host
-answers again. This can happen only when no kept archive is usable, as in the
-first run, or the first one after a release changes a pinned version.
+Each host is tried three times when it answers 5xx or not at all. If both fail,
+the run fails with the collection, and for each host the HTTP status or the kind
+of connection error, for example `could not download Ansible collection
+microsoft.ad 1.12.1 from galaxy.ansible.com: HTTP 503, then from dl.alai.sh:
+HTTP 502`. Rerun it when a host answers again. This can happen only when no kept
+archive is usable, as in the first run, or the first one after a release changes
+a pinned version. Self-hosted runners with restricted egress need to reach
+`galaxy.ansible.com` or `dl.alai.sh`.
 
 ### What leaves the job
 

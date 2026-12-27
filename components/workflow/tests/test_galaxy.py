@@ -86,21 +86,35 @@ class InstallTests(StoreCase):
         self.assertEqual(self.installed(), {"one": b"one", "two": b"two"})
         self.assertEqual(outside.read_bytes(), b"untouched")
 
-    def test_another_archive_from_galaxy_is_neither_kept_nor_extracted(self):
-        self.urlopen.side_effect = [BytesIO(tarball(b"another"))]
-        with self.assertRaisesRegex(Rejected, "example.one collection digest differs"):
-            galaxy.install(self.directory, self.store)
-        self.assertEqual((self.kept(), self.installed()), ({}, {}))
+    def test_another_archive_is_neither_kept_nor_extracted_whoever_sent_it(self):
+        for answers, host in [([], "galaxy.ansible.com"), ([refusal(404)], "dl.alai.sh")]:
+            with self.subTest(host):
+                self.urlopen.side_effect = [*answers, BytesIO(tarball(b"another"))]
+                with self.assertRaisesRegex(Rejected, f"example.one collection digest differs at {host}"):
+                    galaxy.install(self.directory, self.store)
+                self.assertEqual((self.kept(), self.installed()), ({}, {}))
 
     def test_a_passing_outage_is_retried(self):
         for outage in (refusal(503), URLError(TimeoutError()), ConnectionResetError(), IncompleteRead(b"")):
             with self.subTest(type(outage).__name__):
                 self.sleep.reset_mock()
                 self.urlopen.side_effect = [outage, BytesIO(ONE)]
-                self.assertEqual(galaxy.download("example.one", "1.0.0"), ONE)
+                self.assertEqual(galaxy.download("example.one", "1.0.0", sha256(ONE)), ONE)
                 self.sleep.assert_called_once_with(galaxy.RETRY_DELAYS[0])
 
-    def test_a_failed_download_names_status_host_and_collection_and_nothing_private(self):
+    def test_the_mirror_is_asked_by_digest_only_after_galaxy_failed(self):
+        self.urlopen.side_effect = [*[refusal(503)] * 3, BytesIO(ONE)]
+        self.assertEqual(galaxy.download("example.one", "1.0.0", sha256(ONE)), ONE)
+        requests = [call.args[0] for call in self.urlopen.call_args_list]
+        digest = sha256(ONE)
+        self.assertEqual(
+            [request.full_url for request in requests],
+            [galaxy.COLLECTION_URL + FIRST] * 3 + [f"https://dl.alai.sh/sha256/{digest[:2]}/{digest}.tar.gz"],
+        )
+        # The mirror refuses the default agent of urllib.
+        self.assertEqual({request.get_header("User-agent") for request in requests}, {"infra-workflows"})
+
+    def test_a_failed_download_names_status_hosts_and_collection_and_nothing_private(self):
         subject = "could not download Ansible collection example.one 1.0.0 from "
         proxy = URLError(OSError("Tunnel connection failed: proxy-password"))
         for failure, attempts, problem, status in [
@@ -112,12 +126,13 @@ class InstallTests(StoreCase):
         ]:
             with self.subTest(problem):
                 self.urlopen.reset_mock()
-                self.urlopen.side_effect = [failure] * 3
+                self.urlopen.side_effect = [failure] * attempts + [refusal(403, galaxy.MIRROR_URL)]
                 with self.assertRaises(ToolFailure) as raised:
                     galaxy.install(self.directory, self.store)
-                self.assertEqual(self.urlopen.call_count, attempts)
-                self.assertEqual(str(raised.exception), subject + problem)
-                self.assertEqual(raised.exception.detail, subject + problem)
+                self.assertEqual(self.urlopen.call_count, attempts + 1)
+                message = f"{subject}{problem}, then from dl.alai.sh: HTTP 403"
+                self.assertEqual(str(raised.exception), message)
+                self.assertEqual(raised.exception.detail, message)
                 self.assertEqual(failure_diagnostic(raised.exception), {"stage": "collection_download"} | status)
 
 

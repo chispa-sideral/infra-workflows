@@ -1,4 +1,4 @@
-"""The pinned Ansible collections: downloaded from Galaxy, kept for later runs, and checked on every use."""
+"""The pinned Ansible collections: downloaded from Galaxy or a mirror, kept for later runs, and checked on every use."""
 
 from datetime import UTC, datetime, timedelta
 import fcntl
@@ -19,6 +19,8 @@ from .github import NoRedirect
 from .opentofu import ToolFailure
 
 COLLECTION_URL = "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/"
+# Holds archives by SHA-256. It is not trusted either: what it sends must have the pinned digest.
+MIRROR_URL = "https://dl.alai.sh/sha256/"
 # Name, version and archive SHA-256. ansible-core redirects its `ansible.builtin.json` callback to ansible.posix.
 COLLECTIONS = (
     ("microsoft.ad", "1.12.1", "54c949639f5db705ca23140a20e7b0e3a724a44d805fd7edc664568faae5943b"),
@@ -55,13 +57,14 @@ def keep(path, data):
     os.replace(temporary, path)
 
 
-def download(name, version):
-    url = COLLECTION_URL + archive_name(name, version)
+def fetch(url):
+    """The body, or None with the host that failed, the kind of failure and its HTTP status, if it had one."""
+    request = Request(url, headers={"User-Agent": "infra-workflows"})
     for delay in (*RETRY_DELAYS, None):
         host, status = urlsplit(url).hostname, {}
         try:
-            with urlopen(url, timeout=60) as response:
-                return response.read(ARCHIVE_LIMIT + 1)
+            with urlopen(request, timeout=60) as response:
+                return response.read(ARCHIVE_LIMIT + 1), None, {}
         except HTTPError as error:
             error.close()
             # The host that answered, after any redirect. Never the whole URL, which may be signed.
@@ -76,9 +79,23 @@ def download(name, version):
             problem = type(reason if isinstance(reason, Exception) else error).__name__
         if delay is not None:
             time.sleep(delay)
+    return None, f"{host}: {problem}", status
+
+
+def download(name, version, digest):
+    """The pinned archive from Galaxy, or from the mirror when Galaxy does not deliver one."""
+    failures = []
+    for url in (COLLECTION_URL + archive_name(name, version), f"{MIRROR_URL}{digest[:2]}/{digest}.tar.gz"):
+        data, problem, status = fetch(url)
+        if data is not None:
+            require(sha256(data) == digest, f"{name} collection digest differs at {urlsplit(url).hostname}")
+            return data
+        failures.append((problem, status))
+    problems = ", then from ".join(problem for problem, _ in failures)
     failure = ToolFailure(
-        redaction.redacted(f"could not download Ansible collection {name} {version} from {host}: {problem}"),
-        {"stage": "collection_download", **status},
+        redaction.redacted(f"could not download Ansible collection {name} {version} from {problems}"),
+        # Galaxy's own status: the mirror is asked only because of it.
+        {"stage": "collection_download", **failures[0][1]},
     )
     failure.detail = str(failure)
     raise failure
@@ -93,8 +110,7 @@ def install(directory, store):
             fcntl.flock(lock, fcntl.LOCK_EX)
             data = stored(path, digest)
             if data is None:
-                data = download(name, version)
-                require(sha256(data) == digest, f"{name} collection digest differs")
+                data = download(name, version, digest)
                 keep(path, data)
         with tarfile.open(fileobj=BytesIO(data)) as archive:
             archive.extractall(directory / "ansible_collections" / name.replace(".", "/"), filter="data")

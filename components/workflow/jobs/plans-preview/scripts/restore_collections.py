@@ -20,7 +20,7 @@ def main(env):
         )
     except Exception:
         # No detail: an artifact's download URL is signed.
-        print("::notice::Kept Ansible collections could not be read; they are downloaded from Galaxy.")
+        print("::notice::Kept Ansible collections could not be read; they are downloaded again.")
     output("stored", "true" if complete else "false")
 
 
