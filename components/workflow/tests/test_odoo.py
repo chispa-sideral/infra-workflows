@@ -70,7 +70,7 @@ class FakeOdoo(BaseHTTPRequestHandler):
             try:
                 answer["result"] = methods[method](model, *arguments, **options)
             except ValueError as error:
-                data = {"name": "odoo.exceptions.ValidationError", "message": str(error)}
+                data = {"name": self.odoo.refusal, "message": str(error)}
                 answer["error"] = {"code": 200, "message": "Odoo Server Error", "data": data}
         body = json.dumps(answer).encode()
         self.send_response(200)
@@ -116,6 +116,7 @@ class OdooServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), type("Handler", (FakeOdoo,), methods))
         self.calls: list[tuple] = []
         self.refused: str | None = None
+        self.refusal = "odoo.exceptions.ValidationError"
         self.redirect: str | None = None
         self.records = {
             "res.partner": [{"id": 1, "name": "Known", "number": 5}],
@@ -313,6 +314,9 @@ class StatemanTests(Case):
         applying.open_plan(sealed, self.sops, self.identity)
         return applying
 
+    def receipts(self, instance):
+        return [(receipt["externalId"], receipt["state"]) for receipt in json.loads(instance.state_file.read_bytes())]
+
     def assert_no_secret(self, data):
         for secret in (KEY, INPUT, str(NUMBER), AUTHORED, "admin@example.com", self.server.url, "127.0.0.1"):
             self.assertNotIn(secret.encode(), data)
@@ -366,14 +370,12 @@ class StatemanTests(Case):
         self.assert_no_secret(journal)
 
         again = self.adapter(journal)
-        self.assertEqual(
-            [(receipt["externalId"], receipt["state"]) for receipt in json.loads(again.state_file.read_bytes())],
-            [("example.mail", "complete"), ("example.partner", "complete")],
-        )
+        self.assertEqual(self.receipts(again), [("example.mail", "complete"), ("example.partner", "complete")])
         self.server.calls.clear()
         self.assertEqual((again.preview()["status"], self.server.writes()), ("no_changes", []))
 
-    def test_a_refused_record_fails_the_apply_and_keeps_the_journal_of_what_was_saved(self):
+    def failed_apply(self):
+        """The adapter of an apply whose second creation failed, after the first was saved."""
         planning = self.adapter()
         planning.preview()
         applying = self.approved(planning)
@@ -384,15 +386,32 @@ class StatemanTests(Case):
             applying.apply()
         self.assertEqual(raised.exception.diagnostic, {"stage": "odoo", "exit_code": 1})
         self.assert_no_secret(str(raised.exception).encode())
-        self.assertIn(
-            ("example.mail", "complete"),
-            [(receipt["externalId"], receipt["state"]) for receipt in json.loads(applying.state_file.read_bytes())],
-        )
-        # No later run may repeat a creation whose outcome the journal leaves open. What a definition prints
-        # does not stand in for the reason.
+        self.server.refused = None
+        return applying
+
+    def test_a_refused_record_fails_the_apply_and_is_created_once_its_definition_is_corrected(self):
+        failed = self.failed_apply()
+        self.assertEqual(self.receipts(failed), [("example.mail", "complete"), ("example.partner", "refused")])
+        main = self.stack / "main.ts"
+        main.write_text(main.read_text().replace("name: 'Partner'", "name: 'Corrected'"))
+        journal = self.journal(failed)
+        planning = self.adapter(journal)
+        actions = {entry["operation"]: entry["actions"] for entry in planning.preview()["effects"]["resources"]}
+        self.assertEqual(actions["example.partner:record"], ["create"])
+        self.assertNotIn("example.mail:record", actions)
+        applying = self.approved(planning, journal)
+        applying.apply()
+        self.assertEqual([row["name"] for row in self.server.records["res.partner"]], ["Known", "Corrected"])
+        self.assertEqual(self.receipts(applying), [("example.mail", "complete"), ("example.partner", "complete")])
+
+    def test_no_later_run_repeats_a_creation_whose_outcome_is_unknown(self):
+        self.server.refusal = "builtins.RuntimeError"
+        failed = self.failed_apply()
+        self.assertEqual(self.receipts(failed), [("example.mail", "complete"), ("example.partner", "pending")])
+        # What a definition prints does not stand in for the reason.
         main = self.stack / "main.ts"
         main.write_text(main.read_text().replace("'printed by a definition'", """'{"results": [1]}'"""))
-        blocked = self.adapter(self.journal(applying))
+        blocked = self.adapter(self.journal(failed))
         with self.assertRaisesRegex(ToolFailure, "RECOVERY_REQUIRED: Uncertain create for example.partner"):
             blocked.preview()
 

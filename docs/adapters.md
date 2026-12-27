@@ -186,7 +186,7 @@ Applies declared Odoo 18 records with
 | Required in the stack directory | At least one `.ts` or `.mjs` resource definition, also after the last record is removed. It lies directly in the directory or, instead, directly in its `odoo-resources/`. |
 | Usual beside them | `options.json`, helper modules in subdirectories, static content |
 | Refused at any depth | `node_modules/`, `package.json`, `recovery.json*`, `connection.*`, symlinks |
-| Tool | Node.js 24 and `@godoo-dev/stateman` 0.5.0, installed from [a lockfile](../components/workflow/odoo-tool/package-lock.json) that pins every package it needs. Preview runs `stateman plan`, apply runs `stateman apply` on the saved plan. |
+| Tool | Node.js 24 and `@godoo-dev/stateman` 0.5.1, installed from [a lockfile](../components/workflow/odoo-tool/package-lock.json) that pins every package it needs. Preview runs `stateman plan`, apply runs `stateman apply` on the saved plan. |
 | Providers | None; a `providers` list is refused. The broker issues [the stack's login](#issued-logins). |
 | State | `.sops.json`: stateman's recovery journal, encrypted whole |
 
@@ -239,10 +239,11 @@ records are saved one at a time, so an apply that fails keeps those it had alrea
 saved. Scheduled actions of the stack are paused while its records change, and a
 failed apply leaves them inactive until one succeeds.
 
-A failed creation blocks the stack while a definition keeps that XML ID, even when
-Odoo plainly refused the record. If Odoo refused it, correct the definition
-and give it another XML ID. Otherwise the tenant administrator
-[repairs the journal](bootstrap.md#repair-an-odoo-recovery-journal).
+When Odoo plainly refuses a new record, for example because a value is invalid,
+correct the definition and run again; the record keeps its XML ID. A creation
+that fails in any other way, such as on a lost connection, may have happened. It
+blocks the stack while a definition keeps that XML ID, until the tenant
+administrator [repairs the journal](bootstrap.md#repair-an-odoo-recovery-journal).
 
 [Project inputs](#project-exclusive-secret-inputs) reach the definitions as
 `process.env.PROJECT_INPUT_<name>`, during preview only. The values they end up

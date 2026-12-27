@@ -1,11 +1,18 @@
 # Releases and migration
 
-## v2.1.2 — Odoo journals no longer belong to a user
+## v2.1.2 — refused Odoo records and changed users
 
 The [`odoo`](adapters.md#the-odoo-adapter) adapter runs `@godoo-dev/stateman`
-0.5.0. Changing a stack's `odoo_user` no longer requires the tenant administrator
-to retire its [recovery journal](adapters.md#the-recovery-journal). Existing
-journals keep working, and no caller changes anything.
+0.5.1:
+
+- A new record that Odoo plainly refuses no longer
+  [blocks the stack](adapters.md#preview-and-apply): correct the definition and
+  run again. An entry that an earlier release left for such a record still needs
+  [one repair](bootstrap.md#repair-an-odoo-recovery-journal).
+- Changing a stack's `odoo_user` no longer requires the tenant administrator to
+  retire its [recovery journal](adapters.md#the-recovery-journal).
+
+Existing journals keep working, and no caller changes anything.
 
 ## v2.1.1 — review gates join the tailnet
 
