@@ -55,7 +55,7 @@ remoting (PSRP).
 | Required in the stack directory | Either `playbook.yml` or `site.yml`, and `inventory.yml` |
 | Usual beside them | `group_vars/`, `host_vars/`, `roles/` |
 | Refused at any depth | `ansible.cfg`; directories named `collections`, `library`, `module_utils` or ending in `plugins`; executable files; Ansible Vault data; YAML that does not parse; a `check_mode` other than `true`; `ansible_check_mode` and `ansible_diff_mode` |
-| Tool | ansible-core 2.21.7 and pypsrp 0.10.0, with the collections `microsoft.ad` 1.12.1, `ansible.windows` 3.9.2 and `ansible.posix` 2.2.2, each checked against a pinned hash. Preview runs `ansible-playbook --check --diff`, apply runs `ansible-playbook`. |
+| Tool | ansible-core 2.21.7 and pypsrp 0.10.0, with the collections `microsoft.ad` 1.12.1, `ansible.windows` 3.9.2 and `ansible.posix` 2.2.2. Each archive is [checked against a pinned hash](#where-the-collections-come-from) before use. Preview runs `ansible-playbook --check --diff`, apply runs `ansible-playbook`. |
 | Providers | Those the stack lists under `providers`. Only `env` logins are accepted, and not `integrations/github`. |
 | State | None. The directory itself is the record. |
 
@@ -160,6 +160,32 @@ The preview fails, and nothing is approved, when it cannot show an effect:
 These rules catch ordinary mistakes; they do not prove that apply matches the
 preview. What keeps a preview from changing the directory is its read-only
 account.
+
+### Where the collections come from
+
+A run downloads the pinned collections from Ansible Galaxy, or from the mirror
+`dl.alai.sh` when Galaxy fails, and keeps them in
+the workflow artifact `infra-ansible-collections` of the consumer repository.
+Later previews and applies read them from there, so a Galaxy outage does not
+stop them. The artifact lives as long as the repository keeps artifacts and is
+renewed before it expires.
+
+Any workflow of the repository, on any branch, can write such an artifact.
+Preview and apply therefore unpack nothing from it: they read the archives in
+memory and accept only one with the SHA-256 pinned in this release. A missing
+or different archive is downloaded and passes the same check, from the mirror
+too. For the same
+reason these jobs never restore the Actions cache, which unpacks files to any
+path before a hash could be checked.
+
+Each host is tried three times when it answers 5xx or not at all. If both fail,
+the run fails with the collection, and for each host the HTTP status or the kind
+of connection error, for example `could not download Ansible collection
+microsoft.ad 1.12.1 from galaxy.ansible.com: HTTP 503, then from dl.alai.sh:
+HTTP 502`. Rerun it when a host answers again. This can happen only when no kept
+archive is usable, as in the first run, or the first one after a release changes
+a pinned version. Self-hosted runners with restricted egress need to reach
+`galaxy.ansible.com` or `dl.alai.sh`.
 
 ### What leaves the job
 

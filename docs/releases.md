@@ -1,5 +1,16 @@
 # Releases and migration
 
+## v2.1.2 — kept Ansible collections
+
+Previews and applies of an `ansible.microsoft.ad` stack keep the pinned Ansible
+collections in a workflow artifact of the consumer repository,
+`infra-ansible-collections`, and no longer need Ansible Galaxy on every run.
+[Each archive is checked against its pinned hash](adapters.md#where-the-collections-come-from)
+before use. The first run after the upgrade still downloads them. A download is
+retried, then falls back from Galaxy to the mirror `dl.alai.sh` under the same
+check; if both fail, the error names the collection, the hosts and their HTTP
+status. No caller changes anything.
+
 ## v2.1.1 — review gates join the tailnet
 
 With `tailscale: true` or `tailscale-exit-node: true`, `trust-gate` and
