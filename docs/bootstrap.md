@@ -63,10 +63,10 @@ git push -u origin state
    [imports it into Cloud KMS](broker.md#deploy) and records the App's Client
    ID in the broker configuration, and the downloaded file is deleted, so that
    key exists only in KMS.
-4. **Config identity**: generate one age identity for the tenant's
+4. **Config identity**: generate one classic X25519 age identity for the tenant's
    `config/*.sops.json`, wrap it for the broker and keep only its public
    recipient; see [tenant key registry](broker.md#tenant-key-registry).
-5. **State identities**: generate and wrap one age identity per repository
+5. **State identities**: generate and wrap one classic X25519 age identity per repository
    that will call `infra.yml`, the state repository included when it
    [manages itself](#self-managed-infra-in-state-repo). Infra-workflows derives
    each repository's `state_age_recipient` and saved-plan master key from its

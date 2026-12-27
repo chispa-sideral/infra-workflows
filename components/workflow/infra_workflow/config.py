@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from . import redaction, sops
 from .contracts import require
-from .runtime import AGE_RECIPIENT_PATTERN, valid_repository
+from .runtime import AGE_RECIPIENT_PATTERN, require_classic_recipients, valid_repository
 from .signed_scope import MODEL_PATTERN, REVIEWER_ADAPTERS, parse_reviewers, parse_signers
 
 DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
@@ -305,6 +305,7 @@ def parse_settings(raw):
     require(valid_repository(workflow_repository), "invalid workflow_repository in config/settings.json")
     recovery_recipient = data.get("recovery_recipient")
     if recovery_recipient is not None:
+        require_classic_recipients([recovery_recipient])
         require(
             isinstance(recovery_recipient, str) and AGE_RECIPIENT_PATTERN.fullmatch(recovery_recipient),
             "invalid recovery_recipient in config/settings.json",

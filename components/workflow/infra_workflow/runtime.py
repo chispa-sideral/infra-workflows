@@ -20,6 +20,14 @@ BOOTSTRAP_FIELDS = {"state_repository", "config_commit", "config_age_key", "rese
 STATE_KEY_FIELDS = {"state_age_key", "previous_state_age_key"}
 
 
+def require_classic_recipients(values):
+    """Name a post-quantum recipient, which the recipient pattern would refuse without saying why."""
+    require(
+        not any(isinstance(value, str) and value.startswith("age1pq1") for value in values),
+        "post-quantum age recipient supplied; a classic X25519 recipient is required (age-keygen -pq=false)",
+    )
+
+
 def _bech32_polymod(values):
     generators = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
     chk = 1
