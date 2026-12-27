@@ -189,11 +189,19 @@ class TransportTests(unittest.TestCase):
         elsewhere = {"Location": self.address + "/elsewhere"}
         self.answers = {"/galaxy/" + FIRST: [(302, elsewhere, b"")], "/elsewhere": [(200, {}, ONE)]}
         self.assertEqual(galaxy.download("example.one", "1.0.0", digest), ONE)
-        self.paths.clear()
-        self.answers = {"/galaxy/" + FIRST: [(404, {}, b"")], mirror: [(302, elsewhere, b"")]}
-        with self.assertRaisesRegex(ToolFailure, "then from 127.0.0.1: HTTP 302"):
-            galaxy.download("example.one", "1.0.0", digest)
-        self.assertEqual(self.paths, ["/galaxy/" + FIRST, mirror])
+        for location, problem, attempts in [
+            (elsewhere["Location"], "HTTP 302", 1),
+            ("x://header text/", "HTTP 302", 1),
+            ("http://[header", "ValueError", 2),
+        ]:
+            with self.subTest(location):
+                self.paths.clear()
+                refused = (302, {"Location": location}, b"")
+                self.answers = {"/galaxy/" + FIRST: [(404, {}, b"")], mirror: [refused] * attempts}
+                with self.assertRaises(ToolFailure) as raised:
+                    galaxy.download("example.one", "1.0.0", digest)
+                self.assertRegex(str(raised.exception), f"then from 127.0.0.1: {problem}$")
+                self.assertEqual(self.paths, ["/galaxy/" + FIRST, *[mirror] * attempts])
 
 
 class RestoreTests(StoreCase):

@@ -84,12 +84,15 @@ def fetch(url, send):
         except HTTPError as error:
             error.close()
             # The host that answered, after any redirect. Never the whole URL, which may be signed.
-            host = urlsplit(error.url).hostname or host
+            # An address of another kind is a redirect that urllib refused: header text, not a host.
+            answered = urlsplit(error.url)
+            host = answered.hostname if answered.scheme == "https" else host
             problem = f"HTTP {error.code}"
             status = {"http_status": error.code}
             if error.code < 500:
                 break
-        except (OSError, HTTPException) as error:
+        # urllib raises ValueError for a redirect to a malformed address.
+        except (OSError, HTTPException, ValueError) as error:
             # Only the kind of failure: its text may quote a proxy or an address.
             reason = getattr(error, "reason", None)
             problem = type(reason if isinstance(reason, Exception) else error).__name__
