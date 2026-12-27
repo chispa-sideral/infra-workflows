@@ -72,7 +72,7 @@ See [Consumer setup](CONSUMERS.md) for the complete copy-paste workflow.
 
 A job can read or write another repository, in its own organization or another one the same broker serves, without a personal access token, deploy key or extra GitHub App:
 
-1. The repository to be accessed adds a [`grants`](docs/usage.md#grants-to-other-repositories) entry to its signed `infra/scope.md` naming the calling repository's IDs, ref, event, workflow and runner environment, and the permissions (`contents` or `packages`, `read` or `write`).
+1. The repository to be accessed adds a [`grants`](docs/usage.md#grants-to-other-repositories) entry to its signed `infra/scope.md` naming the calling repository's IDs, ref, event, workflow and runner environment, and the permissions (`contents` or `packages` at `read` or `write`, `workflows` at `write`).
 2. Its tenant's Org Provider App is installed on it with `Contents: Read` and the granted permissions.
 3. The calling job, with `id-token: write`, uses `chispa-sideral/infra-workflows/.github/actions/github-token@v2` with `broker: ${{ vars.INFRA_BROKER }}` and `repository: OWNER/NAME`, and passes its `token` output to `actions/checkout` or `git`.
 

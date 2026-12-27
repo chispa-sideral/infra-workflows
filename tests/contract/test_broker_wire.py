@@ -850,6 +850,7 @@ class SharedRuleTests(unittest.TestCase):
         self.assertEqual(grants.FIELDS, signed_scope.FIELDS)
         self.assertEqual(grants.OPTIONAL_FIELDS, signed_scope.OPTIONAL_FIELDS)
         self.assertEqual(grants.NAMESPACE, signed_scope.NAMESPACE)
+        self.assertEqual(grants.PERMISSIONS, signed_scope.GRANT_PERMISSIONS)
         identity = {"repository": TARGET, "repository_id": TARGET_ID, "owner_id": TARGET_OWNER}
         grant = yaml.safe_load(scope_document().split(b"---\n")[1])["grants"][0]
         recipient = "age1" + "q" * 58
@@ -864,6 +865,7 @@ class SharedRuleTests(unittest.TestCase):
             "single reviewer": {"reviewer": {"adapter": "codex", "model": "model-1"}},
             "older schema": {"schema_version": 1},
             "several grants": {"grants": [grant, grant | {"permissions": {"contents": "write", "packages": "read"}}]},
+            "workflows at write": {"grants": [grant | {"permissions": {"contents": "write", "workflows": "write"}}]},
             "tag, pull and self-hosted": {
                 "grants": [grant | {"refs": ["refs/tags/v1", "refs/pull/7/merge"], "runner_environment": "self-hosted"}]
             },
@@ -937,7 +939,7 @@ class SharedRuleTests(unittest.TestCase):
             "permission list": {"grants": [grant | {"permissions": ["contents"]}]},
             "administration": {"grants": [grant | {"permissions": {"administration": "read"}}]},
             "secrets": {"grants": [grant | {"permissions": {"contents": "read", "secrets": "read"}}]},
-            "workflows permission": {"grants": [grant | {"permissions": {"workflows": "write"}}]},
+            "workflows at read": {"grants": [grant | {"permissions": {"contents": "write", "workflows": "read"}}]},
             "organization permission": {"grants": [grant | {"permissions": {"organization_secrets": "read"}}]},
             "admin level": {"grants": [grant | {"permissions": {"contents": "admin"}}]},
             "no stacks listed": {"stacks": []},

@@ -1,5 +1,30 @@
 # Releases and migration
 
+## v2.2.0 — `workflows: write` in grants
+
+A [grant](usage.md#grants-to-other-repositories) can now release
+`workflows: write`, which GitHub requires, with `contents: write`, to push
+changes to `.github/workflows/*`. `workflows: read` is refused, because GitHub
+has no such level. As for every `write`, it is never released to a
+`pull_request` or `pull_request_target` run or to a `refs/pull/*` ref. Existing
+scopes and callers change nothing.
+
+Both the broker and the workflow refuse a whole scope that holds a permission
+they do not know, so **both must ship before any repository signs
+`workflows: write`**:
+
+1. **The operator deploys a broker image that accepts it**, later than
+   `broker-v0.2.0`. With an older broker, a scope that contains it loses every
+   grant in it, and bootstrap of a repository with an `odoo` stack fails.
+2. **`v2` moves to this release.** An earlier release fails the runs of a
+   repository whose scope contains it.
+3. **The tenant administrator gives the Org Provider App**
+   `Workflows: Read & Write` and `Contents: Read & Write`, and approves the
+   change on the installation that covers the target repository.
+4. **The target repository signs and merges** a scope whose grant lists
+   `workflows: write`. The calling job then requests it from the
+   [`github-token`](usage.md#access-to-another-repository) action.
+
 ## v2.1.1 — review gates join the tailnet
 
 With `tailscale: true` or `tailscale-exit-node: true`, `trust-gate` and

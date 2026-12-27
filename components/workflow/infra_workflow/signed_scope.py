@@ -46,8 +46,9 @@ GRANT_REF = re.compile(r"refs/(?:heads|tags|pull)/[A-Za-z0-9][A-Za-z0-9._/-]{0,2
 GRANT_WORKFLOW = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@(.+)")
 GRANT_EVENT = re.compile(r"[a-z_]{1,64}")
 GRANT_RUNNER_ENVIRONMENTS = {"github-hosted", "self-hosted"}
-# An allowlist: never `administration`, `secrets` or `workflows`, nor an organization-level permission.
-GRANT_PERMISSIONS = {"contents", "packages"}
+# An allowlist, with the levels GitHub has for each: `workflows` has no `read`. Never `administration`
+# or `secrets`, nor an organization-level permission.
+GRANT_PERMISSIONS = {"contents": {"read", "write"}, "packages": {"read", "write"}, "workflows": {"write"}}
 
 
 class Respelled(int):
@@ -215,10 +216,10 @@ def parse_grants(grants):
             isinstance(permissions, dict)
             and bool(permissions)
             and all(
-                name in GRANT_PERMISSIONS and isinstance(level, str) and level in {"read", "write"}
+                isinstance(level, str) and level in GRANT_PERMISSIONS.get(name, ())
                 for name, level in permissions.items()
             ),
-            "unsupported grant permissions; contents and packages at read or write",
+            "unsupported grant permissions; contents and packages at read or write, workflows at write",
         )
     return grants
 

@@ -88,12 +88,12 @@ signed `infra/scope.md`, verified against `config/allowed_signers` of that
 repository's own tenant, [grants](usage.md#grants-to-other-repositories) the
 calling job by its immutable owner and repository IDs, `ref`, `event_name`,
 `workflow_ref` and `runner_environment`. The token is for that one
-repository, carries only `contents` or `packages` at the requested level, and
-is minted by the target organization's Org Provider App; the caller's own
-tenant contributes nothing but its verified identity, and the key registry is
-not consulted. A `write` is never released to a run a pull request controls,
-and a state repository is never a target. A scope signer therefore decides
-who may read or write the repositories of its trust domain from outside it:
+repository, carries only `contents`, `packages` or `workflows` (`write` only)
+at the requested level, and is minted by the target organization's Org Provider
+App; the caller's own tenant contributes nothing but its verified identity, and
+the key registry is not consulted. A `write` is never released to a run a pull
+request controls, and a state repository is never a target. A scope signer
+therefore decides who may read or write the repositories of its trust domain from outside it:
 keep `config/allowed_signers` as short as the list of people who may make that
 decision, and protect the default and admitted branches of a repository that
 declares grants, because an older signed scope committed there is honored

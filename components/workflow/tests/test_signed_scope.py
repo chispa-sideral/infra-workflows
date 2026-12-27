@@ -308,8 +308,10 @@ class SignedScopeTests(unittest.TestCase):
         self.assertEqual(verified["context"], plain["context"])
         self.assertEqual(document(granted, self.expected)[0]["grants"], [grant])
         write = grant | {"runner_environment": "self-hosted", "permissions": {"contents": "write", "packages": "read"}}
+        workflows = grant | {"permissions": {"contents": "write", "workflows": "write"}}
         self.assertEqual(
-            document(scope(base_header | {"grants": [grant, write]}), self.expected)[0]["grants"][1], write
+            document(scope(base_header | {"grants": [grant, write, workflows]}), self.expected)[0]["grants"],
+            [grant, write, workflows],
         )
         for message, bad in [
             ("nonempty grants list", []),
@@ -326,7 +328,8 @@ class SignedScopeTests(unittest.TestCase):
             ("grant permissions", [grant | {"permissions": {}}]),
             ("grant permissions", [grant | {"permissions": {"administration": "read"}}]),
             ("grant permissions", [grant | {"permissions": {"secrets": "read"}}]),
-            ("grant permissions", [grant | {"permissions": {"workflows": "write"}}]),
+            ("workflows at write", [grant | {"permissions": {"workflows": "read"}}]),
+            ("workflows at write", [grant | {"permissions": {"contents": "write", "workflows": "read"}}]),
             ("grant permissions", [grant | {"permissions": {"organization_secrets": "read"}}]),
             ("grant permissions", [grant | {"permissions": {"contents": "admin"}}]),
         ]:

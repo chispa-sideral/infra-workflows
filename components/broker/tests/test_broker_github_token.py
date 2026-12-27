@@ -168,7 +168,7 @@ class GrantTests(SignedTests):
                 self.refused("context", grants.document, raw, expected)
         self.assertNotIn("grants", grants.document(scope(), IDENTITY))
 
-    def test_grants_are_exact_and_release_only_contents_or_packages(self):
+    def test_grants_are_exact_and_release_only_listed_permissions_at_their_levels(self):
         for name, declared in {
             "not a list": grant(),
             "empty": [],
@@ -191,7 +191,7 @@ class GrantTests(SignedTests):
             "no permissions": [grant(permissions={})],
             "administration": [grant(permissions={"administration": "read"})],
             "secrets": [grant(permissions={"contents": "read", "secrets": "read"})],
-            "workflows": [grant(permissions={"workflows": "write"})],
+            "workflows at read": [grant(permissions={"contents": "write", "workflows": "read"})],
             "organization permission": [grant(permissions={"organization_secrets": "read"})],
             "environments": [grant(permissions={"environments": "read"})],
             "admin level": [grant(permissions={"contents": "admin"})],
@@ -202,6 +202,7 @@ class GrantTests(SignedTests):
         accepted = [
             grant(refs=["refs/tags/v1", "refs/pull/7/merge"], workflows=[CALLER_WORKFLOW, CALLER_WORKFLOW + "2"]),
             grant(runner_environment="self-hosted", permissions={"contents": "write", "packages": "read"}),
+            grant(permissions={"contents": "write", "workflows": "write"}),
         ]
         self.assertEqual(grants.document(scope(accepted), IDENTITY)["grants"], accepted)
 
@@ -358,6 +359,17 @@ class GithubTokenTests(SignedTests):
         self.commit(scope([grant(), grant(permissions={"packages": "read"})]))
         self.denied("grant", permissions={"contents": "read", "packages": "read"})
 
+    def test_workflows_write_is_released_only_by_a_grant_that_names_it(self):
+        both = {"contents": "write", "workflows": "write"}
+        self.commit(scope([grant(permissions={"contents": "write", "packages": "write"})]))
+        self.denied("grant", permissions=both)
+        self.denied("grant", permissions={"workflows": "write"})
+        self.commit(scope([grant(permissions=both)]))
+        self.request(permissions=both)
+        self.assertEqual(self.hub.calls[-1][3], both)
+        self.request(permissions={"contents": "write"})
+        self.assertEqual(self.hub.calls[-1][3], {"contents": "write"})
+
     def test_the_body_names_one_repository_and_grantable_permissions_only(self):
         for body in [
             {},
@@ -372,7 +384,8 @@ class GithubTokenTests(SignedTests):
             {"repository": "other/shared", "permissions": {"contents": "admin"}},
             {"repository": "other/shared", "permissions": {"administration": "read"}},
             {"repository": "other/shared", "permissions": {"contents": "read", "secrets": "read"}},
-            {"repository": "other/shared", "permissions": {"workflows": "write"}},
+            {"repository": "other/shared", "permissions": {"workflows": "read"}},
+            {"repository": "other/shared", "permissions": {"contents": "write", "workflows": "read"}},
             {"repository": "other/shared", "permissions": {"organization_administration": "read"}},
         ]:
             with self.subTest(body=body), self.assertRaises(Denied) as denied:
@@ -405,7 +418,7 @@ class GithubTokenTests(SignedTests):
             refs=["refs/heads/main", merge],
             events=["push", "pull_request", "pull_request_target"],
             workflows=[CALLER_WORKFLOW, workflow],
-            permissions={"contents": "write"},
+            permissions={"contents": "write", "workflows": "write"},
         )
         self.commit(scope([everything]))
         for claims in [
@@ -414,7 +427,12 @@ class GithubTokenTests(SignedTests):
             {"event_name": "push", "ref": merge, "workflow_ref": workflow},
         ]:
             with self.subTest(claims=claims):
-                self.refused("pull_request", permissions={"contents": "write"}, **claims)
+                for permissions in [
+                    {"contents": "write"},
+                    {"workflows": "write"},
+                    {"contents": "read", "workflows": "write"},
+                ]:
+                    self.refused("pull_request", permissions=permissions, **claims)
                 self.assertEqual(self.hub.calls, [])
                 # A read the target granted to that run is still released.
                 self.assertEqual(self.request(**claims), {"token": "ghs_minted"})

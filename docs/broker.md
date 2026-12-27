@@ -210,10 +210,11 @@ caller names no ID, commit, branch or path. The broker:
    permissions (plus the `metadata: read` GitHub always adds).
 
 A grant can release `contents` and `packages`, each at `read` or `write`, and
-nothing else: never `administration`, `secrets` or `workflows`, and no
-organization-level permission. Accepting `packages` in a grant is not a
-statement that an installation token works against the container registry;
-cross-organization package access is untested.
+`workflows` at `write`, the only level GitHub has for it. It releases nothing
+else: never `administration` or `secrets`, and no organization-level
+permission. A request for `workflows: read` is refused as `body`. Accepting
+`packages` in a grant is not a statement that an installation token works
+against the container registry; cross-organization package access is untested.
 
 The caller's own organization contributes nothing but its verified identity:
 its Apps, registry and signers are never used for another organization's

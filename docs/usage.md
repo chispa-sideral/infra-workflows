@@ -208,7 +208,7 @@ OIDC token; there are no patterns.
 | `events` | The token's `event_name`. |
 | `workflows` | The token's `workflow_ref`: `OWNER/REPO/.github/workflows/FILE@REF`, the workflow the run started from. It contains the caller's current owner and repository names. |
 | `runner_environment` | `github-hosted` or `self-hosted`. |
-| `permissions` | What the job may request: `contents` and `packages`, each `read` or `write`. A job may ask for less. |
+| `permissions` | What the job may request: `contents` and `packages`, each `read` or `write`, and `workflows`, only `write`. A job may ask for less. |
 
 After the caller is renamed, update `workflows`; after it is transferred,
 update `workflows` and `caller_owner_id`. Either way sign the scope again:
@@ -218,6 +218,23 @@ A list holds 1 to 32 distinct entries and a scope 1 to 32 grants. One grant
 must cover the whole request; grants are not added together. A `write` is
 never released to a `pull_request` or `pull_request_target` run or to a
 `refs/pull/*` ref, whatever a grant says.
+
+GitHub refuses a push that adds or changes a file in `.github/workflows/`
+unless the token has `workflows: write` as well as `contents: write`. Grant
+both to a job that makes such pushes, and have the job request both:
+
+```yaml
+    permissions:
+      contents: write
+      workflows: write
+```
+
+`workflows: write` lets the calling job change what this repository's Actions
+run, and so reach the secrets and identities those runs have. Grant it only to
+a caller you trust with them. `workflows: read` does not exist in GitHub's API,
+and a scope that contains it is refused. Do not sign `workflows: write` before
+the broker and `v2` accept it; see
+[the rollout order](releases.md#v220--workflows-write-in-grants).
 
 The broker reads grants from the scope on the admitted branch, and finds that
 branch through the signed scope on the default branch, so both must carry a
