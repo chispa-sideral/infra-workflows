@@ -50,8 +50,9 @@ state-repository
 `config/` loading and pinning, `run_identity` provenance, the encrypted saved
 plan, the state writer's read/publication/recovery behavior (with 1, 2, and 3
 recipients, including self-managed state repositories), Tailscale OIDC
-configuration and stage isolation, both reviewer adapters (`claude`, `codex`)
-and their filtered child environment, and workflow scheduling. The broker,
+configuration and stage isolation, both reviewer adapters (`claude`, `codex`),
+their filtered child environment and their pinned CLIs (installed as a gate
+installs them and asked only for their version), and workflow scheduling. The broker,
 client and contract tests simulate every Google Cloud and GitHub API call;
 [token broker](broker.md#staging) lists what to confirm on a staging run
 before promoting a release.
@@ -91,8 +92,8 @@ The sandbox supplies `uv`, `just`, Git and Node.js. Put OpenTofu, `actionlint`,
 `UV_PYTHON=3.12`, the Python that workflow selects. Tests that need OpenTofu
 or `age` are skipped when it is missing, so a run without them passes having
 tested less; tests that sign with `ssh-keygen` fail. The Ansible tests download
-their tool from PyPI and Ansible Galaxy, and the Odoo tests theirs from npm, so
-they need the internet. The check reads Git (the
+their tool from PyPI and Ansible Galaxy, and the Odoo and reviewer CLI tests
+theirs from npm, so they need the internet. The check reads Git (the
 file list and `git diff HEAD`), so the synced copy needs a repository of its
 own: a `HEAD` snapshot with the working tree laid over it uncommitted, so that
 `git diff HEAD` still sees the change.

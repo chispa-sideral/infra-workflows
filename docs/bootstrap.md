@@ -448,6 +448,9 @@ the state repository's protected `main`.
 
 The optional `audience` defaults to Tailscale's generated
 `api.tailscale.com/<oauth_client_id>`. Set it explicitly for a custom audience.
+It may not be the broker's audience or the workload identity audience the
+workflow uses to reach the broker: every job that joins fails before it requests
+the token.
 When a consumer opts in, `trust-gate`, `plans-preview`, `scope-gate` and `apply`
 each join as an ephemeral node using GitHub OIDC. No static Tailscale secret is
 needed. The gates join so that they can reach a
@@ -699,7 +702,9 @@ fails closed when the gate needs that default. An inherited entry without a
 configured credential or keyless endpoint is skipped. Supply credentials for
 every explicit choice. Existing single selections stay single until migrated.
 
-Reviews use the pinned Claude Code and Codex CLIs. Each gate advances
+Reviews use the pinned Claude Code and Codex CLIs, each installed from
+[a committed lockfile](../components/workflow/jobs/review-gate) with package
+install scripts disabled. Each gate advances
 on a terminal HTTP 429, 502, 503, 504 or 529 without a decision. A timeout,
 an ambiguous failure or an invalid response stops the gate.
 

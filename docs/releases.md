@@ -1,5 +1,18 @@
 # Releases and migration
 
+## v2.1.2 — hardened review gates
+
+- **Tailscale audience.** A job that joins the tailnet now fails when
+  `tailscale.audience` in `config/settings.json` is the broker's audience or the
+  workload identity audience used to reach the broker, as a
+  [provider login](bootstrap.md#4-provider-logins-and-oidc) with one already does. A tenant
+  that set such a value gives its Tailscale identity
+  [another audience](bootstrap.md#tailscale-connectivity) before `v2` moves to
+  this release. No other tenant changes anything.
+- **Reviewer CLIs.** The gates install Claude Code and Codex from committed
+  lockfiles that pin every package by hash, and no package runs an install
+  script. The versions stay the same, and no caller changes anything.
+
 ## v2.1.1 — review gates join the tailnet
 
 With `tailscale: true` or `tailscale-exit-node: true`, `trust-gate` and

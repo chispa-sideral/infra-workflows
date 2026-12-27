@@ -17,7 +17,7 @@ from .review import adapter_result, decision_schema, effects_packet, prompt, rev
 
 CLAUDE_KEYLESS_PLACEHOLDER = "keyless"
 CODEX_CUSTOM_PROVIDER = "infra_custom"
-CLI_PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}
+CLI_LOCKS = Path(__file__).resolve().parents[1] / "jobs/review-gate"
 
 
 def _codex_config_toml(base_url):
@@ -262,22 +262,31 @@ def attempt(binary, adapter, model, effort, endpoint, secrets, area, packet):
         return terminal_result(adapter, result)
 
 
-def install(adapter, area, manifest):
-    """Install one adapter's CLI, at the version the manifest pins, in its own directory."""
+def install(adapter, area, files):
+    """Install one adapter's CLI from its committed lockfile in its own directory, and return its program."""
     tools = area / f"{adapter}-cli"
     tools.mkdir(mode=0o700)
-    package = CLI_PACKAGES[adapter]
-    only = manifest | {"dependencies": {package: manifest["dependencies"][package]}}
-    (tools / "package.json").write_text(json.dumps(only), encoding="utf-8")
+    for name, content in files.items():
+        (tools / name).write_bytes(content)
+    # No package runs code while it is installed.
     subprocess.run(
-        ["npm", "install", "--no-audit", "--no-fund"],
+        ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
         cwd=tools,
         env=process_environment(os.environ) | {"HOME": str(tools)},
+        # npm makes an inherited standard input non-blocking for everything that shares it.
+        stdin=subprocess.DEVNULL,
         check=True,
         timeout=120,
         capture_output=True,
     )
-    return tools / "node_modules/.bin" / adapter
+    modules = tools / "node_modules"
+    if adapter == "codex":
+        return modules / ".bin/codex"
+    # Claude Code's own `bin` is a stub that its install script replaces with this binary. npm installs only
+    # the platform package that fits the runner, and exits 0 when it could not.
+    programs = list(modules.glob("@anthropic-ai/claude-code-*/claude"))
+    require(len(programs) == 1, "the claude CLI has no single program for this runner")
+    return programs[0]
 
 
 def run_preferences(area, config, boot, entries, inherited, review_packet):
@@ -287,7 +296,10 @@ def run_preferences(area, config, boot, entries, inherited, review_packet):
     binaries = {}
     try:
         # Read before any reviewer runs, so that none can change what a later one installs.
-        manifest = json.loads((Path(__file__).resolve().parents[1] / "jobs/review-gate/package.json").read_bytes())
+        locks = {
+            adapter: {name: (CLI_LOCKS / adapter / name).read_bytes() for name in ("package.json", "package-lock.json")}
+            for _, adapter, _, _ in entries
+        }
         for entry, adapter, model, effort in entries:
             endpoint = config.reviewer_endpoint(adapter)
             if not endpoint.base_url:
@@ -299,7 +311,7 @@ def run_preferences(area, config, boot, entries, inherited, review_packet):
                     continue
             # Each CLI unpacks to hundreds of megabytes: a fallback's is installed only when its turn comes.
             if adapter not in binaries:
-                binaries[adapter] = install(adapter, area, manifest)
+                binaries[adapter] = install(adapter, area, locks[adapter])
             raw, reason = attempt(binaries[adapter], adapter, model, effort, endpoint, secrets or {}, area, packet)
             if reason:
                 attempts.append(f"{entry} ({reason})")
