@@ -1,8 +1,9 @@
 # Releases and migration
 
-## v2.1.2 — kept Ansible collections, Odoo recovery journals
+## v2.1.2 — kept Ansible collections, Odoo recovery journals, hardened review gates
 
-No caller changes anything.
+No caller changes anything. A tenant that set `tailscale.audience` to one of the
+broker's own audiences must change it first; see the Tailscale audience entry.
 
 - **Ansible collections:** previews and applies of an `ansible.microsoft.ad`
   stack keep the pinned Ansible collections in a workflow artifact of the
@@ -27,6 +28,16 @@ No caller changes anything.
 - **Changed Odoo users:** changing a stack's `odoo_user` no longer requires the
   tenant administrator to retire its recovery journal. Existing journals keep
   working.
+- **Tailscale audience:** a job that joins the tailnet now fails when
+  `tailscale.audience` in `config/settings.json` is the broker's audience or the
+  workload identity audience used to reach the broker, as a
+  [provider login](bootstrap.md#4-provider-logins-and-oidc) with one already does. A tenant
+  that set such a value gives its Tailscale identity
+  [another audience](bootstrap.md#tailscale-connectivity) before `v2` moves to
+  this release. No other tenant changes anything.
+- **Reviewer CLIs:** the gates install Claude Code and Codex from committed
+  lockfiles that pin every package by hash, and no package runs an install
+  script. The versions stay the same.
 
 ## v2.1.1 — review gates join the tailnet
 

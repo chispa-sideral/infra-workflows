@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from infra_workflow import reviewer
 from infra_workflow.config import ReviewerAdapterConfig, TenantConfig, parse_settings
 from infra_workflow.contracts import Rejected, encoded, sha256
-from infra_workflow.opentofu import BASE_ENVIRONMENT
+from infra_workflow.opentofu import BASE_ENVIRONMENT, process_environment
 from infra_workflow.review import adapter_result, packet
 from infra_workflow.runtime import Bootstrap
 from infra_workflow.signed_scope import PROSE_LIMIT, limit_prose
@@ -79,6 +80,21 @@ CHILD_VARIABLES = {
 }
 
 
+def started(*results, platforms=("linux-x64",)):
+    """A stand-in for `subprocess.run`: `npm ci` leaves Claude's binary, a CLI run takes the next result."""
+    remaining = iter(results)
+
+    def run(command, **arguments):
+        if command[0] != "npm":
+            return next(remaining)
+        for platform in platforms:
+            package = Path(arguments["cwd"]) / f"node_modules/@anthropic-ai/claude-code-{platform}"
+            package.mkdir(parents=True)
+            (package / "claude").touch()
+
+    return run
+
+
 class ReviewerCustodyTests(unittest.TestCase):
     decision = {"decision": "approve", "reasons": ["Safe"], "safety_assessment": "Reviewed"}
 
@@ -96,10 +112,12 @@ class ReviewerCustodyTests(unittest.TestCase):
             )
         homes = {}
 
+        completed = started(subprocess.CompletedProcess([], 0, stdout, ""))
+
         def run(command, **arguments):
             if command[0] != "npm":
                 homes["files"] = {path.name: path.read_text() for path in Path(arguments["cwd"]).iterdir()}
-                return subprocess.CompletedProcess([], 0, stdout, "")
+            return completed(command, **arguments)
 
         if secrets is not None:
             load = patch.object(reviewer, "_load_reviewer_secrets", return_value=secrets)
@@ -123,14 +141,14 @@ class ReviewerCustodyTests(unittest.TestCase):
                 ),
                 load,
                 patch.object(reviewer, "output") as output,
-                patch.object(subprocess, "run", side_effect=run) as started,
+                patch.object(subprocess, "run", side_effect=run) as calls,
                 patch("builtins.print"),
             ):
                 reviewer.prepare_review()
                 digest = sha256((area / "review-packet.json").read_bytes())
                 with patch.dict(os.environ, {"INFRA_REVIEW_AREA": str(area), "INFRA_REVIEW_PACKET_SHA256": digest}):
                     reviewer.decide()
-            install, cli = started.call_args_list
+            install, cli = calls.call_args_list
             # No model-driven process, nor the CLI install, sees the job's OIDC capability or credentials.
             for call in (install, cli):
                 self.assertTrue(set(JOB_SECRETS).isdisjoint(call.kwargs["env"]))
@@ -398,7 +416,7 @@ class OrderedReviewerTests(unittest.TestCase):
                         return_value={"openai_api_key": "test-key", "anthropic_api_key": "private"},
                     ),
                     patch.object(reviewer, "output") as output,
-                    patch.object(subprocess, "run", side_effect=[None, self.limited, None, result]) as run,
+                    patch.object(subprocess, "run", side_effect=started(self.limited, result)) as run,
                     patch("builtins.print"),
                 ):
                     reviewer.prepare_review()
@@ -407,16 +425,18 @@ class OrderedReviewerTests(unittest.TestCase):
                 for call in (install, first, fallback_install, second):
                     self.assertNotIn("sensitive", call.kwargs["env"].values())
                     self.assertNotIn("private", call.kwargs["env"].values())
-                # Each CLI is installed alone, at the pinned version, and the fallback's only after the first gave up.
-                pinned = json.loads((Path(reviewer.__file__).parents[1] / "jobs/review-gate/package.json").read_bytes())
-                for call, cli, package in (
-                    (install, first, "@anthropic-ai/claude-code"),
-                    (fallback_install, second, "@openai/codex"),
+                # Each CLI is installed alone, from its own lockfile, and the fallback's only after the first gave up.
+                for call, cli, adapter, program in (
+                    (install, first, "claude", "node_modules/@anthropic-ai/claude-code-linux-x64/claude"),
+                    (fallback_install, second, "codex", "node_modules/.bin/codex"),
                 ):
-                    self.assertEqual(call.args[0][:2], ["npm", "install"])
-                    manifest = json.loads((call.kwargs["cwd"] / "package.json").read_bytes())
-                    self.assertEqual(manifest, pinned | {"dependencies": {package: pinned["dependencies"][package]}})
-                    self.assertTrue(Path(cli.args[0][0]).is_relative_to(call.kwargs["cwd"]))
+                    self.assertEqual(call.args[0][:3], ["npm", "ci", "--ignore-scripts"])
+                    tools = call.kwargs["cwd"]
+                    for name in ("package.json", "package-lock.json"):
+                        self.assertEqual(
+                            (tools / name).read_bytes(), (reviewer.CLI_LOCKS / adapter / name).read_bytes()
+                        )
+                    self.assertEqual(cli.args[0][0], str(tools / program))
                 self.assertNotEqual(first.kwargs["cwd"], second.kwargs["cwd"])
                 self.assertEqual(first.kwargs["input"], second.kwargs["input"])
                 self.assertEqual(first.kwargs["env"]["ANTHROPIC_API_KEY"], "keyless")
@@ -456,7 +476,9 @@ class OrderedReviewerTests(unittest.TestCase):
                 }
                 with (
                     patch.object(
-                        subprocess, "run", side_effect=[None, subprocess.CompletedProcess([], 0, json.dumps(event), "")]
+                        subprocess,
+                        "run",
+                        side_effect=started(subprocess.CompletedProcess([], 0, json.dumps(event), "")),
                     ) as run,
                     patch.object(reviewer, "_load_reviewer_secrets") as decrypt,
                 ):
@@ -475,6 +497,22 @@ class OrderedReviewerTests(unittest.TestCase):
                     decrypt.assert_not_called()
                     self.assertEqual(run.call_count, 2)
 
+    def test_a_claude_install_without_exactly_one_program_stops_the_gate(self):
+        cfg = make_config(
+            "claude", "sonnet", base_url="https://example.invalid", auth="none", allowed=(("codex", "astra"),)
+        )
+        for platforms in [(), ("linux-x64", "linux-x64-musl")]:
+            with (
+                self.subTest(platforms=platforms),
+                tempfile.TemporaryDirectory() as root,
+                patch.object(subprocess, "run", side_effect=started(platforms=platforms)) as run,
+                self.assertRaisesRegex(Rejected, "no single program"),
+            ):
+                reviewer.run_preferences(
+                    Path(root), cfg, make_boot(), reviewer.selections(self.entries), False, {"phase": "source"}
+                )
+            self.assertEqual(run.call_count, 1)
+
     def test_statusless_connection_failure_stops_at_claude(self):
         failed = subprocess.CompletedProcess([], 1, '{"type":"result","is_error":true,"api_error_status":null}', "")
         for url, retries in [("https://example.invalid", "4"), ("", "0")]:
@@ -484,7 +522,7 @@ class OrderedReviewerTests(unittest.TestCase):
             with (
                 self.subTest(url=url),
                 tempfile.TemporaryDirectory() as root,
-                patch.object(subprocess, "run", side_effect=[None, failed]) as run,
+                patch.object(subprocess, "run", side_effect=started(failed)) as run,
                 patch.object(
                     reviewer, "_load_reviewer_secrets", return_value={"anthropic_api_key": "test-key"}
                 ) as decrypt,
@@ -530,7 +568,7 @@ class OrderedReviewerTests(unittest.TestCase):
             self.assertEqual(
                 json.loads((area / "decision.json").read_bytes())["attempts"], ["claude/sonnet:medium (unconfigured)"]
             )
-        with tempfile.TemporaryDirectory() as root, patch.object(subprocess, "run") as run:
+        with tempfile.TemporaryDirectory() as root, patch.object(subprocess, "run", side_effect=started()) as run:
             with self.assertRaisesRegex(Rejected, "exactly one"):
                 reviewer.run_preferences(
                     Path(root), cfg, make_boot(), reviewer.selections(self.entries), False, prepared
@@ -560,7 +598,7 @@ class OrderedReviewerTests(unittest.TestCase):
         )
         with (
             tempfile.TemporaryDirectory() as root,
-            patch.object(subprocess, "run", side_effect=[None, self.limited, None, failed]),
+            patch.object(subprocess, "run", side_effect=started(self.limited, failed)),
         ):
             area = Path(root)
             (area / "decision-schema.json").write_text("{}")
@@ -573,3 +611,33 @@ class OrderedReviewerTests(unittest.TestCase):
                 record["attempts"], ["claude/sonnet:medium (rate limited)", "codex/astra:high (provider unavailable)"]
             )
             self.assertFalse((area / "decision.json").exists())
+
+
+@unittest.skipUnless(shutil.which("npm"), "Node.js required")
+class ReviewerInstallTests(unittest.TestCase):
+    """The committed lockfiles, installed from npm as a gate installs them, give a program that runs."""
+
+    def version(self, adapter, package):
+        lock = {
+            name: (reviewer.CLI_LOCKS / adapter / name).read_bytes() for name in ("package.json", "package-lock.json")
+        }
+        with tempfile.TemporaryDirectory() as root:
+            program = reviewer.install(adapter, Path(root), lock)
+            env = process_environment(os.environ) | {"HOME": root}
+            shown = subprocess.run(
+                [str(program), "--version"],
+                cwd=root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        self.assertIn(json.loads(lock["package.json"])["dependencies"][package], shown.stdout)
+
+    def test_claude_runs_without_its_install_script(self):
+        self.version("claude", "@anthropic-ai/claude-code")
+
+    def test_codex_runs_from_its_lockfile(self):
+        self.version("codex", "@openai/codex")

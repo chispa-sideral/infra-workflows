@@ -79,11 +79,17 @@ def pinned_config(root, boot):
 
 def prepare_tailscale():
     env = os.environ
+    boot = runtime.bootstrap(env)
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="infra-tailscale-") as workspace:
-        settings = pinned_config(Path(workspace), runtime.bootstrap(env)).tailscale
+        settings = pinned_config(Path(workspace), boot).tailscale
     use_exit_node = env["INFRA_TAILSCALE_EXIT_NODE"] == "true"
     require(settings is not None, "tailscale must be configured in pinned tenant settings")
     require(not use_exit_node or settings.exit_node, "tailscale.exit_node must be configured")
+    # The join sends Tailscale a GitHub OIDC token for this audience; the broker's own must never leave for it.
+    require(
+        settings.audience not in boot.reserved_audiences,
+        "tailscale.audience is a reserved OIDC audience; see docs/bootstrap.md#tailscale-connectivity",
+    )
     output("oauth-client-id", settings.oauth_client_id)
     output("audience", settings.audience)
     output("tags", ",".join(settings.tags))

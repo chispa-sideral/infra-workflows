@@ -173,7 +173,7 @@ class PrepareTests(unittest.TestCase):
                 prepare.revoke_tokens()
                 self.assertEqual([call.args[0] for call in revoke.call_args_list], revoked)
 
-    def tailscale_outputs(self, settings, exit_requested, *, require_pin="true", job_pin="a" * 40):
+    def tailscale_outputs(self, settings, exit_requested, *, require_pin="true", job_pin="a" * 40, reserved=None):
         with tempfile.TemporaryDirectory() as area:
             outputs = Path(area) / "outputs"
             pin = "a" * 40
@@ -195,8 +195,13 @@ class PrepareTests(unittest.TestCase):
                 patch.object(prepare, "load_config") as load,
             ):
                 bootstrap.return_value.config_commit = pin
+                bootstrap.return_value.reserved_audiences = reserved or self.location.reserved_audiences
                 load.return_value.tailscale = parse_settings(json.dumps(settings))[-1]
-                prepare.prepare_tailscale()
+                try:
+                    prepare.prepare_tailscale()
+                except Rejected:
+                    self.assertFalse(outputs.exists())
+                    raise
                 load.assert_called_once_with(store.return_value, commit=pin)
             return dict(line.split("=", 1) for line in outputs.read_text().splitlines())
 
@@ -212,6 +217,16 @@ class PrepareTests(unittest.TestCase):
                     "args": args,
                 },
             )
+
+    def test_the_join_never_asks_for_a_token_with_a_reserved_audience(self):
+        block = {"oauth_client_id": "client", "tags": ["tag:ci"]}
+        for audience in self.location.reserved_audiences:
+            with self.subTest(audience=audience), self.assertRaisesRegex(Rejected, "reserved OIDC audience"):
+                self.tailscale_outputs({"tailscale": block | {"audience": audience}}, "false")
+        with self.assertRaisesRegex(Rejected, "reserved OIDC audience"):
+            self.tailscale_outputs({"tailscale": block}, "false", reserved=("api.tailscale.com/client",))
+        joined = self.tailscale_outputs({"tailscale": block | {"audience": "custom-audience"}}, "false")
+        self.assertEqual(joined["audience"], "custom-audience")
 
     def test_only_the_trust_gate_joins_without_a_config_pin(self):
         settings = {"tailscale": {"oauth_client_id": "client", "tags": ["tag:ci"]}}
