@@ -390,7 +390,7 @@ preview of that stack in two ways. The tenant administrator settles them, with w
 normally the recovery identity.
 
 - **`RECOVERY_REQUIRED: Uncertain create for XML_ID`:** a creation was started and
-  the journal has no record ID for it. Releases before v2.1.2 also left such an
+  the journal has no record ID for it. Releases before v2.2.0 also left such an
   entry when Odoo plainly refused the record. Look for the record in Odoo.
 - **`RECOVERY_TARGET`:** the URL or name of the stack's database changed.
 

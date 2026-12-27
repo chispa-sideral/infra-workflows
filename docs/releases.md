@@ -1,9 +1,11 @@
 # Releases and migration
 
-## v2.1.2 — kept Ansible collections, Odoo recovery journals, hardened review gates
+## v2.2.0 — `workflows: write` grants, kept Ansible collections, hardened review gates
 
 No caller changes anything. A tenant that set `tailscale.audience` to one of the
 broker's own audiences must change it first; see the Tailscale audience entry.
+Before a repository signs a grant with `workflows: write`, follow
+[the rollout order](#grants-that-release-workflows-write).
 
 - **Ansible collections:** previews and applies of an `ansible.microsoft.ad`
   stack keep the pinned Ansible collections in a workflow artifact of the
@@ -38,6 +40,30 @@ broker's own audiences must change it first; see the Tailscale audience entry.
 - **Reviewer CLIs:** the gates install Claude Code and Codex from committed
   lockfiles that pin every package by hash, and no package runs an install
   script. The versions stay the same.
+
+### Grants that release `workflows: write`
+
+A [grant](usage.md#grants-to-other-repositories) can now release
+`workflows: write`, which GitHub requires, with `contents: write`, to push
+changes to `.github/workflows/*`. `workflows: read` is refused, because GitHub
+has no such level. As for every `write`, it is never released to a
+`pull_request` or `pull_request_target` run or to a `refs/pull/*` ref.
+
+Both the broker and the workflow refuse a whole scope that holds a permission
+they do not know, so **both must ship before any repository signs
+`workflows: write`**:
+
+1. **The operator deploys a broker image that accepts it** (`broker-v0.3.0` or
+   later). With an older broker, a scope that contains it loses every grant in
+   it, and bootstrap of a repository with an `odoo` stack fails.
+2. **`v2` moves to this release.** An earlier release fails the runs of a
+   repository whose scope contains it.
+3. **The tenant administrator gives the Org Provider App**
+   `Workflows: Read & Write` and `Contents: Read & Write`, and approves the
+   change on the installation that covers the target repository.
+4. **The target repository signs and merges** a scope whose grant lists
+   `workflows: write`. The calling job then requests it from the
+   [`github-token`](usage.md#access-to-another-repository) action.
 
 ## v2.1.1 — review gates join the tailnet
 

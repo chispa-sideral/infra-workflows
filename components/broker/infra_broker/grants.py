@@ -54,10 +54,10 @@ GRANT_REF = re.compile(r"refs/(?:heads|tags|pull)/[A-Za-z0-9][A-Za-z0-9._/-]{0,2
 GRANT_WORKFLOW = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@(.+)")
 GRANT_EVENT = re.compile(r"[a-z_]{1,64}")
 RUNNER_ENVIRONMENTS = {"github-hosted", "self-hosted"}
-# The only permissions a grant may release, each for the one target repository. An allowlist: it
-# never admits `administration`, `secrets` or `workflows`, nor any organization-level permission.
-PERMISSIONS = {"contents", "packages"}
-LEVELS = {"read", "write"}
+# The only permissions a grant may release, each for the one target repository, with the levels GitHub
+# has for it: `workflows` has no `read`. An allowlist: it never admits `administration` or `secrets`,
+# nor any organization-level permission.
+PERMISSIONS = {"contents": {"read", "write"}, "packages": {"read", "write"}, "workflows": {"write"}}
 
 
 def need(condition, reason):
@@ -165,9 +165,7 @@ def valid_permissions(permissions):
     return (
         isinstance(permissions, dict)
         and bool(permissions)
-        and all(
-            name in PERMISSIONS and isinstance(level, str) and level in LEVELS for name, level in permissions.items()
-        )
+        and all(isinstance(level, str) and level in PERMISSIONS.get(name, ()) for name, level in permissions.items())
     )
 
 
