@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@godoo-dev/stateman": "0.4.3"
+    "@godoo-dev/stateman": "0.5.1"
   }
 }

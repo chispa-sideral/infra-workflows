@@ -1,6 +1,6 @@
 # Releases and migration
 
-## v2.1.2 — kept Ansible collections, empty Odoo recovery journals
+## v2.1.2 — kept Ansible collections, Odoo recovery journals
 
 No caller changes anything.
 
@@ -19,6 +19,14 @@ No caller changes anything.
   changes no record. Its prompt now says that the journal is not an inventory of
   the managed records, so this is expected when they already match the source.
   Other adapters and incomplete or failed previews are judged as before.
+- **Refused Odoo records:** the [`odoo`](adapters.md#the-odoo-adapter) adapter
+  runs `@godoo-dev/stateman` 0.5.1. A new record that Odoo plainly refuses no
+  longer [blocks the stack](adapters.md#preview-and-apply): correct the
+  definition and run again. An entry that an earlier release left for such a
+  record still needs [one repair](bootstrap.md#repair-an-odoo-recovery-journal).
+- **Changed Odoo users:** changing a stack's `odoo_user` no longer requires the
+  tenant administrator to retire its recovery journal. Existing journals keep
+  working.
 
 ## v2.1.1 — review gates join the tailnet
 
