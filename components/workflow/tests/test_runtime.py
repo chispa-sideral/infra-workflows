@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from infra_workflow import config as tenant_config, job, redaction, runtime, sops
+from infra_workflow import config as tenant_config, job, redaction, runtime, sops, state_codec
 from infra_workflow.contracts import Rejected
 from infra_workflow.git_state import GitState
 from infra_workflow.opentofu import run_plan_key
@@ -213,6 +213,23 @@ class RuntimeAndConfigTests(unittest.TestCase):
             orphan = commit_files(remote, "refs/heads/state", {"state/1-a.enc.tfstate": b"{}"})
             with self.assertRaisesRegex(Rejected, "outside the branch history"):
                 tenant_config.load_config(store, commit=orphan)
+
+    def test_a_post_quantum_recipient_is_refused_by_name(self):
+        post_quantum = "age1pq1" + "q" * 58
+        with self.assertRaisesRegex(Rejected, "post-quantum age recipient"):
+            state_codec.recipients([post_quantum])
+        settings = json.dumps({"recovery_recipient": post_quantum}).encode()
+        with tempfile.TemporaryDirectory() as area:
+            remote = Path(area) / "remote.git"
+            subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+            commit_files(
+                remote, "refs/heads/main", {"config/allowed_signers": SIGNERS, "config/settings.json": settings}
+            )
+            store = GitState(
+                Path(area) / "git", "123", "org/consumer", state_repository="org/infra-state", remote=str(remote)
+            )
+            with self.assertRaisesRegex(Rejected, "post-quantum age recipient"):
+                tenant_config.load_config(store)
 
     def test_sops_binary_creates_missing_scratch_directory(self):
         with tempfile.TemporaryDirectory() as area:

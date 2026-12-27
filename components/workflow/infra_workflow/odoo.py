@@ -242,7 +242,8 @@ class Odoo(Adapter):
     def apply(self):
         """Apply exactly the saved plan, without evaluating the definitions again.
 
-        Stateman refuses the plan when the user, the journal or anything it read has changed since.
+        Stateman refuses the plan when the database, the journal or anything it read has changed since. The user is
+        not part of it: the signed scope names the one that both jobs log in as.
         """
         require(self.plan.is_file(), "apply requires a saved plan")
         # Registers what the review concealed: an error of Odoo may quote it.

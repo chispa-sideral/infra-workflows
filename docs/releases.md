@@ -1,21 +1,61 @@
 # Releases and migration
 
-## v2.2.0 — `workflows: write` in grants
+## v2.2.0 — `workflows: write` grants, kept Ansible collections, hardened review gates
+
+No caller changes anything. A tenant that set `tailscale.audience` to one of the
+broker's own audiences must change it first; see the Tailscale audience entry.
+Before a repository signs a grant with `workflows: write`, follow
+[the rollout order](#grants-that-release-workflows-write).
+
+- **Ansible collections:** previews and applies of an `ansible.microsoft.ad`
+  stack keep the pinned Ansible collections in a workflow artifact of the
+  consumer repository, `infra-ansible-collections`, and no longer need Ansible
+  Galaxy on every run.
+  [Each archive is checked against its pinned hash](adapters.md#where-the-collections-come-from)
+  before use. The first run after the upgrade still downloads them. A download
+  is retried, then falls back from Galaxy to the mirror `dl.alai.sh` under the
+  same check; if both fail, the error names the collection, the hosts and their
+  HTTP status.
+- **Odoo recovery journals:** `scope-gate` no longer has a reason to escalate an
+  `odoo` stack only because it has no
+  [recovery journal](adapters.md#the-recovery-journal) yet while its preview
+  changes no record. Its prompt now says that the journal is not an inventory of
+  the managed records, so this is expected when they already match the source.
+  Other adapters and incomplete or failed previews are judged as before.
+- **Refused Odoo records:** the [`odoo`](adapters.md#the-odoo-adapter) adapter
+  runs `@godoo-dev/stateman` 0.5.1. A new record that Odoo plainly refuses no
+  longer [blocks the stack](adapters.md#preview-and-apply): correct the
+  definition and run again. An entry that an earlier release left for such a
+  record still needs [one repair](bootstrap.md#repair-an-odoo-recovery-journal).
+- **Changed Odoo users:** changing a stack's `odoo_user` no longer requires the
+  tenant administrator to retire its recovery journal. Existing journals keep
+  working.
+- **Tailscale audience:** a job that joins the tailnet now fails when
+  `tailscale.audience` in `config/settings.json` is the broker's audience or the
+  workload identity audience used to reach the broker, as a
+  [provider login](bootstrap.md#4-provider-logins-and-oidc) with one already does. A tenant
+  that set such a value gives its Tailscale identity
+  [another audience](bootstrap.md#tailscale-connectivity) before `v2` moves to
+  this release. No other tenant changes anything.
+- **Reviewer CLIs:** the gates install Claude Code and Codex from committed
+  lockfiles that pin every package by hash, and no package runs an install
+  script. The versions stay the same.
+
+### Grants that release `workflows: write`
 
 A [grant](usage.md#grants-to-other-repositories) can now release
 `workflows: write`, which GitHub requires, with `contents: write`, to push
 changes to `.github/workflows/*`. `workflows: read` is refused, because GitHub
 has no such level. As for every `write`, it is never released to a
-`pull_request` or `pull_request_target` run or to a `refs/pull/*` ref. Existing
-scopes and callers change nothing.
+`pull_request` or `pull_request_target` run or to a `refs/pull/*` ref.
 
 Both the broker and the workflow refuse a whole scope that holds a permission
 they do not know, so **both must ship before any repository signs
 `workflows: write`**:
 
-1. **The operator deploys a broker image that accepts it**, later than
-   `broker-v0.2.0`. With an older broker, a scope that contains it loses every
-   grant in it, and bootstrap of a repository with an `odoo` stack fails.
+1. **The operator deploys a broker image that accepts it** (`broker-v0.3.0` or
+   later). With an older broker, a scope that contains it loses every grant in
+   it, and bootstrap of a repository with an `odoo` stack fails.
 2. **`v2` moves to this release.** An earlier release fails the runs of a
    repository whose scope contains it.
 3. **The tenant administrator gives the Org Provider App**

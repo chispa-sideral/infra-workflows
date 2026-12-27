@@ -18,9 +18,12 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
 - `main` (protected by a ruleset, admin-only, **no bypass** for the State App): holds tenant config under `config/`.
 - `state` (orphan branch, fast-forward only): holds encrypted consumer state under `state/`.
 
-1. Generate the off-host recovery key and keep its private half off every host:
+1. Generate the off-host recovery key and keep its private half off every host.
+   Every age key here must be a classic X25519 key, not a post-quantum one:
+   `-pq=false` is needed on age 1.4 or later, and age 1.2 or earlier has no such
+   flag, so leave it out there.
    ```sh
-   age-keygen -o recovery.agekey
+   age-keygen -pq=false -o recovery.agekey
    age-keygen -y recovery.agekey   # recovery_recipient (used in .sops.yaml and settings.json)
    ```
 2. Create a private GitHub App (the State App) installed **only** on `OWNER/infra-state` with `Contents: Read & Write`. If consumers use the `integrations/github` provider, or a repository [grants tokens to other repositories](docs/usage.md#grants-to-other-repositories), create a second App (the Org Provider App) installed on those repositories and never on `OWNER/infra-state`. The broker operator imports both private keys into Cloud KMS; no copy stays anywhere else.
@@ -56,10 +59,10 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
 
 1. Put your OpenTofu root in `infra/` (local backend) and commit `infra/.terraform.lock.hcl` (`tofu -chdir=infra providers lock -platform=linux_amd64`). For Active Directory, see [the `ansible.microsoft.ad` adapter](docs/adapters.md#the-ansiblemicrosoftad-adapter).
 2. Create `infra/scope.md` with the [stacks](docs/usage.md#stacks) to run and the repo's IDs (`gh api repos/OWNER/REPO --jq '{repository_id: .id, owner_id: .owner.id}'`) and have an admitted signer sign it (`ssh-keygen -Y sign -f <key> -n infra-workflows-scope infra/scope.md`), committing `infra/scope.md` and `infra/scope.md.sig`.
-3. Have the tenant administrator add the repository's ID to `config/keys.json`, then create the project's age identity:
+3. Have the tenant administrator add the repository's ID to `config/keys.json`, then create the project's age identity (classic X25519, hence `-pq=false`, as in operator setup):
    ```sh
    umask 077
-   age-keygen -o project.agekey
+   age-keygen -pq=false -o project.agekey
    gh secret set INFRA_STATE_AGE_KEY --repo OWNER/REPO < project.agekey
    gh variable set INFRA_STATE_AGE_RECIPIENT --repo OWNER/REPO --body "$(age-keygen -y project.agekey)"
    rm project.agekey

@@ -122,8 +122,7 @@ directory holds.
   such as `034` or `0x22`, which YAML reads as another number than a person does.
 - **One database:** an ID is valid for the tenant's one Odoo database. In
   another database the same number can be someone else.
-- **Changing it** also changes whose [recovery journal](adapters.md#the-recovery-journal)
-  the stack needs, so the tenant administrator retires the old one first.
+- **Changing it** keeps the stack's [recovery journal](adapters.md#the-recovery-journal).
 - **One key per stack:** two `odoo` stacks may name different users, and neither
   receives the other's key.
 - **A preview's key can write.** Preview and apply use the same user, so that a
@@ -234,7 +233,7 @@ run, and so reach the secrets and identities those runs have. Grant it only to
 a caller you trust with them. `workflows: read` does not exist in GitHub's API,
 and a scope that contains it is refused. Do not sign `workflows: write` before
 the broker and `v2` accept it; see
-[the rollout order](releases.md#v220--workflows-write-in-grants).
+[the rollout order](releases.md#grants-that-release-workflows-write).
 
 The broker reads grants from the scope on the admitted branch, and finds that
 branch through the signed scope on the default branch, so both must carry a
