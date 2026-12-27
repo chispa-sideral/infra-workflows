@@ -297,7 +297,7 @@ Keep the two users separate, and use neither as a person's account:
 | User | Rights | Used by |
 | --- | --- | --- |
 | Broker account | Internal user without administrator rights, with password login over RPC. | The broker, only to run the server action. The action refuses to mint a key for it. |
-| Infra-runner user | Internal user with **Administration / Settings** rights, without a password. | `odoo` stacks, which name its ID in [`odoo_user`](usage.md#the-odoo-user-of-a-stack) and receive a key for each job. |
+| Infra-runner user | Internal user with **Administration / Settings** and **Extra Rights / Contact Creation** rights, without a password. | `odoo` stacks, which name its ID in [`odoo_user`](usage.md#the-odoo-user-of-a-stack) and receive a key for each job. |
 
 1. **Broker account.** Create the internal Odoo user the broker logs in as and
    note its numeric user ID. Password login over RPC must work for it, so without
@@ -316,11 +316,18 @@ Keep the two users separate, and use neither as a person's account:
      resource('res.users', 'infra_workflows.runner_user', {
        name: 'Infra runner',
        login: 'infra-runner@example.com',
-       groups_id: [lookup('res.groups', { full_name: 'Administration / Settings' })],
+       groups_id: [
+         lookup('res.groups', { full_name: 'Administration / Settings' }),
+         lookup('res.groups', { full_name: 'Extra Rights / Contact Creation' }),
+       ],
      }),
    ];
    ```
-   The lookup matches the group's English name.
+   The lookups match each group's English name. They name
+   `base.group_system` and `base.group_partner_manager`. Creating a `res.users`
+   record in Odoo 18 also creates its `res.partner` record, and Administration /
+   Settings alone does not allow that. A stack that creates users as the
+   infra-runner user fails without Contact Creation.
 3. **First deployment, by hand.** The broker cannot mint until the action
    exists. A tenant administrator runs stateman once with an existing Odoo
    administrator login, from a machine that may hold it. This run creates the
