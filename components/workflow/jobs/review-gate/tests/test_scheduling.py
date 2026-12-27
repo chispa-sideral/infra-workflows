@@ -364,6 +364,20 @@ class SchedulingTests(unittest.TestCase):
                 handed = next(s for s in self.jobs[name]["steps"] if s["uses"].endswith("/jobs/" + name))["env"]
                 held = {key for key, value in handed.items() if "steps." in value or "secrets." in value}
                 self.assertEqual(node["env"], dict.fromkeys(held | {"GH_TOKEN"}, ""))
+                collections = next(step for step in action["runs"]["steps"] if step.get("id") == "collections")
+                declared = "contains(fromJSON(env.INFRA_STACKS).*.adapter, 'ansible.microsoft.ad')"
+                self.assertEqual(collections["if"], declared)
+                # It reads what any branch may have written, so it keeps only the workflow token.
+                self.assertEqual(collections["env"], dict.fromkeys(held, ""))
+                keep = next(
+                    step
+                    for step in action["runs"]["steps"]
+                    if step.get("with", {}).get("name") == "infra-ansible-collections"
+                )
+                self.assertEqual(keep["if"], f"always() && {declared} && steps.collections.outputs.stored != 'true'")
+                # Neither step can stop a preview or an apply, and no unchecked cache is unpacked here.
+                self.assertTrue(collections["continue-on-error"] and keep["continue-on-error"])
+                self.assertFalse(any("actions/cache" in step.get("uses", "") for step in action["runs"]["steps"]))
 
     def test_failure_diagnostics_observe_all_job_results_with_read_only_permissions(self):
         job = self.jobs["failure-diagnostics"]
