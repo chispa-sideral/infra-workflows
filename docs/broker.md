@@ -321,8 +321,8 @@ expire.
 **Refusals.** Besides the categories of any bootstrap: `issuer_settings` means
 the tenant has no settings for a stack's issuer, `provider` that it has no Org
 Provider App, `scope`, `context`, `signature` and `invalid_grants` that the
-signed scope is not one this job can use, and `key` that the wrapped secret is not for this tenant,
-issuer or target. Other categories come from the issuer.
+signed scope is not one this job can use, and `key` that the wrapped secret is
+not for this tenant, issuer or target. Other categories come from the issuer.
 
 ### Runtime keys
 
@@ -714,8 +714,8 @@ the tests cannot:
   `/v1/state-reader`;
 - a job that calls `github-token` for a test repository whose signed scope
   grants it checks that repository out, a job the scope does not name is
-  answered `403 not_granted`, and the token no longer works after the job, so the
-  token's `ref`, `event_name`, `workflow_ref` and `runner_environment` arrive
+  answered `403 not_granted`, and the token no longer works after the job, so
+  the token's `ref`, `event_name`, `workflow_ref` and `runner_environment` arrive
   in the form the grant is matched against and the `node24` post step revokes;
 - for a tenant with an `odoo` issuer and a test repository with an `odoo` stack: the
   broker reaches Odoo over public HTTPS from Cloud Run, a pull request run and a

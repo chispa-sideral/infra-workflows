@@ -244,6 +244,8 @@ class Hub:
         self.failure: Denied | None = None
         # Apps, by client ID, that are installed but were not given the permission asked for.
         self.unpermitted: set[str] = set()
+        # Apps, by client ID, whose tokens GitHub fails to mint.
+        self.unavailable: set[str] = set()
 
     @staticmethod
     def entry(identity, owner, *apps):
@@ -251,6 +253,8 @@ class Hub:
 
     def reader(self, app, repository, owner_id):
         self.calls.append(("reader", app["client_id"], repository))
+        if app["client_id"] in self.unavailable:
+            raise Denied(502, "upstream")
         found = self.repositories.get(repository.lower())
         if found is None or app["client_id"] not in found["apps"] or found["owner_id"] != owner_id:
             raise Denied(403, "installation")
@@ -595,10 +599,15 @@ class GithubTokenTests(SignedTests):
         self.assertEqual(self.request(event_name="workflow_dispatch"), {"token": "ghs_minted"})
 
     def test_an_upstream_failure_is_not_reported_as_a_refusal(self):
-        self.hub.failure = Denied(502, "upstream")
-        with self.assertRaises(Denied) as denied:
-            self.request()
-        self.assertEqual((denied.exception.status, denied.exception.category), (502, "upstream"))
+        for unavailable, failure in [
+            ({"IvOtherProvider"}, None),
+            ({"IvOtherState"}, None),
+            (set(), Denied(502, "upstream")),
+        ]:
+            self.hub.unavailable, self.hub.failure = unavailable, failure
+            with self.subTest(unavailable=unavailable), self.assertRaises(Denied) as denied:
+                self.request()
+            self.assertEqual((denied.exception.status, denied.exception.category), (502, "upstream"))
 
     def test_the_answer_and_the_log_carry_the_category_and_ids_and_never_a_token(self):
         def call(body):

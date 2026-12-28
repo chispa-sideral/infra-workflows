@@ -288,8 +288,8 @@ ends, as a best effort; a token that is not revoked expires within an hour of
 its issue. Call the action once per repository.
 
 A refused request fails with `GitHub token request failed (HTTP 403: CATEGORY)`.
-The category says what to fix; "the target" is the repository you asked for, and
-its owner's administrator is the tenant administrator:
+The category says what to fix. The target is the repository the job asked for,
+and its tenant is the one that serves the target's owner.
 
 | Category | Meaning | Fix |
 | --- | --- | --- |
