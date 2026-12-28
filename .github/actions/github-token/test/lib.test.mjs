@@ -214,7 +214,7 @@ test('the runner token endpoint is used as given, over https, for exactly one au
 
 test('a refusal reports the status and the broker category, and nothing it was sent', async () => {
   for (const [name, answers, message] of [
-    ['denied', { broker: () => answer(403, { error: 'denied' }) }, 'GitHub token request failed (HTTP 403: denied)'],
+    ['refused', { broker: () => answer(403, { error: 'not_granted' }) }, 'GitHub token request failed (HTTP 403: not_granted)'],
     ['odd category', { broker: () => answer(403, { error: 'ghs_installation\n::add' }) }, 'GitHub token request failed (HTTP 403)'],
     ['no body', { broker: () => answer(502, null) }, 'GitHub token request failed (HTTP 502)'],
     ['edge refusal', { broker: () => new Response('<html>google-identity</html>', { status: 401 }) }, 'GitHub token request failed (HTTP 401)'],

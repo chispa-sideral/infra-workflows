@@ -368,14 +368,7 @@ class Broker:
             "pull_request",
         )
         context.update(permissions=",".join(f"{name}:{level}" for name, level in sorted(permissions.items())))
-        try:
-            return {"token": self._granted(claims, repository, permissions, context)}
-        except Denied as denied:
-            if denied.status != 403:
-                raise
-            # The caller is not told which fact about another organization's repository refused it.
-            context.update(reason=denied.category)
-            raise Denied(403, "denied") from None
+        return {"token": self._granted(claims, repository, permissions, context)}
 
     def _target(self, repository):
         """The owner ID, tenant, Provider App reader and numeric ID of the repository a caller named.
@@ -391,21 +384,29 @@ class Broker:
         owners = {key.split("/")[0] for key in entries}
         allow(len(owners) == 1, "target")
         owner = owners.pop()
-        allow(repository.lower() not in {entry["state_repository"].lower() for entry in entries.values()}, "target")
+        allow(
+            repository.lower() not in {entry["state_repository"].lower() for entry in entries.values()},
+            "state_repository",
+        )
         apps = [entry["provider_app"] for entry in entries.values() if "provider_app" in entry]
-        found = None
+        allow(apps, "provider")
+        found, refusal = None, "installation"
         for app in (app for index, app in enumerate(apps) if app not in apps[:index]):
             try:
                 found = (app, *self.cloud.reader(app, repository, owner))
                 break
             except Denied as denied:
-                if (denied.status, denied.category) != (403, "installation"):
+                if denied.status != 403 or denied.category not in {"installation", "app_permission"}:
                     raise
+                # An App that is installed but lacks the permission is the one to fix.
+                if denied.category == "app_permission":
+                    refusal = denied.category
         if found is None:
-            raise Denied(403, "installation")
+            raise Denied(403, refusal)
         app, reader, repository_id = found
         tenant = tenants.get(f"{owner}/{repository_id}") or tenants.get(owner)
-        allow(tenant is not None and "provider_app" in tenant, "target")
+        allow(tenant is not None, "target")
+        allow("provider_app" in tenant, "provider")
         if tenant["provider_app"] != app:
             # The repository's own entry names another App: only that App reads and mints for it.
             reader, confirmed = self.cloud.reader(tenant["provider_app"], repository, owner)
@@ -417,7 +418,13 @@ class Broker:
         }
         readers = {}
         for key, entry in states.items():
-            readers[key], state_id = self.cloud.reader(entry["state_app"], entry["state_repository"], owner)
+            try:
+                readers[key], state_id = self.cloud.reader(entry["state_app"], entry["state_repository"], owner)
+            except Denied as denied:
+                if denied.status != 403:
+                    raise
+                # The Provider App's refusals are about the target; this one is the tenant administrator's.
+                raise Denied(403, "state_app") from None
             allow(state_id != repository_id, "state_repository")
         own = (tenant["state_repository"].lower(), json.dumps(tenant["state_app"], sort_keys=True))
         allow(own in readers, "target")
@@ -438,7 +445,7 @@ class Broker:
         if admitted["ref"] != "refs/heads/" + facts["default_branch"]:
             branch = self.cloud.scope_files(reader, repository, admitted["ref"].removeprefix("refs/heads/"))
             admitted = grants.scope(branch, signers, identity | {"ref": admitted["ref"]})
-        allow(any(grants.covers(grant, claims, permissions) for grant in admitted.get("grants", [])), "grant")
+        allow(any(grants.covers(grant, claims, permissions) for grant in admitted.get("grants", [])), "not_granted")
         return self.cloud.installation_token(
             tenant["provider_app"], facts["full_name"], permissions, repository_id=repository_id, owner_id=owner
         )

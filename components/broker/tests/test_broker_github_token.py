@@ -198,7 +198,7 @@ class GrantTests(SignedTests):
             "level list": [grant(permissions={"contents": ["read"]})],
         }.items():
             with self.subTest(name):
-                self.refused("grants", grants.document, scope(declared), IDENTITY)
+                self.refused("invalid_grants", grants.document, scope(declared), IDENTITY)
         accepted = [
             grant(refs=["refs/tags/v1", "refs/pull/7/merge"], workflows=[CALLER_WORKFLOW, CALLER_WORKFLOW + "2"]),
             grant(runner_environment="self-hosted", permissions={"contents": "write", "packages": "read"}),
@@ -242,6 +242,8 @@ class Hub:
         }
         self.branches, self.signers = {}, {}
         self.failure: Denied | None = None
+        # Apps, by client ID, that are installed but were not given the permission asked for.
+        self.unpermitted: set[str] = set()
 
     @staticmethod
     def entry(identity, owner, *apps):
@@ -252,6 +254,8 @@ class Hub:
         found = self.repositories.get(repository.lower())
         if found is None or app["client_id"] not in found["apps"] or found["owner_id"] != owner_id:
             raise Denied(403, "installation")
+        if app["client_id"] in self.unpermitted:
+            raise Denied(403, "app_permission")
         return f"reader:{app['client_id']}:{repository.lower()}", found["id"]
 
     def repository(self, token, repository):
@@ -310,14 +314,6 @@ class GithubTokenTests(SignedTests):
         body = {"repository": repository, "permissions": READ if permissions is None else permissions}
         return self.broker.github_token("token", body, self.context)
 
-    def denied(self, reason, **arguments):
-        """The caller learns only that it was denied; the reason is the operator's."""
-        with self.assertRaises(Denied) as denied:
-            self.request(**arguments)
-        self.assertEqual((denied.exception.status, denied.exception.category), (403, "denied"))
-        self.assertEqual(self.context["reason"], reason)
-        self.assertNotIn("mint", self.hub.kinds())
-
     def refused(self, category, **arguments):
         with self.assertRaises(Denied) as denied:
             self.request(**arguments)
@@ -354,16 +350,16 @@ class GithubTokenTests(SignedTests):
         self.assertEqual(self.hub.calls[-1][3], {"packages": "read"})
         self.request(permissions={"contents": "write", "packages": "read"})
         self.assertEqual(self.hub.calls[-1][3], {"contents": "write", "packages": "read"})
-        self.denied("grant", permissions={"packages": "write"})
+        self.refused("not_granted", permissions={"packages": "write"})
         # Two grants are not added together.
         self.commit(scope([grant(), grant(permissions={"packages": "read"})]))
-        self.denied("grant", permissions={"contents": "read", "packages": "read"})
+        self.refused("not_granted", permissions={"contents": "read", "packages": "read"})
 
     def test_workflows_write_is_released_only_by_a_grant_that_names_it(self):
         both = {"contents": "write", "workflows": "write"}
         self.commit(scope([grant(permissions={"contents": "write", "packages": "write"})]))
-        self.denied("grant", permissions=both)
-        self.denied("grant", permissions={"workflows": "write"})
+        self.refused("not_granted", permissions=both)
+        self.refused("not_granted", permissions={"workflows": "write"})
         self.commit(scope([grant(permissions=both)]))
         self.request(permissions=both)
         self.assertEqual(self.hub.calls[-1][3], both)
@@ -441,7 +437,7 @@ class GithubTokenTests(SignedTests):
     def test_a_state_repository_is_never_a_target_by_name_or_by_id(self):
         for repository in ("other/infra-state", "Other/Second-State"):
             with self.subTest(repository=repository):
-                self.denied("target", repository=repository)
+                self.refused("state_repository", repository=repository)
                 self.assertEqual(self.hub.calls, [])
         # A state repository reached under a name the configuration does not hold is still its ID.
         for state in ("other/infra-state", "other/second-state"):
@@ -449,18 +445,18 @@ class GithubTokenTests(SignedTests):
             self.hub.repositories["other/renamed"] = renamed
             self.commit(scope([grant()], repository="other/renamed", repository_id=renamed["id"]), "other/renamed")
             with self.subTest(state=state):
-                self.denied("state_repository", repository="other/renamed")
+                self.refused("state_repository", repository="other/renamed")
 
     def test_the_target_is_resolved_by_github_to_one_tenant_of_its_owner(self):
-        self.denied("target", repository="unknown/shared")
+        self.refused("target", repository="unknown/shared")
         self.assertEqual(self.hub.calls, [])
-        self.denied("installation", repository="other/absent")
+        self.refused("installation", repository="other/absent")
         # A caller's own organization is a target like any other, read with that organization's signers.
         self.hub.repositories["tenant/library"] = Hub.entry("124", "456", "IvCallerProvider")
         self.commit(
             scope([grant()], repository="tenant/library", repository_id="124", owner_id="456"), "tenant/library"
         )
-        self.denied("signature", repository="tenant/library")
+        self.refused("signature", repository="tenant/library")
         self.commit(
             scope([grant()], repository="tenant/library", repository_id="124", owner_id="456"),
             "tenant/library",
@@ -475,7 +471,7 @@ class GithubTokenTests(SignedTests):
             "full_name": "other/shared",
             "default_branch": "main",
         }
-        self.denied("target")
+        self.refused("target")
 
     def test_a_repository_with_its_own_tenant_entry_uses_that_entrys_app_and_signers(self):
         document = scope([grant()], repository="other/second", repository_id="790")
@@ -496,16 +492,37 @@ class GithubTokenTests(SignedTests):
         )
         # The owner's default signer does not sign for the second trust domain, nor the reverse.
         self.commit(document, "other/second")
-        self.denied("signature", repository="other/second")
+        self.refused("signature", repository="other/second")
         self.commit(scope([grant()]), signer=self.second)
-        self.denied("signature")
+        self.refused("signature")
         # The entry's own App must be installed there, and an entry without one grants nothing.
         self.hub.repositories["other/second"]["apps"] = {"IvOtherProvider"}
-        self.denied("installation", repository="other/second")
+        self.refused("installation", repository="other/second")
         self.commit(
             scope([grant()], repository="other/unserved", repository_id="791"), "other/unserved", signer=self.second
         )
-        self.denied("target", repository="other/unserved")
+        self.refused("provider", repository="other/unserved")
+
+    def test_a_refusal_says_which_app_or_permission_is_missing(self):
+        self.hub.unpermitted = {"IvOtherProvider"}
+        self.refused("app_permission")
+        # An App without the permission does not end the search: the owner's next App may read the target.
+        document = scope([grant()], repository="other/second", repository_id="790")
+        self.commit(document, "other/second", signer=self.second)
+        self.assertEqual(self.request("other/second"), {"token": "ghs_minted"})
+        self.hub.unpermitted = {"IvSecondProvider"}
+        self.refused("app_permission", repository="other/second")
+        for unpermitted, apps in [({"IvOtherState"}, {"IvOtherState"}), (set(), set())]:
+            self.hub.unpermitted = unpermitted
+            self.hub.repositories["other/infra-state"]["apps"] = apps
+            with self.subTest(apps=apps):
+                self.refused("state_app")
+        # Without a Provider App in any of the owner's entries there is nothing to install.
+        tenants = configuration()["tenants"] | {"777": tenant("other/infra-state", "IvOtherState")}
+        del tenants["777/790"]
+        self.broker = service.Broker(configuration() | {"tenants": tenants}, self.hub)
+        self.refused("provider")
+        self.assertEqual(self.hub.calls, [])
 
     def test_entries_that_share_a_state_repository_under_another_spelling_are_one_state_repository(self):
         shared = tenant("Other/Infra-State", "IvOtherState", "IvOtherProvider")
@@ -525,9 +542,9 @@ class GithubTokenTests(SignedTests):
         self.assertEqual([call[3] for call in self.hub.calls if call[0] == "scope"], ["main", "production"])
         # The default branch's document only names the admitted branch; its own grants release nothing.
         self.commit(scope([grant(caller_repository_id="124")], **production), branch="production")
-        self.denied("grant")
+        self.refused("not_granted")
         self.commit(scope(**production), branch="production")
-        self.denied("grant")
+        self.refused("not_granted")
         for name, reason, change in [
             ("unsigned by an admitted signer", "signature", {"signer": self.caller}),
             ("names the default branch", "context", {"raw": scope([grant()])}),
@@ -538,13 +555,13 @@ class GithubTokenTests(SignedTests):
                 self.commit(
                     change.get("raw", scope([grant()], **production)), branch="production", signer=change.get("signer")
                 )
-                self.denied(reason)
+                self.refused(reason)
         del self.hub.branches[("other/shared", "production")]
-        self.denied("scope")
+        self.refused("scope")
         # Without a verified scope on the default branch there is no admitted branch to read.
         self.commit(scope([grant()], **production), branch="production")
         del self.hub.branches[("other/shared", "main")]
-        self.denied("scope")
+        self.refused("scope")
         self.assertEqual([call[3] for call in self.hub.calls if call[0] == "scope"], ["main"])
 
     def test_the_scope_must_be_signed_for_this_repository_by_its_own_tenants_signer(self):
@@ -555,15 +572,15 @@ class GithubTokenTests(SignedTests):
             ("another owner's scope", "context", scope([grant()], owner_id="456"), None),
             ("a renamed repository's scope", "context", scope([grant()], repository="other/old-name"), None),
             ("a scope the workflow refuses", "scope", scope([grant()], infrastructure_path="."), None),
-            ("an invalid grant", "grants", scope([grant(permissions={"secrets": "read"})]), None),
-            ("no grants", "grant", scope(), None),
+            ("an invalid grant", "invalid_grants", scope([grant(permissions={"secrets": "read"})]), None),
+            ("no grants", "not_granted", scope(), None),
         ]:
             with self.subTest(name):
                 self.commit(raw, signer=signer)
-                self.denied(reason)
+                self.refused(reason)
         self.commit(scope([grant()]))
         del self.hub.signers["other/infra-state"]
-        self.denied("signers")
+        self.refused("signers")
 
     def test_every_claim_must_match_the_grant_exactly(self):
         for name, claims in {
@@ -574,15 +591,14 @@ class GithubTokenTests(SignedTests):
             "another runner environment": {"runner_environment": "self-hosted"},
         }.items():
             with self.subTest(name):
-                self.denied("grant", **claims)
+                self.refused("not_granted", **claims)
         self.assertEqual(self.request(event_name="workflow_dispatch"), {"token": "ghs_minted"})
 
-    def test_an_upstream_failure_is_not_reported_as_a_denial(self):
+    def test_an_upstream_failure_is_not_reported_as_a_refusal(self):
         self.hub.failure = Denied(502, "upstream")
         with self.assertRaises(Denied) as denied:
             self.request()
         self.assertEqual((denied.exception.status, denied.exception.category), (502, "upstream"))
-        self.assertNotIn("reason", self.context)
 
     def test_the_answer_and_the_log_carry_the_category_and_ids_and_never_a_token(self):
         def call(body):
@@ -617,5 +633,5 @@ class GithubTokenTests(SignedTests):
         self.assertNotIn("ghs_minted", log)
         self.assertNotIn("raw.jwt.value", log)
         status, result, log = call({"repository": "other/shared", "permissions": {"packages": "read"}})
-        self.assertEqual((status, result), ("403 Forbidden", {"error": "denied"}))
-        self.assertEqual((json.loads(log)["reason"], json.loads(log)["error"]), ("grant", "denied"))
+        self.assertEqual((status, result), ("403 Forbidden", {"error": "not_granted"}))
+        self.assertEqual((json.loads(log)["error"], json.loads(log)["target_repository_id"]), ("not_granted", "789"))

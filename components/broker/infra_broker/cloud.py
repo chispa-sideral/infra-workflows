@@ -140,7 +140,10 @@ class Cloud:
             assertion,
             {"permissions": permissions} | selection,
         )
-        if status in {403, 404, 422}:
+        if status == 422:
+            # The installation was just found by this repository, so what it lacks is a permission.
+            raise Denied(403, "app_permission")
+        if status in {403, 404}:
             raise Denied(403, "installation")
         token, granted, repositories = grant.get("token"), grant.get("permissions"), grant.get("repositories")
         upstream(status == 201 and isinstance(token, str) and token and isinstance(granted, dict))
