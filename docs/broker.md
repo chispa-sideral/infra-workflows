@@ -247,14 +247,27 @@ signer ever signed, remove the signer from `config/allowed_signers`.
 
 ### Refusals and token lifetime
 
-A refusal that depends only on the request or the caller is named: `body`,
-`claims`, `tenant`, `workflow`, `pull_request`. Every refusal that is a fact
-about the target answers `403 denied` (unknown organization, App not
-installed, state repository, no scope, unverified signature, no matching
-grant), so the caller is not told which. The service log carries the fixed
-reason as `reason`, with the verified `target_owner_id` and
-`target_repository_id` and the requested permissions. A GitHub or Cloud KMS
-call that fails answers `502`.
+Every refusal names its category, whether it depends on the request or the
+caller (`body`, `claims`, `tenant`, `workflow`, `pull_request`) or is a fact
+about the target. [Usage](usage.md#access-to-another-repository) lists the
+categories and what fixes each. The answer holds the fixed category alone, never
+a file's content or GitHub's own text.
+
+This tells a job more than whether it was granted. The grant is checked last,
+so any job of a tenant can learn, for a repository it names, whether the broker
+serves its owner, whether an App can read it, whether it is a state repository
+and whether it has a valid signed scope. That is accepted so that a refusal can
+be acted on; it releases nothing.
+
+GitHub's status alone separates the two App refusals. The broker looks up the
+installation by the repository's name first, so a `422` to the token request
+that follows means a permission the installation does not have
+(`app_permission`); a `404` to either, or a `403` to the token request, means a
+missing or suspended installation (`installation`).
+
+The service log carries the category as `error`, with the requested permissions
+and, once GitHub has confirmed the target, its `target_owner_id` and
+`target_repository_id`. A GitHub or Cloud KMS call that fails answers `502`.
 
 The returned token lives for up to one hour. The action revokes it when the
 job ends, as a best effort: a runner that is lost or killed, or a failed
@@ -307,9 +320,9 @@ expire.
 
 **Refusals.** Besides the categories of any bootstrap: `issuer_settings` means
 the tenant has no settings for a stack's issuer, `provider` that it has no Org
-Provider App, `scope`, `context` and `signature` that the signed scope is not
-one this job can use, and `key` that the wrapped secret is not for this tenant,
-issuer or target. Other categories come from the issuer.
+Provider App, `scope`, `context`, `signature` and `invalid_grants` that the
+signed scope is not one this job can use, and `key` that the wrapped secret is
+not for this tenant, issuer or target. Other categories come from the issuer.
 
 ### Runtime keys
 
@@ -701,8 +714,8 @@ the tests cannot:
   `/v1/state-reader`;
 - a job that calls `github-token` for a test repository whose signed scope
   grants it checks that repository out, a job the scope does not name is
-  answered `403 denied`, and the token no longer works after the job, so the
-  token's `ref`, `event_name`, `workflow_ref` and `runner_environment` arrive
+  answered `403 not_granted`, and the token no longer works after the job, so
+  the token's `ref`, `event_name`, `workflow_ref` and `runner_environment` arrive
   in the form the grant is matched against and the `node24` post step revokes;
 - for a tenant with an `odoo` issuer and a test repository with an `odoo` stack: the
   broker reaches Odoo over public HTTPS from Cloud Run, a pull request run and a

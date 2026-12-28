@@ -830,11 +830,11 @@ class GithubTokenActionTests(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""))
         self.assertEqual(self.world.revoked, [("DELETE", "/installation/token", "Bearer " + token)])
 
-    def test_a_job_the_scope_does_not_grant_is_told_only_that_it_was_denied(self):
+    def test_a_job_the_scope_does_not_grant_is_told_so(self):
         self.release_job(event_name="workflow_dispatch")
         run, state, output = self.action("main")
         self.assertEqual(run.returncode, 1)
-        self.assertEqual(run.stdout.splitlines()[-1], "::error::GitHub token request failed (HTTP 403: denied)")
+        self.assertEqual(run.stdout.splitlines()[-1], "::error::GitHub token request failed (HTTP 403: not_granted)")
         self.assertEqual((state, output), ("", ""))
 
 

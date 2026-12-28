@@ -297,7 +297,7 @@ def document(raw, expected):
     need(
         "grants" not in header
         or (isinstance(declared, list) and 1 <= len(declared) <= 32 and all(valid_grant(grant) for grant in declared)),
-        "grants",
+        "invalid_grants",
     )
     return header
 

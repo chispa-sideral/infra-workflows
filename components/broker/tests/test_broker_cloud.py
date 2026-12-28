@@ -135,6 +135,22 @@ class CloudTests(unittest.TestCase):
                     grant, installation=installation, permissions=permissions, repository_id="123", owner_id="456"
                 )
 
+    def test_a_missing_permission_is_told_apart_from_a_missing_installation(self):
+        installation = ("GET", cloud.GITHUB + "repos/tenant/project/installation")
+        mint = ("POST", cloud.GITHUB + "app/installations/7/access_tokens")
+        self.mint({"token": "t", "permissions": {}, "repositories": [{"id": 123}]}, permissions={}, repository_id="123")
+        for name, call, status, refusal in [
+            ("permission not granted to the installation", mint, 422, (403, "app_permission")),
+            ("suspended installation", mint, 403, (403, "installation")),
+            ("installation just removed", mint, 404, (403, "installation")),
+            ("GitHub failure", mint, 500, (502, "upstream")),
+            ("not installed", installation, 404, (403, "installation")),
+        ]:
+            self.answers[call] = (status, {"message": "text of GitHub's answer"})
+            with self.subTest(name), self.assertRaises(Denied) as denied:
+                self.cloud.installation_token(APP, "tenant/project", {"contents": "read"}, repository_id="123")
+            self.assertEqual((denied.exception.status, denied.exception.category), refusal)
+
     def tree(self, config_entries, *, truncated=False):
         base = cloud.GITHUB + "repos/tenant/infra-state/git/"
         self.answers[("GET", base + "ref/heads/main")] = (

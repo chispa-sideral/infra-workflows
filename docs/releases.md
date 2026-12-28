@@ -1,5 +1,24 @@
 # Releases and migration
 
+## broker-v0.3.1 — refusals of `github-token` say why
+
+A broker image only: the operator deploys it, `v2` does not move and no caller
+changes anything.
+
+- **Named refusals:** `/v1/github-token` answers `403` with the category of the
+  refusal instead of `denied`, so the
+  [`github-token`](usage.md#access-to-another-repository) action's error says
+  what to fix, such as `installation`, `app_permission`, `signature` or
+  `not_granted`. What is refused is unchanged. A job that holds no grant can now
+  tell [which fact about the target](broker.md#refusals-and-token-lifetime)
+  refused it.
+- **Renamed categories:** a missing App permission is `app_permission`, no longer
+  `installation`, and an invalid `grants` field is `invalid_grants`, no longer
+  `grants`, on every endpoint.
+- **Log field:** the service log no longer has `reason`; `error` holds the
+  category. Change any log filter or alert that reads `reason` or
+  `error = denied`.
+
 ## v2.2.0 — `workflows: write` grants, kept Ansible collections, hardened review gates
 
 No caller changes anything. A tenant that set `tailscale.audience` to one of the

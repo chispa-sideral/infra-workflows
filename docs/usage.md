@@ -287,13 +287,30 @@ permissions, masked in the log. The action's post step revokes it when the job
 ends, as a best effort; a token that is not revoked expires within an hour of
 its issue. Call the action once per repository.
 
-A request the other repository did not grant fails with
-`GitHub token request failed (HTTP 403: denied)`. The broker does not tell the
-caller why; its operator's log does. Check, in order: the grant's IDs, `refs`,
-`events`, `workflows` and `runner_environment` against the job; that the
-signed scope with the grant is on the other repository's admitted branch; and
-that its tenant's Org Provider App is installed on it with the permission.
-A job of `infra.yml` cannot use this action.
+A refused request fails with `GitHub token request failed (HTTP 403: CATEGORY)`.
+The category says what to fix. The target is the repository the job asked for,
+and its tenant is the one that serves the target's owner.
+
+| Category | Meaning | Fix |
+| --- | --- | --- |
+| `not_granted` | No single grant of the target covers this job and every permission it requested. | Compare the grant's IDs, `refs`, `events`, `workflows`, `runner_environment` and `permissions` with the job. |
+| `invalid_grants` | The `grants` field of the target's signed scope breaks [its rules](#grants-to-other-repositories). | Correct the field and sign the scope again. |
+| `scope` | `infra/scope.md` or `infra/scope.md.sig` is missing from the target's default or admitted branch, is not an ordinary file of at most 16384 bytes, or is not a valid [scope](#signed-scope). | Merge a valid signed scope to that branch. |
+| `signature` | No signer the target's tenant admits signed exactly this scope. | Sign it with an admitted key, or have the tenant administrator add the signer. |
+| `context` | The signed scope names another repository, ID, owner or branch than the one it was read from. | Correct those fields, for example after a rename, and sign again. |
+| `installation` | The tenant's Org Provider App is not installed on the target, or the installation is suspended. | Add the target to the App's installation. |
+| `app_permission` | The App is installed on the target, but without `Contents: Read` or a permission the job requested. | Give the App the permission and approve it on the installation. |
+| `state_repository` | The target is a tenant's state repository, which is never released. | None. |
+| `target` | The broker serves no single tenant for the target's owner, or GitHub's answers about the target do not agree. | Check the `repository` input; otherwise ask the broker's operator. |
+| `provider` | The target's tenant has no Org Provider App in the broker's configuration. | Ask the broker's operator. |
+| `state_app` | A State App of the target's owner cannot read its state repository. | Ask the target's tenant administrator. |
+| `signers` | `config/allowed_signers` in the tenant's state repository is missing or invalid. | Ask the target's tenant administrator. |
+| `pull_request` | The job requested a `write` in a run a pull request controls. | Request it from another event. |
+| `workflow` | The job belongs to `infra.yml`, which cannot use this action. | Use a job of your own workflow. |
+| `tenant` | The broker does not serve the calling repository's owner. | Ask the broker's operator. |
+
+The first reason found is reported, so fixing one can reveal another. A broker
+older than `broker-v0.3.1` answers `denied` for every reason about the target.
 
 ## Workflow interface
 
