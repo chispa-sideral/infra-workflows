@@ -281,6 +281,73 @@ during the command. Even within the 20-minute command timeout, a provider
 that first exchanges the token late or needs another exchange can fail.
 Use native OIDC when the provider needs to request fresh tokens itself.
 
+### Tailscale provider logins
+
+A consumer that manages Tailscale credentials from `infra/`, such as the OAuth
+client of a Kubernetes operator, needs a `tailscale/tailscale` login. This is
+not [the identity that joins jobs to the tailnet](#the-federated-identity), and
+the login alone does not need `tailscale: true`: the provider calls Tailscale's
+public API.
+
+Use two federated identities for the issuer
+`https://token.actions.githubusercontent.com`, one per phase:
+
+| | Preview | Apply |
+| --- | --- | --- |
+| End of the subject | `:environment:machines-planner` | `:environment:machines-executor` |
+| To manage OAuth clients | `oauth_keys:read` | `oauth_keys` |
+| To manage federated identities, including these two | `federated_keys:read` | `federated_keys` |
+| To give a client `devices:core` or `auth_keys` | nothing more | the same scopes, and a tag |
+
+- **Subject and claims:** name the one consumer repository in the subject, in
+  the `sub` format that repository uses, and add the three claim rules of
+  [the joining identity](#the-federated-identity).
+- **Tag:** give the apply identity the narrowest tag that covers the tags its
+  clients need: that tag itself, or one that owns it in the tailnet policy. A
+  tag that owns many others lets the consumer enroll devices under all of them.
+- **Preview must read every kind of key the root manages.** When Tailscale
+  answers `404` for a key, the provider treats it as deleted and plans a new
+  one, so each apply can create another long-lived client. After the first
+  apply, check that a second preview shows no change before anything else is
+  applied.
+
+The provider accepts `file:` values, so give it a
+[token file](#github-oidc-token-files). Each phase file holds its own
+identity's client ID:
+
+```json
+{
+  "tailscale/tailscale": {
+    "audience": "api.tailscale.com/EXAMPLE_CLIENT_ID",
+    "token_file": "TAILSCALE_ID_TOKEN_FILE",
+    "oidc": {
+      "TAILSCALE_OAUTH_CLIENT_ID": "EXAMPLE_CLIENT_ID",
+      "TAILSCALE_IDENTITY_TOKEN": "file:${TAILSCALE_ID_TOKEN_FILE}"
+    }
+  }
+}
+```
+
+#### Create the first login
+
+The consumer owns its identities, but its pipeline cannot log in to create the
+first pair. Break that loop once:
+
+1. The operator creates both identities with a Tailscale API access token that
+   expires in one day, then revokes the token. Do not pass it to the pipeline:
+   preview and apply would both receive a full-access token.
+2. The operator adds both logins to the phase files, as
+   [a config change](#change-config-on-a-running-tenant).
+3. The consumer declares both as `tailscale_federated_identity` in `infra/`,
+   with `import {}` blocks whose `id` is the client ID. Its signed scope must
+   authorize the import and should forbid replacing or destroying them: a
+   replaced identity has a new client ID, which the phase files do not hold, so
+   the consumer is locked out.
+
+From then on the identities change through the consumer's PRs. An apply
+identity with `federated_keys` can change its own access, so the signed scope
+and the two gates are what limit it.
+
 ### Odoo job keys
 
 A repository with an `odoo` [stack](usage.md#the-odoo-user-of-a-stack) needs no
@@ -576,9 +643,14 @@ App cannot write there.
 - **A new encrypted file** needs only the public recipients in `.sops.yaml`:
   write the JSON, then `sops --encrypt --in-place config/<name>.sops.json`.
 - **Editing an existing file or changing the recipient list** needs a private
-  identity that is already a recipient. The config identity is released only
-  to jobs, so the tenant administrator runs the `sops` step where the off-host
-  recovery key is held:
+  identity that is already a recipient. The broker releases the config identity
+  only to jobs. An operator who may decrypt with the tenant's KMS key can, with
+  the tenant administrator's approval, unwrap the `config` entry of
+  `config/keys.json` with the same
+  [additional authenticated data](broker.md#tenant-key-registry) and pass its
+  `age_key` to `sops` as `SOPS_AGE_KEY` in that process only, never on disk or
+  in output. Otherwise the tenant administrator runs the `sops` step where the
+  off-host recovery key is held, for example to change recipients:
   ```sh
   for f in config/*.sops.json; do sops updatekeys --yes "$f"; done
   ```
