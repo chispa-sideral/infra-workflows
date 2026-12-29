@@ -90,9 +90,10 @@ identity, as in an organization.
 ## 3. Populate `config/` on `main`
 
 Create `.sops.yaml` on `main` targeting the public recipient of the tenant's
-config identity and the off-host `recovery_recipient`. The config identity
-exists in the clear only inside a job, so the recovery identity is how an
-administrator edits these files with `sops` and reads tenant data
+config identity and the off-host `recovery_recipient`. The broker releases the
+config identity only to jobs, so an administrator edits these files with the
+recovery identity or [an approved KMS unwrap](#change-config-on-a-running-tenant).
+The recovery identity also reads tenant data
 [without the broker](broker.md#break-glass-recovery):
 
 | File | Required | Purpose |
@@ -289,6 +290,11 @@ not [the identity that joins jobs to the tailnet](#the-federated-identity), and
 the login alone does not need `tailscale: true`: the provider calls Tailscale's
 public API.
 
+**One consumer per tenant:** a phase file holds one login per provider address,
+shared by the whole tenant, and the identities below admit one repository.
+Before adding this login, check that neither file already has a
+`tailscale/tailscale` entry: replacing it locks out the consumer that uses it.
+
 Use two federated identities for the issuer
 `https://token.actions.githubusercontent.com`, one per phase:
 
@@ -335,7 +341,8 @@ first pair. Break that loop once:
 
 1. The operator creates both identities with a Tailscale API access token that
    expires in one day, then revokes the token. Do not pass it to the pipeline:
-   preview and apply would both receive a full-access token.
+   it carries all of the operator's own permissions, and so would every phase
+   that receives it.
 2. The operator adds both logins to the phase files, as
    [a config change](#change-config-on-a-running-tenant).
 3. The consumer declares both as `tailscale_federated_identity` in `infra/`,
@@ -654,7 +661,7 @@ App cannot write there.
   ```sh
   for f in config/*.sops.json; do sops updatekeys --yes "$f"; done
   ```
-  A tenant without a recovery recipient recreates each file from the original
+  When neither identity is available, recreate each file from the original
   secret values instead.
 - **Removing a recipient:** `sops updatekeys` alone retains the existing data
   encryption key, so rotate the data key (`sops rotate --in-place <file>`)
