@@ -214,33 +214,41 @@ to write, and the apply account must be refused outside the unit.
 
 By default, the broker grants only `Secrets`, `Environments`, and
 `Administration` (`read` in `plans-preview`, `write` in `apply`) when minting
-an `integrations/github` token. Tenants whose consumers manage GitHub Pages
-(`github_repository_pages`) can opt in to additional repository permissions in
-`config/settings.json`:
+an `integrations/github` token. Tenants can opt in to additional repository
+permissions in `config/settings.json`, by name and without a level:
 
 ```json
 {
   "github_provider": {
-    "permissions": ["pages"]
+    "permissions": ["actions", "pages"]
   }
 }
 ```
 
-- **Allowed values:** currently `"pages"` only. Any unknown or duplicate value
-  fails closed during config validation.
-- **Access level:** every enabled optional permission inherits the job's access
-  level (`read` in `plans-preview`, `write` in `apply`), never `write` in
-  preview.
+| Value | Needed for | `plans-preview` | `apply` | Org Provider App permission |
+| --- | --- | --- | --- | --- |
+| `"actions"` | Refreshing a `github_repository_environment` of a private repository, which otherwise fails with `403 Resource not accessible by integration` | `read` | `read` | `Actions: Read` |
+| `"pages"` | `github_repository_pages` | `read` | `write` | `Pages: Read & Write` |
+
+- **Allowed values:** only those in the table. The broker and the workflow each
+  refuse an unknown or duplicate value, so the job fails.
+- **`actions` is read-only:** no job ever receives `actions: write`, which
+  could dispatch, rerun and cancel workflows, even if the App has it. Grant the
+  App `Actions: Read` only. Read access covers the repository's workflow runs,
+  logs and artifacts.
 - **Tenant-wide scope and prerequisites:** opt-in permissions apply to every
   ordinary consumer using `integrations/github` in the tenant, including
-  consumers that do not manage Pages. Grant and approve `Pages` (Read & Write)
-  on the tenant's Org Provider App installation before adding `"pages"` to
-  `config/settings.json`; otherwise GitHub rejects token minting and the job
-  fails at bootstrap.
-- **Rollout compatibility:** older workflow releases reject unknown fields in
-  `config/settings.json` even when provider login is skipped. Upgrade every
-  workflow sharing that `config/settings.json` (including self-managed state
-  repositories) before adding `github_provider`.
+  consumers that do not need them. Grant the permission in the table to the
+  tenant's Org Provider App and approve it on the installation before adding
+  the value to `config/settings.json`; otherwise GitHub rejects token minting
+  and the job fails at bootstrap with `app_permission`.
+- **Rollout compatibility:** a workflow release that does not know
+  `github_provider` or one of its values fails every job of its callers, even
+  when provider login is skipped. Before adding one, move every caller sharing
+  that `config/settings.json` (including self-managed state repositories) to a
+  release that accepts it. No `v1` release accepts `"actions"`, so callers on
+  `@v1` or `@stable` move to `@v2` first. For `"actions"`, follow
+  [the rollout order](releases.md#opt-in-to-actions).
 
 ### GitHub OIDC token files
 

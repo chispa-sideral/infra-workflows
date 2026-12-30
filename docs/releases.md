@@ -1,5 +1,40 @@
 # Releases and migration
 
+## v2.3.0 and broker-v0.4.0 — opt-in read-only `actions` for the GitHub provider
+
+No caller changes anything, and a tenant that does not opt in keeps the same
+GitHub provider token.
+
+- **Environments of private repositories:** GitHub requires `actions: read` to
+  read a `github_repository_environment` of a private repository, so previews
+  after the first apply failed with `403 Resource not accessible by
+  integration`. A tenant can now list `"actions"` in
+  [`github_provider.permissions`](bootstrap.md#github-provider-optional-permissions).
+  The token then carries `actions: read` in `plans-preview` and in `apply`,
+  never `write`.
+- **Broker validation:** the broker refuses a malformed `github_provider` block,
+  or an unknown or duplicate permission in it, with `settings`. It used to
+  ignore unknown and duplicate names. The workflow already refused all of these,
+  so no working tenant is affected.
+
+### Opt in to `actions`
+
+Follow this order. The setting applies to every consumer in the tenant that uses
+`integrations/github`:
+
+1. **The operator deploys `broker-v0.4.0`.** An older broker ignores `"actions"`,
+   so the refresh keeps failing with `403`.
+2. **`v2` moves to this release, and every caller in the tenant uses it**,
+   self-managed state repositories included. An earlier release refuses the
+   value and fails every job of its callers. No `v1` release accepts it, so
+   callers on `@v1` or `@stable` move to `@v2` first.
+3. **The tenant administrator gives the Org Provider App** `Actions: Read`, not
+   `Read & Write`, and approves the change on the installation. Without it,
+   GitHub refuses the token and every job that asks for one fails at bootstrap
+   with `app_permission`.
+4. **The tenant administrator adds `"actions"`** to
+   `github_provider.permissions` in `config/settings.json`.
+
 ## broker-v0.3.1 — refusals of `github-token` say why
 
 A broker image only: the operator deploys it, `v2` does not move and no caller

@@ -8,9 +8,9 @@ what each request must look like is asserted in the components' own tests, not a
 
 The `github-token` action is a client too: its own code runs in `node` and its requests reach the
 same broker through a loopback relay. The Odoo action the broker calls ships as a stateman module:
-its own Python runs here against a small stand-in for Odoo's `env`. Two more things both sides must
-agree on are held here: the verdict on a signed scope document, and the broker locations a release
-trusts.
+its own Python runs here against a small stand-in for Odoo's `env`. Three more things both sides must
+agree on are held here: the verdict on a signed scope document, the broker locations a release
+trusts, and the GitHub provider permissions a tenant can opt in to.
 """
 
 import base64
@@ -43,7 +43,7 @@ import yaml
 
 from infra_broker import auth, cloud, grants, service
 from infra_broker.issuers import odoo
-from infra_workflow import broker_client, issued as issued_logins, providers, runtime, signed_scope
+from infra_workflow import broker_client, config, issued as issued_logins, providers, runtime, signed_scope
 from infra_workflow.contracts import Rejected
 
 prepare = import_module("jobs.github-provider.scripts.prepare")
@@ -845,6 +845,9 @@ class SharedRuleTests(unittest.TestCase):
         script = "import(process.argv[1]).then((action) => console.log(JSON.stringify([...action.TRUSTED_BROKERS])))"
         listed = subprocess.check_output(["node", "-e", script, (ACTION / "lib.mjs").as_uri()], text=True, timeout=60)
         self.assertEqual(frozenset(json.loads(listed)), RELEASE_TRUST)
+
+    def test_the_broker_and_the_workflow_accept_the_same_optional_provider_permissions(self):
+        self.assertEqual(service.OPTIONAL_PROVIDER_PERMISSIONS.keys(), config.OPTIONAL_GITHUB_PROVIDER_PERMISSIONS)
 
     def test_the_broker_and_the_workflow_reach_the_same_verdict_on_a_scope_document(self):
         self.assertEqual(grants.FIELDS, signed_scope.FIELDS)

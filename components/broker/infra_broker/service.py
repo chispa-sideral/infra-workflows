@@ -40,7 +40,8 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 PLANNER, EXECUTOR = "machines-planner", "machines-executor"
 MANAGED_EVENTS = {"push", "workflow_dispatch", "schedule", "pull_request"}
 PROVIDER_PERMISSIONS = ("secrets", "environments", "administration")
-OPTIONAL_PROVIDER_PERMISSIONS = {"pages"}
+# Each opt-in and the highest level any job receives. `actions: write` could dispatch, rerun and cancel workflows.
+OPTIONAL_PROVIDER_PERMISSIONS = {"actions": "read", "pages": "write"}
 PULL_REQUEST_EVENTS = {"pull_request", "pull_request_target"}
 GRANT_CLAIMS = ("ref", "event_name", "workflow_ref", "runner_environment")
 
@@ -242,11 +243,13 @@ class Broker:
         settings = json_object(files["settings.json"]) if "settings.json" in files else {}
         allow(settings is not None, "settings")
         provider = settings.get("github_provider", {})
-        requested = provider.get("permissions", []) if isinstance(provider, dict) else None
-        if not isinstance(requested, list) or not all(isinstance(name, str) for name in requested):
-            raise Denied(403, "settings")
-        names = [*PROVIDER_PERMISSIONS, *sorted(OPTIONAL_PROVIDER_PERMISSIONS.intersection(requested))]
-        return dict.fromkeys(names, level)
+        allow(isinstance(provider, dict) and set(provider) <= {"permissions"}, "settings")
+        requested = provider.get("permissions", [])
+        allow(isinstance(requested, list) and all(isinstance(name, str) for name in requested), "settings")
+        allow(len(set(requested)) == len(requested), "settings")
+        allow(set(requested) <= OPTIONAL_PROVIDER_PERMISSIONS.keys(), "settings")
+        optional = {name: level if OPTIONAL_PROVIDER_PERMISSIONS[name] == "write" else "read" for name in requested}
+        return dict.fromkeys(PROVIDER_PERMISSIONS, level) | optional
 
     def _own_token(self, claims, tenant, permissions):
         """A Provider App token for the calling repository alone."""

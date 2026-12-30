@@ -349,8 +349,9 @@ OpenTofu providers a consumer uses. Providers of an `opentofu` stack fall into t
   `integrations/github`: the broker mints a short-lived token of the tenant's
   Org Provider App for the calling repository alone (`Secrets`, `Environments`,
   `Administration`, plus any tenant opt-in permissions from
-  `github_provider.permissions` in `config/settings.json` such as `Pages`: read
-  in preview, write in apply), with no fallback to the State App.
+  [`github_provider.permissions`](bootstrap.md#github-provider-optional-permissions)
+  in `config/settings.json`: read in preview, write in apply, except `Actions`,
+  which stays read in both), with no fallback to the State App.
 - **Consumer-repo level:** any lockfile provider other than
   `integrations/github` that is absent from `config/providers-*.sops.json` is
   skipped without error. Consumers can use keyless/utility providers directly
