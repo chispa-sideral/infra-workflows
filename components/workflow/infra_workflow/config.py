@@ -15,7 +15,7 @@ from .signed_scope import MODEL_PATTERN, REVIEWER_ADAPTERS, parse_reviewers, par
 DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
 SHARED_REVIEWERS = ("claude/claude-sonnet-5-6:medium", "codex/gpt-6.3-astra:medium")
 REVIEWER_AUTH_MODES = {"none"}
-OPTIONAL_GITHUB_PROVIDER_PERMISSIONS = frozenset({"pages"})
+OPTIONAL_GITHUB_PROVIDER_PERMISSIONS = frozenset({"actions", "pages"})
 SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale", "github_provider"}
 
 
