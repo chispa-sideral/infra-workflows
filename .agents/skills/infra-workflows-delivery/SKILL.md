@@ -1,6 +1,6 @@
 ---
 name: infra-workflows-delivery
-description: Deliver infra-workflows work. Repository changes follow docs/README.md; this skill adds how to make an authorized change in a tenant's infra-state repository from this project (shared provider logins, signers, settings, SOPS recipients, consumer onboarding, a new organization's bootstrap), since a tenant state repository has no project of its own. Taking the request in uses infra-workflows-capture.
+description: Deliver infra-workflows work. Repository changes follow docs/README.md; this skill adds how to make an authorized change in a tenant's infra-state repository from this project (tenant-level provider logins, signers, settings, SOPS recipients, consumer onboarding, a new organization's bootstrap), since a tenant state repository has no project of its own, and the rule against imperative cloud changes. Taking the request in uses infra-workflows-capture.
 ---
 
 # Deliver infra-workflows work
@@ -22,12 +22,61 @@ The owner's request in this project, for the named change in the named state
 repository. [infra-workflows-capture](../infra-workflows-capture/SKILL.md) holds
 a request from another project's agent until then. The authorization covers
 that state repository only: not the consumer's repository, its secrets or
-variables, and not another tenant.
+variables, not its cloud resources, IAM or workload federation, and not another
+tenant. Those cloud resources
+[belong to the consumer](../../../docs/intent.md#the-consumer-side) and change
+only through its own `infra/`. If the work turns out to need such a change, stop
+and return that part to the requester; do not bring it into the state
+repository.
 
 A state repository's own `infra/` root is different: it changes through a PR
 in that repository and the two gates, as
 [self-managed `infra/`](../../../docs/bootstrap.md#self-managed-infra-in-state-repo)
 describes.
+
+## No imperative cloud changes
+
+Never change infrastructure with a cloud CLI (`gcloud`, `az`, `aws` and the
+like), a raw API call or a web console. A declarative path that is missing,
+blocked or slower is a reason to stop and report, not to fall back. Read-only
+inspection, and encrypting a value with a KMS key, change no infrastructure. The
+only exceptions are the approved ones below.
+
+**Approval of a result is not approval of a command.** When the owner approves
+what a consumer or a tenant should end up with, that does not authorize an
+imperative change to live cloud IAM or workload federation.
+
+Imperative operations are allowed only on these tenant-side surfaces, never on a
+consumer's infrastructure:
+
+- commits to `config/*` and `.sops.yaml` in `<org>/infra-state`;
+- GitHub App creation, permissions, installation and key custody;
+- the manual steps for the broker, its KMS keys and its issuers in
+  [token broker](../../../docs/broker.md) and
+  [Odoo job keys](../../../docs/bootstrap.md#odoo-job-keys);
+- creating a state repository, with its branches and rulesets;
+- the one-time bootstrap of a tenant-level provider login or
+  [tailnet identity](../../../docs/bootstrap.md#the-federated-identity), or of
+  the one that replaces a broken or over-narrowed one, while no declarative path
+  exists;
+- the documented recovery of the broker, keys, state snapshots and Odoo
+  journals.
+
+Being on the list is not enough for an imperative change to cloud
+infrastructure, by command, API call or console. Before making one, send the
+owner:
+
+1. the words "imperative exception", with the exact commands or steps and the
+   account or project they change;
+2. why no declarative path exists;
+3. how the result becomes declared afterwards, normally an `import {}` block in
+   the state repository's
+   [`infra/`](../../../docs/bootstrap.md#self-managed-infra-in-state-repo), or
+   why it cannot be.
+
+Proceed only when the owner approves that exception as such. A command beyond
+those approved needs its own approval. Otherwise stop and report the blocker.
+Name every exception used in the final report, with what is still undeclared.
 
 ## Make the change
 
@@ -54,6 +103,10 @@ What they leave to this project:
   the `sops` step themselves.
 - **Decrypted content:** to confirm a file survived re-encryption, list its
   top-level keys and its recipients. Never print or keep its values.
+- **Scope of a login:** one per provider and phase for the whole tenant, as
+  [provider logins](../../../docs/bootstrap.md#4-provider-logins-and-oidc)
+  describes. Do not lock it to the consumer that asked or cut it down to that
+  consumer's resource types.
 - **Secret values for new logins:** prefer an OIDC
   [token file](../../../docs/bootstrap.md#github-oidc-token-files) profile,
   which stores none and gives OpenTofu one token for one audience. When a

@@ -49,7 +49,9 @@ run time is a separate one; see the
 [example](#example-an-odoo-api-key-for-an-application).
 
 For workload federation, declare the project's workload identity and its
-permissions with the native provider in `infra/`. When the operator configures
+permissions with the native provider in `infra/`. They are
+[the project's own](../intent.md#the-consumer-side), not a request to the tenant.
+When the operator configures
 an `oidc` profile for that provider in the state repository's phase file, the
 provider uses the gated job's GitHub identity to authenticate preview or apply;
 see [Provider logins and OIDC](../bootstrap.md#4-provider-logins-and-oidc).

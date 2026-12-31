@@ -6,8 +6,9 @@ Run ordinary OpenTofu, Ansible for on-premises Active Directory and stateman for
 
 Works out of the box on GitHub-hosted runners (`ubuntu-24.04`) across organizations and personal accounts. For private network access or fixed egress IPs without custom runners, configure optional Tailscale OIDC in `<state-repo>` `config/settings.json` and pass `tailscale: true` to `infra.yml` (or `tailscale-exit-node: true` to join with exit-node routing). Optional custom runners (`runs-on`) remain supported (note that GitHub Actions restricts organization self-hosted runner groups to reusable workflows owned by the same organization).
 
-**Providers and SOPS are cleanly split by ownership:**
-- **Providers:** `infra-workflows` is provider-agnostic. Providers listed in `<state-repo>` `config/providers-{preview,apply}.sops.json` receive shared logins automatically (`infra-state` level); any other provider is skipped without error so consumers can use keyless providers or supply their own logins via `secrets.project-inputs` (consumer repo level). The one exception is `integrations/github`, for which the broker mints a per-repo token of the tenant's Org Provider App.
+**Providers, infrastructure and SOPS are cleanly split by ownership:**
+- **Providers:** `infra-workflows` is provider-agnostic. Providers listed in `<state-repo>` `config/providers-{preview,apply}.sops.json` receive shared logins automatically (`infra-state` level): one read-only preview login and one privileged apply login per provider for the whole tenant. Any other provider is skipped without error so consumers can use keyless providers or supply their own logins via `secrets.project-inputs` (consumer repo level). Two logins come from the broker instead: a per-repo token of the tenant's Org Provider App for `integrations/github`, and a per-job key for each `odoo` stack.
+- **Infrastructure:** each consumer declares all of its own infrastructure in its own `infra/`, including its service accounts, custom IAM roles and workload federation. Its signed scope and the two gates limit what it may change. The state repository holds tenant credentials, configuration and encrypted state, never a consumer's infrastructure. See [who owns what](docs/intent.md#who-owns-what).
 - **SOPS:** `infra-state` SOPS (internal to `infra-workflows`, encrypting `config/*.sops.json` and everything under `state/`) is completely separate from any consumer-repo SOPS (app secrets, `.sops.yaml`, and keys owned by the consumer).
 
 ## Quickstart (agent-friendly)
@@ -53,7 +54,7 @@ Create a private repository (for example, `OWNER/infra-state`) with two branches
    - `config/sentry.sops.json` (optional; `{"dsn": "https://..."}` for failure diagnostics).
 4. Have the broker operator register the tenant (owner ID, state repository, App Client IDs and KMS keys) and set the operator's `INFRA_BROKER` value as an organization variable. It is not a secret: it tells jobs where the broker is, and each workflow release accepts only the values whose digests it lists. A release that lists none runs no managed job; see [publish the broker location](docs/broker.md#publish-the-broker-location). There is no bootstrap secret and no state-reader credential to store.
 
-   `OWNER/infra-state` itself can also carry its own `infra/` root on `main` (omitting `project-age-recipient`, receiving no Org Provider App token, and adopting manually bootstrapped resources with native OpenTofu `import {}` blocks). See [Operator setup](docs/bootstrap.md) for branch rulesets, self-managed state repos, Tailscale OIDC, and custom runners, and [Token broker](docs/broker.md) for deploying and operating the broker.
+   `OWNER/infra-state` itself can also carry its own `infra/` root on `main` for tenant-level resources only (omitting `project-age-recipient`, receiving no Org Provider App token, and adopting manually bootstrapped resources with native OpenTofu `import {}` blocks). See [Operator setup](docs/bootstrap.md) for branch rulesets, self-managed state repos, Tailscale OIDC, and custom runners, and [Token broker](docs/broker.md) for deploying and operating the broker.
 
 ### 2. Onboard a consumer repository
 

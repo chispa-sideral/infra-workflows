@@ -10,9 +10,25 @@ Send infra-workflows two kinds of request, as its
   separate project for a state repository, and do not edit one from a consumer
   project.
 
-Work that belongs to the consumer (its `infra/` root, signed scope, calling
-workflow, project age identity, repository secrets and variables) stays with
-the consumer and is declined here.
+Work that [belongs to the consumer](intent.md#the-consumer-side) stays with the
+consumer and is declined here: its `infra/` root, signed scope, calling
+workflow, project age identity, repository secrets and variables, and every
+cloud resource, service account, custom role, IAM binding or workload identity
+federation of its own.
+
+## Cloud access: what to send and what to do yourself
+
+| You need | Where it goes |
+| --- | --- |
+| A new cloud resource, service account, role, binding or workload federation, or a change to one | Your own `infra/`, within your signed scope, through `infra.yml@v2`. Not a request. |
+| A kind of resource your signed scope does not cover | Your own `infra/scope.md`, signed again. Not a request. |
+| A provider your tenant has no login for, in one phase or both | A tenant state request for a tenant-level login. |
+| A tenant login that is broken: expired, revoked, refusing a repository the tenant has admitted, locked to one repository, or cut down to the resource types of one consumer | A tenant state request to repair it or replace it with a tenant-level one. |
+
+For example, a request to add bucket permissions to a custom role that serves
+one consumer is declined. If the consumer owns that role, it changes the role
+in its own `infra/`. If the role is what limits the tenant's login, the request
+to send is to replace that login, not to add one more permission to it.
 
 ## Where requests go
 
@@ -34,13 +50,15 @@ repository, the config commit, and what remains on the consumer's side.
 
 ## What a tenant state request contains
 
-- The state repository (`<org>/infra-state`) and the consumer repository the
-  change serves.
+- The state repository (`<org>/infra-state`) and the consumer repository that
+  shows the need. A provider login still serves the whole tenant.
 - The operation, in the terms of [operator setup](bootstrap.md): for example
-  add a shared provider login for one phase or both, admit a scope signer,
+  add or replace a tenant-level provider login for one phase or both, admit a
+  scope signer,
   admit a repository to the tenant or rotate its state identity in the
   [key registry](broker.md#tenant-key-registry), change `settings.json`, or
   bootstrap a state repository for a new organization.
+- For a provider login, what is missing or broken about it at tenant level.
 - The public values the operation needs: lowercase `namespace/name` provider
   addresses from the lockfile, variable names, OIDC client IDs and audiences,
   age recipients (`age1...`), SSH public keys.
