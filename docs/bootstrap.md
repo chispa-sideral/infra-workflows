@@ -643,12 +643,13 @@ If its root needs the GitHub provider, pass a repository-exclusive credential
 through its stack's [`project-inputs`](adapters.md#project-exclusive-secret-inputs) and reference the corresponding sensitive
 OpenTofu variable in the provider configuration.
 
-Bind admin OIDC registrations exclusively to the applicable subject,
+A phase file holds one login per provider, so for a provider that consumers also
+use, this root receives the same tenant-wide login they do. Only for a provider
+that no consumer uses, bind the OIDC registration exclusively to the state
+repository's applicable subject,
 `repo:OWNER/<state-repo>:environment:machines-planner` or
 `repo:OWNER/<state-repo>:environment:machines-executor`, alongside the
 `job_workflow_ref` restriction above. Give the planner read-only access.
-These registrations are for the state repository alone. They are not the shared
-logins in the phase files, which every consumer uses.
 
 On `main`, add the `infra/` root and its [signed scope](usage.md#signed-scope).
 To adopt a manually created federation registration or credential, declare its

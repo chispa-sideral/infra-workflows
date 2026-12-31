@@ -14,7 +14,8 @@ Work that [belongs to the consumer](intent.md#the-consumer-side) stays with the
 consumer and is declined here: its `infra/` root, signed scope, calling
 workflow, project age identity, repository secrets and variables, and every
 cloud resource, service account, custom role, IAM binding or workload identity
-federation of its own.
+federation that serves a workload. When several consumers share one, it goes in
+the `infra/` of one of them, never in the state repository.
 
 ## Cloud access: what to send and what to do yourself
 
@@ -25,9 +26,9 @@ federation of its own.
 | A provider your tenant has no login for, in one phase or both | A tenant state request for a tenant-level login. |
 | A tenant login that is broken: expired, revoked, refusing a repository the tenant has admitted, locked to one repository, or cut down to the resource types of one consumer | A tenant state request to repair it or replace it with a tenant-level one. |
 
-For example, a request to add bucket permissions to a custom role that serves
-one consumer is declined. If the consumer owns that role, it changes the role
-in its own `infra/`. If the role is what limits the tenant's login, the request
+For example, a request to add bucket permissions to a consumer's custom
+role is declined. If the role serves its workload, the consumer changes it in
+its own `infra/`. If the role is what limits the tenant's login, the request
 to send is to replace that login, not to add one more permission to it.
 
 ## Where requests go

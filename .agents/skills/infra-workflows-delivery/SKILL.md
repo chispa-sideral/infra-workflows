@@ -1,6 +1,6 @@
 ---
 name: infra-workflows-delivery
-description: Deliver infra-workflows work. Repository changes follow docs/README.md; this skill adds how to make an authorized change in a tenant's infra-state repository from this project (tenant-level provider logins, signers, settings, SOPS recipients, consumer onboarding, a new organization's bootstrap), since a tenant state repository has no project of its own, and the rule against imperative cloud changes. Taking the request in uses infra-workflows-capture.
+description: Deliver infra-workflows work. Repository changes follow docs/README.md; this skill adds how to make an authorized change in a tenant's infra-state repository from this project (tenant-level provider logins, signers, settings, SOPS recipients, consumer onboarding, a new organization's bootstrap), since a tenant state repository has no project of its own, and the rule against imperative infrastructure changes. Taking the request in uses infra-workflows-capture.
 ---
 
 # Deliver infra-workflows work
@@ -22,19 +22,19 @@ The owner's request in this project, for the named change in the named state
 repository. [infra-workflows-capture](../infra-workflows-capture/SKILL.md) holds
 a request from another project's agent until then. The authorization covers
 that state repository only: not the consumer's repository, its secrets or
-variables, not its cloud resources, IAM or workload federation, and not another
-tenant. Those cloud resources
-[belong to the consumer](../../../docs/intent.md#the-consumer-side) and change
-only through its own `infra/`. If the work turns out to need such a change, stop
-and return that part to the requester; do not bring it into the state
-repository.
+variables, and not another tenant. It never covers cloud resources, IAM or
+workload federation that serve a workload, for one consumer or shared by
+several. Those [belong to a consumer](../../../docs/intent.md#the-consumer-side)
+and change only through that consumer's own `infra/`. If the work turns out to
+need such a change, stop and return that part to the requester.
 
-A state repository's own `infra/` root is different: it changes through a PR
-in that repository and the two gates, as
+A state repository's own `infra/` root is different: it declares tenant-level
+resources only, and it changes through a PR in that repository and the two
+gates, as
 [self-managed `infra/`](../../../docs/bootstrap.md#self-managed-infra-in-state-repo)
 describes.
 
-## No imperative cloud changes
+## No imperative infrastructure changes
 
 Never change infrastructure with a cloud CLI (`gcloud`, `az`, `aws` and the
 like), a raw API call or a web console. A declarative path that is missing,
@@ -44,30 +44,33 @@ only exceptions are the approved ones below.
 
 **Approval of a result is not approval of a command.** When the owner approves
 what a consumer or a tenant should end up with, that does not authorize an
-imperative change to live cloud IAM or workload federation.
+imperative change to reach it.
 
-Imperative operations are allowed only on these tenant-side surfaces, never on a
-consumer's infrastructure:
+Imperative operations are allowed only on these tenant-side surfaces, never on
+infrastructure that serves a workload:
 
-- commits to `config/*` and `.sops.yaml` in `<org>/infra-state`;
+- commits to `config/*` and `.sops.yaml` in `<org>/infra-state`, and deleting a
+  [retired stack's](../../../docs/usage.md#stacks) state file from its `state`
+  branch;
 - GitHub App creation, permissions, installation and key custody;
 - the manual steps for the broker, its KMS keys and its issuers in
   [token broker](../../../docs/broker.md) and
   [Odoo job keys](../../../docs/bootstrap.md#odoo-job-keys);
-- creating a state repository, with its branches and rulesets;
+- creating a state repository, its branches and rulesets and the tenant's
+  `INFRA_BROKER` variable, and changing them while nothing declares them;
 - the one-time bootstrap of a tenant-level provider login or
-  [tailnet identity](../../../docs/bootstrap.md#the-federated-identity), or of
-  the one that replaces a broken or over-narrowed one, while no declarative path
-  exists;
+  [tailnet identity](../../../docs/bootstrap.md#the-federated-identity), or the
+  repair or replacement of a broken or over-narrowed one, while no declarative
+  path exists;
 - the documented recovery of the broker, keys, state snapshots and Odoo
   journals.
 
-Being on the list is not enough for an imperative change to cloud
-infrastructure, by command, API call or console. Before making one, send the
-owner:
+Being on the list is not enough for an imperative change to a live system: a
+cloud account, directory, tailnet, GitHub setting or any other provider, by
+command, API call or console. Before making one, send the owner:
 
-1. the words "imperative exception", with the exact commands or steps and the
-   account or project they change;
+1. the words "imperative exception", with the exact commands or steps and what
+   they change;
 2. why no declarative path exists;
 3. how the result becomes declared afterwards, normally an `import {}` block in
    the state repository's
