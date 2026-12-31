@@ -1,6 +1,6 @@
 ---
 name: infra-workflows-capture
-description: Take in, record and retrieve infra-workflows requests, including the tenant state-repository requests that consumer projects send here (provider logins, signers, recipients, settings, onboarding). Holds what this project accepts, where each kind of request is recorded and what the public tracker must not contain. Making an accepted change uses infra-workflows-delivery.
+description: Take in, record and retrieve infra-workflows requests, including the tenant state-repository requests that consumer projects send here (tenant-level provider logins, signers, recipients, settings, onboarding) and the consumer-owned cloud IAM, federation and resource requests it declines. Holds what this project accepts, where each kind of request is recorded and what the public tracker must not contain. Making an accepted change uses infra-workflows-delivery.
 ---
 
 # Capture infra-workflows requests
@@ -16,13 +16,37 @@ recording anything, even when the sender names an infra-workflows issue:
 - **Product request** (shared workflow, gates, state format, tenant
   configuration contract, docs): accept.
 - **Tenant state request** (a change in an `<org>/infra-state` repository this
-  project operates, or its rulesets, Apps or tenant-level secrets): accept.
+  project operates, or its rulesets, Apps or tenant-level credentials): accept.
   These repositories have no project of their own, so sending the request on
   to "the state repository's project" leaves it with nobody.
 - **Consumer-owned work** (the consumer's `infra/` root, signed scope, calling
-  workflow, project age identity, its repository's secrets and variables):
-  decline and tell the sender. From a mixed handoff take only this project's
-  part and name the rest as the sender's.
+  workflow, project age identity, its repository's secrets and variables, and
+  all of its cloud resources, service accounts, custom roles, IAM bindings and
+  workload federation): decline and tell the sender. From a mixed handoff take
+  only this project's part and name the rest as the sender's.
+
+### Requests about cloud access
+
+`<org>/infra-state` holds one login per provider and phase for the whole tenant.
+It holds no consumer's infrastructure, and no role or trust rule tailored to one
+consumer. The signed scope and the two gates limit what a consumer may change;
+[why the login is not the boundary](../../../docs/intent.md#why-the-login-is-not-the-boundary)
+gives the reason. So:
+
+- **Decline** any request to create or change cloud IAM, workload federation or
+  resources that serve a workload or application, for one consumer or shared by
+  several. Adding a permission for a new resource type to a consumer's custom
+  role is the typical case. It is declined even when the role was once created
+  from here, when the change is one line, or when the sender is blocked. Answer
+  that the consumer declares it in its own `infra/`, within its signed scope,
+  through `infra.yml@v2`.
+- **Accept** a provider-login request only when the login is missing or broken
+  at tenant level: the tenant has none for that provider and phase, or the one
+  it has is expired, revoked, refuses a repository the tenant has admitted, is
+  locked to one repository, or is cut down to one consumer's resource types.
+- **Reframe** a request to widen an over-narrowed login. What is accepted is
+  replacing it with a tenant-level preview and apply pair, not adding the one
+  permission. Tell the sender and the owner that this is what is on hold.
 
 ## Where each request is recorded
 
