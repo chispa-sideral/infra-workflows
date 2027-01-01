@@ -15,6 +15,7 @@ prepare = import_module("jobs.github-provider.scripts.prepare")
 
 SOURCE = "a" * 40
 ODOO_STACK = {"adapter": "odoo", "providers": [], "odoo_user": 34}
+CLOUDFLARE_STACK = {"adapter": "opentofu", "providers": ["cloudflare/cloudflare"], "cloudflare": {}}
 
 
 class PrepareTests(unittest.TestCase):
@@ -113,6 +114,10 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(body, {"github_provider": False, "issue": True})
         self.assertEqual(json.loads(outputs["issued"]), issued)
         self.assertNotIn("key-value", outputs["bootstrap"])
+        # The stack's field asks for the login, its provider alone does not.
+        stacks = [["cloudflare/cloudflare"], CLOUDFLARE_STACK, CLOUDFLARE_STACK | {"tenant": "777"}]
+        _, outputs = self.bootstrap_outputs(released, allow_provider="true", stacks=stacks)
+        self.assertEqual(json.loads(outputs["issued"]), issued)
         # A gate asks for nothing, and an older broker never sees the field of a job without such a stack.
         for allow, others in [("false", [ODOO_STACK]), ("true", [[]])]:
             body, outputs = self.bootstrap_outputs(self.grant, allow_provider=allow, stacks=others)
@@ -130,6 +135,7 @@ class PrepareTests(unittest.TestCase):
         env = {"INFRA_STATE_TOKEN": "state", "INFRA_ALLOW_PROVIDER": "true", "INFRA_BROKER": "location"}
         reviewed = {"INFRA_STACKS": json.dumps([ODOO_STACK | {"id": "erp"}])}
         plain = {"INFRA_STACKS": json.dumps([{"id": "default", "adapter": "opentofu", "providers": []}])}
+        foreign = {"INFRA_STACKS": json.dumps([CLOUDFLARE_STACK | {"id": "theirs", "tenant": "777"}])}
         for change, answer, failure in [
             (reviewed, {"revoked": ["odoo", "other"]}, None),
             # The bootstrap handed nothing on; it may still have left a key.
@@ -138,6 +144,10 @@ class PrepareTests(unittest.TestCase):
             # The broker lost the issuer's settings since the bootstrap: nobody asked Odoo.
             (reviewed, {"revoked": []}, "issuer missing"),
             (reviewed, {}, "issuer missing"),
+            (foreign, {"revoked": ["cloudflare", "777/cloudflare"]}, None),
+            (foreign, {"revoked": ["cloudflare"]}, "issuer missing"),
+            # Without a bootstrap that succeeded, the broker may never have got as far as the other tenant.
+            (foreign | {"INFRA_STATE_TOKEN": ""}, {"revoked": []}, None),
             (plain, None, None),
             ({"INFRA_ALLOW_PROVIDER": "false"}, None, None),
         ]:

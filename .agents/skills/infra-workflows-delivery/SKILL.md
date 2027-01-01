@@ -54,8 +54,9 @@ infrastructure that serves a workload:
   branch;
 - GitHub App creation, permissions, installation and key custody;
 - the manual steps for the broker, its KMS keys and its issuers in
-  [token broker](../../../docs/broker.md) and
-  [Odoo job keys](../../../docs/bootstrap.md#odoo-job-keys);
+  [token broker](../../../docs/broker.md),
+  [Odoo job keys](../../../docs/bootstrap.md#odoo-job-keys) and
+  [Cloudflare job tokens](../../../docs/bootstrap.md#cloudflare-job-tokens);
 - creating a state repository, its branches and rulesets and the tenant's
   `INFRA_BROKER` variable, and changing them while nothing declares them;
 - the one-time bootstrap of a tenant-level provider login or

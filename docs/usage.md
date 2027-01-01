@@ -68,10 +68,12 @@ stacks:
 | `path` | Distinct directory of the stack: `infra` or one below it. |
 | `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. An `ansible.microsoft.ad` stack gets only the logins it lists, such as `microsoft/ad`. An `odoo` stack cannot list any. |
 | `odoo_user` | Belongs to the adapter `odoo`, which requires it: the numeric ID of the [Odoo user the stack runs as](#the-odoo-user-of-a-stack). |
+| `tenant` | Optional: the numeric GitHub owner ID, as a string, of [another tenant the stack acts on](#stacks-of-another-tenant). Without it, or with the scope's own `owner_id`, the stack acts on its own tenant. |
 | `runtime_keys` | Optional, belongs to the adapter `odoo`: [lasting API keys for the project's application](#runtime-keys), as a map from a name to the numeric ID of an Odoo user. |
+| `cloudflare` | Optional, belongs to the adapter `opentofu`: the [Cloudflare permissions](#the-cloudflare-permissions-of-a-stack) of the token issued for the stack. |
 
-The first four fields are common to every stack. Any other field belongs to one
-adapter and is refused on a stack of another.
+The first four fields and `tenant` are common to every stack. Any other field
+belongs to one adapter and is refused on a stack of another.
 
 A scope lists 1 to 16 stacks. Only declared directories run: a subdirectory of
 an `opentofu` stack is a module, not a stack, until the scope lists it. See
@@ -132,6 +134,106 @@ directory holds.
 The tenant administrator first sets up
 [Odoo job keys](bootstrap.md#odoo-job-keys), which includes a dedicated
 infra-runner user that stacks can name.
+
+### The Cloudflare permissions of a stack
+
+An `opentofu` stack that uses the `cloudflare/cloudflare` provider can declare
+the permissions it needs. Each of its jobs then gets its own short-lived API
+token instead of the tenant's shared login:
+
+```yaml
+stacks:
+  - id: edge
+    adapter: opentofu
+    path: infra/edge
+    cloudflare:
+      preview:
+        account: [Cloudflare Tunnel Read]
+        zone: [Zone Read, DNS Read]
+      apply:
+        account: [Cloudflare Tunnel Write]
+        zone: [Zone Read, DNS Write]
+      zones: ['<zone ID>']
+```
+
+- **What it does:** the [token broker](broker.md#the-cloudflare-issuer) creates one
+  token per stack for `plans-preview` and another for `apply`, and deletes them
+  when the job ends. The provider reads it from `CLOUDFLARE_API_TOKEN`. Leave
+  `api_token` out of the provider block.
+- **`preview` and `apply`** are both required. Each lists
+  [permission groups](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
+  by the exact name Cloudflare's API uses, which ends in `Read` or `Write` where the
+  dashboard says `Edit`. `account` holds groups for the whole account and `zone`
+  groups for zones; each list has 1 to 32 names.
+- **Every `preview` group must end in ` Read`.** A few groups that only read have
+  another name, and a preview cannot have those.
+- **No group that manages API tokens** is accepted, except to read them.
+- **`zones`** is required as soon as either phase lists a `zone` group, and refused
+  otherwise. It holds 1 to 32 zone IDs, or `['*']` for every zone of the
+  account, also those added later.
+- **The signature is the permission.** Nothing else limits the choice, so list the
+  narrowest groups and zones that work. A changed list needs a new signature.
+- **The provider must be used:** the trust gate refuses the field on a stack
+  whose lockfile, or whose `providers` list, leaves out `cloudflare/cloudflare`.
+- **The shared login is ignored** for such a stack, and only for that provider.
+  A stack without `cloudflare` keeps the
+  [tenant's login](bootstrap.md#4-provider-logins-and-oidc).
+- **Addresses:** the token works only from the tenant's
+  [`request_ip`](bootstrap.md#runner-addresses). On GitHub-hosted runners the
+  caller therefore normally sets `tailscale-exit-node: true`.
+
+The tenant administrator first sets up
+[Cloudflare job tokens](bootstrap.md#cloudflare-job-tokens). A job that gets no
+token fails at bootstrap, and [the issuer's refusals](broker.md#the-cloudflare-issuer)
+say why.
+
+### Stacks of another tenant
+
+A stack can act on another tenant that the same broker serves, such as an
+organization whose Cloudflare account this repository also manages:
+
+```yaml
+stacks:
+  - id: edge
+    adapter: opentofu
+    path: infra/edge
+    cloudflare: {preview: {zone: [DNS Read]}, apply: {zone: [DNS Write]}, zones: ['<zone ID>']}
+  - id: partner-edge
+    adapter: opentofu
+    path: infra/partner-edge
+    providers: [cloudflare/cloudflare]
+    tenant: '789'  # the partner organization's numeric owner ID
+    cloudflare: {preview: {zone: [DNS Read]}, apply: {zone: [DNS Write]}, zones: ['<zone ID>']}
+```
+
+Put each tenant's resources in a stack of its own: a stack has one token, for
+one account, so it needs no provider alias and no extra variable.
+
+**Both tenants sign the same file.** A signer of this repository's tenant signs
+`infra/scope.md` as always. If that key is also in the other tenant's
+`config/allowed_signers`, one signature is enough. Otherwise a signer of the other
+tenant signs the same bytes, and the result goes beside it under that tenant's
+owner ID:
+
+```sh
+cp infra/scope.md /tmp/scope.md
+ssh-keygen -Y sign -f /private/partner-signing-key -n infra-workflows-scope /tmp/scope.md
+cp /tmp/scope.md.sig infra/scope.md.789.sig
+```
+
+Any change to `infra/scope.md` needs every signature again, in the same commit.
+The trust gate checks only this tenant's signature; the broker checks the
+other one when `plans-preview` starts, and refuses with `target_signature`.
+
+- **No credential of this tenant is mixed in.** Such a stack needs a login the
+  broker issues, as with `cloudflare`. It cannot use `integrations/github`, a login
+  from this tenant's provider files or `runtime_keys`. When its lockfile has a
+  provider this tenant has a login for, leave that provider out with `providers`.
+- **What stays here:** the stack's state, both gates, the reviewers and the
+  addresses a token is limited to are this tenant's.
+- **Before a tenant signs** for someone else's repository, its administrator reads
+  [what the second signature means](broker.md#stacks-of-another-tenant). It does not
+  expire, and is withdrawn by removing the signer.
 
 The prose after the frontmatter may be at most 6144 bytes. The trust gate
 refuses a longer one on PR and push runs, and the report gives its size. Only

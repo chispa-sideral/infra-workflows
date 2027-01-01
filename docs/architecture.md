@@ -24,9 +24,11 @@ that one repository when a grant names the calling job. See
 
 Every job except `report` starts by exchanging its GitHub OIDC token at the
 broker for a state-repository token and the age identities it may hold; there
-is no static bootstrap secret. For a stack whose adapter has an issuer module at
-the broker, such as `odoo`, the job also receives a login that exists for that
-stack and job alone.
+is no static bootstrap secret. For a stack that an issuer module at the broker
+serves, such as an `odoo` stack or an `opentofu` stack that declares its Cloudflare
+permissions, the job also receives a login that exists for that stack and job
+alone. Such a stack can act on another tenant of the broker when
+[that tenant signed the scope too](broker.md#stacks-of-another-tenant).
 [Responsibilities and boundaries](broker.md#responsibilities-and-boundaries) of
 the broker say what its core owns, what an issuer module owns and when to add
 one. The Odoo issuer calls a server action that ships as a stateman module in

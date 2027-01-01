@@ -16,7 +16,16 @@ DEFAULT_WORKFLOW_REPOSITORY = "chispa-sideral/infra-workflows"
 SHARED_REVIEWERS = ("claude/claude-sonnet-5-6:medium", "codex/gpt-6.3-astra:medium")
 REVIEWER_AUTH_MODES = {"none"}
 OPTIONAL_GITHUB_PROVIDER_PERMISSIONS = frozenset({"actions", "pages"})
-SETTINGS_FIELDS = {"recovery_recipient", "workflow_repository", "reviewer", "tailscale", "github_provider"}
+SETTINGS_FIELDS = {
+    "recovery_recipient",
+    "workflow_repository",
+    "reviewer",
+    "tailscale",
+    "github_provider",
+    "request_ip",
+}
+# The shortest prefix by IP version: a wider block is no tenant's own egress. The broker holds the same rule.
+REQUEST_IP_PREFIX = {4: 16, 6: 32}
 
 
 def reviewer_pair(entry):
@@ -119,6 +128,33 @@ def parse_github_provider(data):
         seen.add(entry)
         permissions.append(entry)
     return tuple(permissions)
+
+
+def valid_address(value):
+    """A public CIDR block in its one canonical spelling, host addresses included."""
+    try:
+        network = ipaddress.ip_network(value) if isinstance(value, str) else None
+    except ValueError:
+        return False
+    return (
+        network is not None
+        and str(network) == value
+        and network.prefixlen >= REQUEST_IP_PREFIX[network.version]
+        and network.is_global
+        and not network.is_multicast
+    )
+
+
+def check_request_ip(addresses):
+    """Validate the CIDRs the tenant's jobs come from. The broker reads them; the workflow only checks them."""
+    require(
+        isinstance(addresses, list)
+        and 1 <= len(addresses) <= 32
+        and all(valid_address(address) for address in addresses)
+        and len(addresses) == len(set(addresses)),
+        "invalid request_ip in config/settings.json; list distinct public CIDR blocks, "
+        "IPv4 of /16 or longer and IPv6 of /32 or longer, such as ADDRESS/32",
+    )
 
 
 @dataclass(frozen=True)
@@ -346,6 +382,8 @@ def parse_settings(raw):
     default_endpoint = adapters.get(adapter, ReviewerAdapterConfig())
     github_provider_permissions = parse_github_provider(data["github_provider"]) if "github_provider" in data else ()
     tailscale = parse_tailscale(data["tailscale"]) if "tailscale" in data else None
+    if "request_ip" in data:
+        check_request_ip(data["request_ip"])
     return ParsedSettings(
         workflow_repository=workflow_repository,
         recovery_recipient=recovery_recipient,

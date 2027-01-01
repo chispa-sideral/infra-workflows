@@ -61,17 +61,26 @@ class Cloud:
             access = self._access
         return fetch(method, url, {"Authorization": "Bearer " + access} | (headers or {}), body)
 
-    def lease(self, bucket, owner_id, check_run_id):
-        """Create the job's zero-byte lease object; it exists at most once, so a second call is a replay."""
+    def lease(self, bucket, owner_id, check_run_id, content=b""):
+        """Create one of the job's lease objects; each exists at most once, so a second call is a replay."""
         status, _ = self._google(
             "PUT",
             f"{STORAGE}{bucket}/leases/{owner_id}/{check_run_id}",
-            b"",
-            {"x-goog-if-generation-match": "0", "Content-Length": "0"},
+            content,
+            {"x-goog-if-generation-match": "0", "Content-Length": str(len(content))},
         )
         if status == 412:
             raise Denied(409, "replayed")
         upstream(status == 200)
+
+    def leased(self, bucket, owner_id, check_run_id):
+        """The JSON object in a lease object, or None when the job never took it."""
+        status, data = self._google("GET", f"{STORAGE}{bucket}/leases/{owner_id}/{check_run_id}")
+        if status == 404:
+            return None
+        content = json_object(data)
+        upstream(status == 200 and content is not None)
+        return content
 
     def sign(self, key_version, message):
         digest = {"sha256": b64(hashlib.sha256(message).digest())}
@@ -246,8 +255,8 @@ class Cloud:
         upstream(isinstance(head, str) and bool(OBJECT_ID.fullmatch(head)))
         return head
 
-    def committed_scope(self, token, repository, commit):
-        """`infra/scope.md` and its signature in the tree of `commit`.
+    def committed_scope(self, token, repository, commit, names=SCOPE_FILES):
+        """`infra/scope.md` and its signature, or other `names` beside them, in the tree of `commit`.
 
         The checks are the workflow's own for a scope read through the API: untruncated trees of
         unique entries, ordinary bounded blobs, and bytes that hash to the object ID the tree names.
@@ -256,7 +265,7 @@ class Cloud:
         scope(directory is not None and directory.get("mode") == "040000" and directory.get("type") == "tree")
         upstream(isinstance(directory.get("sha"), str) and bool(OBJECT_ID.fullmatch(directory["sha"])))
         entries = self._entries(token, repository, directory["sha"])
-        return tuple(self._blob(token, repository, entries.get(name)) for name in SCOPE_FILES)
+        return tuple(self._blob(token, repository, entries.get(name)) for name in names)
 
     def _entries(self, token, repository, sha):
         status, tree = self._github("GET", f"repos/{repository}/git/trees/{sha}", token, limit=1 << 21)

@@ -88,3 +88,27 @@ class SpecificationTests(unittest.TestCase):
         self.assertEqual([entry["providers"] for entry in spec["stacks"]], [["example/dns"], ["example/app"]])
         with self.assertRaisesRegex(Rejected, "stack app declares providers its source does not use"):
             discover(self.root, [stack("app", "infra/app", providers=["example/dns"])])
+
+    def test_a_stack_with_cloudflare_permissions_must_use_that_provider(self):
+        locked = self.write("infra/.terraform.lock.hcl", 'provider "registry.opentofu.org/cloudflare/cloudflare" {}\n')
+        declared = stack(cloudflare={})
+        self.assertEqual(
+            discover(self.root, [declared])["stacks"], [declared | {"providers": ["cloudflare/cloudflare"]}]
+        )
+        locked.write_text(locked.read_text() + 'provider "registry.opentofu.org/example/dns" {}\n')
+        for providers in (["example/dns"], None):
+            if providers is None:
+                locked.unlink()
+            with self.subTest(providers=providers), self.assertRaisesRegex(Rejected, "not among its providers"):
+                discover(self.root, [declared | ({"providers": providers} if providers else {})])
+
+    def test_a_stack_of_another_tenant_cannot_use_the_callers_github_login(self):
+        self.write(
+            "infra/.terraform.lock.hcl",
+            'provider "registry.opentofu.org/cloudflare/cloudflare" {}\n'
+            'provider "registry.opentofu.org/integrations/github" {}\n',
+        )
+        foreign = stack(cloudflare={}, tenant="777")
+        with self.assertRaisesRegex(Rejected, "cannot use integrations/github"):
+            discover(self.root, [foreign])
+        discover(self.root, [foreign | {"providers": ["cloudflare/cloudflare"]}])

@@ -16,7 +16,7 @@ applied, so a stack that needs another's new outputs gets them on the next run.
 | --- | --- |
 | Structure | The files a stack directory must and must not contain. The trust gate checks them before anything is reviewed or run. |
 | Tool | One pinned tool and its fixed preview, apply and output commands, installed only when a declared stack uses it. |
-| Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. A stack whose adapter has an issuer at the broker also receives [its issued login](#issued-logins). |
+| Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. A stack that an issuer at the broker serves also receives [its issued login](#issued-logins). |
 | State | Optional encrypted state on the state repository's `state` branch. |
 | Outputs | Redacted effects for the scope gate and the report, an encrypted saved plan or, for a tool without one, the encrypted preview record, nonsensitive outputs and, for `opentofu`, [exports](usage.md#exported-sensitive-outputs). |
 
@@ -36,7 +36,7 @@ job's one user. See [credentials and state encryption](machine-custody.md).
 | Required in the stack directory | `*.tf` or `*.tf.json`, also after the last resource is removed; `.terraform.lock.hcl` when it uses providers |
 | Refused in the stack directory | `terraform.tfstate*`, `.terraform/`, `*.tfplan` |
 | Tool | OpenTofu 1.12.5: `init` with a read-only lockfile, `validate`, `plan`, `apply` of the saved plan, `show`, `output` |
-| Providers | Those in the stack's `.terraform.lock.hcl`. A `providers` list on the stack narrows them and cannot add one. |
+| Providers | Those in the stack's `.terraform.lock.hcl`. A `providers` list on the stack narrows them and cannot add one. The broker can issue [the Cloudflare login](#issued-logins). |
 | State | `.enc.tfstate`, sensitive values encrypted |
 
 The root uses the default local backend; the workflow supplies and publishes
@@ -315,17 +315,19 @@ stateman refuses it with `RECOVERY_TARGET` until the tenant administrator
 
 ## Issued logins
 
-For some adapters the [token broker](broker.md#issued-credentials) issues a login
-for each stack and job, and no login is stored anywhere. The adapter owns what is
-particular to it: its own field in the signed scope, and the variables its tool
-reads.
+For some stacks the [token broker](broker.md#issued-credentials) issues a login
+for each stack and job, and the tenant's `config/` stores none. Each kind has its
+own field in the signed scope and the variables its tool reads.
 
 | Adapter | Scope field | Variables |
 | --- | --- | --- |
 | `odoo` | [`odoo_user`](usage.md#the-odoo-user-of-a-stack) | `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_PASSWORD`; the password is the issued API key |
+| `opentofu`, optional | [`cloudflare`](usage.md#the-cloudflare-permissions-of-a-stack) | `CLOUDFLARE_API_TOKEN`; the tenant's own `cloudflare/cloudflare` profile is ignored for the stack |
 
-A stack receives only the login issued for it. A provider profile of such a
-stack that sets one of these variables fails the job.
+A stack receives only the login issued for it. A profile of another provider
+of such a stack that sets one of these variables fails the job. So does a stack of
+[another tenant](usage.md#stacks-of-another-tenant) that would receive any login of
+its own tenant.
 
 An adapter must not write a login into its preview, outputs or resources: those
 become artifacts, and masking covers only logs and failure detail.
@@ -346,7 +348,8 @@ OpenTofu providers a consumer uses. Providers of an `opentofu` stack fall into t
   the gated job's GitHub OIDC token-request variables, so use it only for a
   provider that must request tokens itself. No profile may name the broker's
   audience or the federation audience used to reach it.
-  The one special-cased provider is
+  A stack that declares [`cloudflare`](#issued-logins) gets an issued token
+  instead of the `cloudflare/cloudflare` profile. The one special-cased provider is
   `integrations/github`: the broker mints a short-lived token of the tenant's
   Org Provider App for the calling repository alone (`Secrets`, `Environments`,
   `Administration`, plus any tenant opt-in permissions from

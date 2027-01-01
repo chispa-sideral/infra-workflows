@@ -48,6 +48,13 @@ scope chooses the user, and a user ID is valid for one database only. See
 run time is a separate one; see the
 [example](#example-an-odoo-api-key-for-an-application).
 
+An `opentofu` stack that declares its
+[Cloudflare permissions](../usage.md#the-cloudflare-permissions-of-a-stack) in the
+signed scope has no stored Cloudflare login either: each preview and apply job
+gets its own token, which is deleted when the job ends. An application that calls
+Cloudflare at run time needs another token, which the project's `infra/` cannot
+create with this one.
+
 For workload federation, declare the project's workload identity and its
 permissions with the native provider in `infra/`. They are
 [the project's own](../intent.md#the-consumer-side), not a request to the tenant.

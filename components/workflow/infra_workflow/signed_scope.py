@@ -10,7 +10,8 @@ import tempfile
 import yaml
 
 from .contracts import Rejected, UniqueLoader, digest, require
-from .issued import ISSUED
+from .issued import ISSUED, issuer
+from .providers import GITHUB_PROVIDER
 
 NAMESPACE = "infra-workflows-scope"
 # `environment` is ignored and `infrastructure_path` is always `infra`: every stack lies in that
@@ -28,9 +29,10 @@ STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
-# Fields of every stack. Any other field belongs to the stack's adapter.
+# Fields of every stack. Any other field belongs to the issuer that serves the stack.
 STACK_FIELDS = {"id", "adapter", "path"}
-OPTIONAL_STACK_FIELDS = {"providers"}
+OPTIONAL_STACK_FIELDS = {"providers", "tenant"}
+OWNER_ID = re.compile(r"[1-9][0-9]{0,19}")
 # `grants` lets named jobs of other repositories ask the broker for a token of this one. The
 # workflow only validates the field; the broker reads and enforces it (docs/broker.md).
 GRANT_FIELDS = {
@@ -114,7 +116,29 @@ def parse_exports(raw_exports):
     return exports
 
 
-def parse_stacks(stacks):
+def check_tenant(stack, owner_id):
+    """Hold a stack's `tenant` to its rules, and drop one that names the scope's own.
+
+    A stack that still names a tenant acts on another one. It runs on the login that tenant's issuer
+    gives it, and beside no credential of its own tenant.
+    """
+    if "tenant" not in stack:
+        return
+    require(
+        isinstance(stack["tenant"], str) and bool(OWNER_ID.fullmatch(stack["tenant"])),
+        "invalid scope stack tenant; give the numeric owner ID as a string",
+    )
+    if stack["tenant"] == owner_id:
+        del stack["tenant"]
+        return
+    require(
+        issuer(stack) is not None and "runtime_keys" not in stack and GITHUB_PROVIDER not in stack.get("providers", []),
+        "a stack of another tenant needs a login the broker issues, and no runtime_keys or integrations/github; see "
+        "https://github.com/chispa-sideral/infra-workflows/blob/main/docs/usage.md#stacks-of-another-tenant",
+    )
+
+
+def parse_stacks(stacks, owner_id):
     """Validate `stacks` frontmatter. Whether an adapter exists is decided at discovery, not here."""
     require(isinstance(stacks, list) and 1 <= len(stacks) <= 16, "expected 1 to 16 scope stacks")
     for stack in stacks:
@@ -129,12 +153,13 @@ def parse_stacks(stacks):
             "invalid scope stack providers; list distinct lowercase namespace/name keys",
         )
         own = {name: value for name, value in stack.items() if name not in STACK_FIELDS | OPTIONAL_STACK_FIELDS}
-        issued = ISSUED.get(stack["adapter"])
+        name = issuer(stack)
         require(
-            issued.valid_fields(own) if issued else not own,
+            ISSUED[name].valid_fields(own) if name else not own,
             "invalid scope stack fields for its adapter; see "
             "https://github.com/chispa-sideral/infra-workflows/blob/main/docs/usage.md#stacks",
         )
+        check_tenant(stack, owner_id)
     for name in ("id", "path"):
         require(len({stack[name] for stack in stacks}) == len(stacks), f"duplicate scope stack {name}")
     return stacks
@@ -282,7 +307,7 @@ def document(raw, expected, required=JOB_CONTEXT):
     if "grants" in header:
         header["grants"] = parse_grants(header["grants"])
     if "stacks" in header:
-        header["stacks"] = parse_stacks(header["stacks"])
+        header["stacks"] = parse_stacks(header["stacks"], header["owner_id"])
         check_runtime_keys(header)
     require(bool(match[2].strip()), "scope permission document is empty")
     return header, text

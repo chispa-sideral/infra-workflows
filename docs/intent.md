@@ -19,16 +19,18 @@ machinery around it. It owns the following and nothing more:
 - **Provider logins, one per provider and phase for the whole tenant:** a
   read-only one in `config/providers-preview.sops.json` and a privileged one in
   `config/providers-apply.sops.json`, with the cloud identities behind them.
-  Two kinds of login have no entry there: the [broker](broker.md) mints an
+  Three kinds of login have no entry there: the [broker](broker.md) mints an
   `integrations/github` token for each repository, and issues the keys of
-  `odoo` stacks.
+  `odoo` stacks and the tokens of stacks that declare their
+  [Cloudflare permissions](usage.md#the-cloudflare-permissions-of-a-stack).
 - **The config plane and trust roots:** `config/allowed_signers`,
   `config/keys.json`, `config/settings.json`, `config/reviewer.sops.json`,
   `config/sentry.sops.json` and `.sops.yaml`; the tenant's GitHub Apps and
   their keys; its registration with the broker; the
   [identity that joins jobs to its tailnet](bootstrap.md#the-federated-identity);
   tenant-level credential issuers, such as the
-  [Odoo action and infra-runner user](bootstrap.md#odoo-job-keys); and its
+  [Odoo action and infra-runner user](bootstrap.md#odoo-job-keys) and the
+  [Cloudflare minter token](bootstrap.md#cloudflare-job-tokens); and its
   optional custom runners.
 - **Encrypted consumer state and exports**, which `apply` writes to the `state`
   branch.
