@@ -167,6 +167,39 @@ be a base process variable such as `PATH` or `HOME`, `ENV`, `SHELLOPTS`,
 `ANSIBLE_`. The job that
 reads the file fails on a selected profile that breaks these rules.
 
+### A login names no single repository
+
+A selected profile that names one GitHub repository fails the job before any
+tool starts, whichever consumer runs it. The error gives the provider, not the
+value. Refused are:
+
+- **in any value:** a GitHub OIDC subject of one repository, such as
+  `repo:OWNER/REPO:environment:machines-executor`, with or without the
+  `@<id>` parts;
+- **in an `audience` or an `oidc` value:** the URL of one repository,
+  `https://github.com/OWNER/REPO`.
+
+Both are also found inside a JSON value. The state repository and the
+`workflow_repository` of `config/settings.json` may be named, and so may all
+repositories of an owner (`repo:OWNER/*`, `https://github.com/OWNER`) or those
+that match a wildcard (`repo:OWNER/app-*`). To fix a refused profile, give the
+login an audience or subject that every consumer of the tenant shares. If only
+one project uses the login, pass it as a
+[project input](adapters.md#project-exclusive-secret-inputs) instead.
+
+The check refuses only what is certain to name one repository. Review each
+`config/` commit for what it cannot see:
+
+- **Other consumer-specific values:** a resource, role or branch name, a
+  cluster host, a tag, an exit node or a reviewer endpoint. A tenant-wide
+  value can look the same.
+- **The cloud side:** the trust rule and the role behind the login, which
+  `config/` does not hold.
+- **What the run does not use:** a profile no stack selects, and
+  `config/providers-apply.sops.json` in a PR run, which never applies.
+- **Other files:** `config/reviewer.sops.json`, `config/sentry.sops.json` and
+  `config/allowed_signers`. `config/keys.json` lists repositories by design.
+
 ### Active Directory logins
 
 An [`ansible.microsoft.ad`](adapters.md#the-ansiblemicrosoftad-adapter) stack
@@ -478,8 +511,9 @@ the state repository's protected `main`.
 The optional `audience` defaults to Tailscale's generated
 `api.tailscale.com/<oauth_client_id>`. Set it explicitly for a custom audience.
 It may not be the broker's audience or the workload identity audience the
-workflow uses to reach the broker: every job that joins fails before it requests
-the token.
+workflow uses to reach the broker, and it may not
+[name one repository](#a-login-names-no-single-repository): every job that joins
+fails before it requests the token.
 When a consumer opts in, `trust-gate`, `plans-preview`, `scope-gate` and `apply`
 each join as an ephemeral node using GitHub OIDC. No static Tailscale secret is
 needed. The gates join so that they can reach a

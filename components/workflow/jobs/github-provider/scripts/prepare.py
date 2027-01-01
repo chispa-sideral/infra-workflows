@@ -16,7 +16,7 @@ from infra_workflow.contracts import require
 from infra_workflow.git_state import GitState
 from infra_workflow.issued import ISSUED
 from infra_workflow.job import guarded, output, pinned_config_commit
-from infra_workflow.providers import GITHUB_PROVIDER
+from infra_workflow.providers import GITHUB_PROVIDER, names_one_repository
 
 
 def reviewed_stacks():
@@ -81,7 +81,8 @@ def prepare_tailscale():
     env = os.environ
     boot = runtime.bootstrap(env)
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="infra-tailscale-") as workspace:
-        settings = pinned_config(Path(workspace), boot).tailscale
+        config = pinned_config(Path(workspace), boot)
+    settings = config.tailscale
     use_exit_node = env["INFRA_TAILSCALE_EXIT_NODE"] == "true"
     require(settings is not None, "tailscale must be configured in pinned tenant settings")
     require(not use_exit_node or settings.exit_node, "tailscale.exit_node must be configured")
@@ -89,6 +90,11 @@ def prepare_tailscale():
     require(
         settings.audience not in boot.reserved_audiences,
         "tailscale.audience is a reserved OIDC audience; see docs/bootstrap.md#tailscale-connectivity",
+    )
+    require(
+        not names_one_repository(settings.audience, (boot.state_repository, config.workflow_repository), oidc=True),
+        "tailscale.audience names one repository, but the identity serves the whole tenant;"
+        " see docs/bootstrap.md#tailscale-connectivity",
     )
     output("oauth-client-id", settings.oauth_client_id)
     output("audience", settings.audience)

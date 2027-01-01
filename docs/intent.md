@@ -59,7 +59,9 @@ Do not express a consumer's limits on the tenant side, as a login locked to one
 repository or a custom role listing the resource types one consumer uses today.
 Such a role is a second copy of the scope that no gate reviews, and every new
 kind of resource then needs an operator to edit it by hand. State the limit in
-the signed scope instead.
+the signed scope instead. The workflow refuses a login that
+[names one repository](bootstrap.md#a-login-names-no-single-repository); the other
+forms are left to review.
 
 Two arrangements narrow access without that problem:
 

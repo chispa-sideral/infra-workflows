@@ -47,7 +47,9 @@ host or a directory), the `odoo` adapter (its pinned stateman and the workflow's
 connection, installed as a job installs them, plan and apply records of a
 loopback JSON-RPC stand-in; stateman's own project tests it against Odoo 18),
 state-repository
-`config/` loading and pinning, `run_identity` provenance, the encrypted saved
+`config/` loading and pinning, the refusal of
+[shared logins that name one repository](bootstrap.md#a-login-names-no-single-repository),
+`run_identity` provenance, the encrypted saved
 plan, the state writer's read/publication/recovery behavior (with 1, 2, and 3
 recipients, including self-managed state repositories), Tailscale OIDC
 configuration and stage isolation, both reviewer adapters (`claude`, `codex`),
