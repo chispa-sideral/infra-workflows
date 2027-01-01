@@ -4,6 +4,32 @@ Use these examples in the consumer's reviewed `infra/` root. Follow the
 [adoption guide](../../CONSUMERS.md) to declare providers, commit the lockfile,
 and sign your scope.
 
+## The stack's Cloudflare login
+
+Declare the permissions of the stack in its signed scope, and each job gets its
+own token through `CLOUDFLARE_API_TOKEN`:
+
+```yaml
+stacks:
+  - id: default
+    adapter: opentofu
+    path: infra
+    cloudflare:
+      preview:
+        account: [Cloudflare Tunnel Read]
+        zone: [DNS Read]
+      apply:
+        account: [Cloudflare Tunnel Write]
+        zone: [DNS Write]
+      zones: ['<zone ID>']
+```
+
+This is meant for the DNS records and tunnels below; other resources need their
+own groups. See [the field's rules](../usage.md#the-cloudflare-permissions-of-a-stack),
+and [stacks of another tenant](../usage.md#stacks-of-another-tenant) for zones in
+another organization's account. Without the field, a stack uses the tenant's shared
+Cloudflare login, if it has one.
+
 ## DNS record and generated application secret
 
 `infra/main.tf` creates a DNS record and a random session key, and writes the key

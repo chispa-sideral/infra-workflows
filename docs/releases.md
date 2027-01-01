@@ -1,5 +1,47 @@
 # Releases and migration
 
+## Unreleased — Cloudflare tokens issued per job, and stacks of another tenant
+
+No caller changes anything, and a tenant that does not opt in keeps its current
+Cloudflare login. This needs a new broker image and a `v2` release.
+
+- **Issued Cloudflare tokens:** an `opentofu` stack can
+  [declare its Cloudflare permissions](usage.md#the-cloudflare-permissions-of-a-stack)
+  in the signed scope. Each job then gets an API token with just those, which
+  expires within the hour, works only from the tenant's addresses and is deleted
+  when the job ends. It replaces the static `cloudflare/cloudflare` login for that
+  stack.
+- **Stacks of another tenant:** such a stack can name
+  [another tenant](usage.md#stacks-of-another-tenant) of the same broker in
+  `tenant`, when a signer of that tenant signed the scope too.
+- **New tenant setting:** [`request_ip`](bootstrap.md#runner-addresses) in
+  `config/settings.json`, required to issue Cloudflare tokens and otherwise unused.
+- **Broker:** new optional [`issuers.cloudflare`](broker.md#configuration)
+  settings. `/v1/revoke` now reads one more object from the lease bucket in every
+  job that has an issued login, `odoo` stacks included. The roles the
+  [deployment](broker.md#deploy) lists already allow it.
+
+### Switch a tenant to issued Cloudflare tokens
+
+Both the broker and the workflow refuse a whole scope that holds a field they do
+not know, and the workflow a setting it does not know. Follow this order:
+
+1. **The operator deploys the new broker image** to staging and confirms there
+   [what the tests cannot](broker.md#staging): that Cloudflare accepts the address
+   condition and refuses a token from any other address. Then the operator deploys it
+   to production. To restrict the minter token to the broker, first
+   [give the broker a fixed address](broker.md#give-the-broker-a-fixed-address).
+2. **`v2` moves to this release.** An earlier release fails every job of a tenant
+   that sets `request_ip`, and the runs of a repository whose scope declares
+   `cloudflare` or `tenant`. Callers on `@v1` or `@stable` move to `@v2` first.
+3. **The tenant administrator** adds
+   [`request_ip`](bootstrap.md#runner-addresses) and has the operator add the
+   [minter token](bootstrap.md#cloudflare-job-tokens).
+4. **Each consumer** adds `cloudflare` to its stacks and signs the scope. The other
+   tenant signs too for a stack that names one.
+5. **When no stack uses it any more,** the tenant administrator removes
+   `cloudflare/cloudflare` from both provider files and deletes the static tokens.
+
 ## Unreleased — shared logins that name one repository are refused
 
 No caller changes anything. A tenant whose shared login is locked to one

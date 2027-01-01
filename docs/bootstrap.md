@@ -101,7 +101,7 @@ The recovery identity also reads tenant data
 | --- | --- | --- |
 | `config/allowed_signers` | Yes | Plain SSH public keys limited to `namespaces="infra-workflows-scope"`. |
 | `config/keys.json` | Yes | Plain JSON [key registry](broker.md#tenant-key-registry): the wrapped config identity and, per admitted repository ID, its wrapped state identity. |
-| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional [`github_provider`](#github-provider-optional-permissions), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (default `adapter`/`model`, optional `allowed` consumer `(adapter, model)` allowlist, and optional `base_url`/`auth` or per-adapter `adapters` keyless endpoints). |
+| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional [`github_provider`](#github-provider-optional-permissions), optional [`request_ip`](#runner-addresses), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (default `adapter`/`model`, optional `allowed` consumer `(adapter, model)` allowlist, and optional `base_url`/`auth` or per-adapter `adapters` keyless endpoints). |
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
 | `config/reviewer.sops.json` | When any authorized reviewer adapter uses vendor auth | SOPS-encrypted JSON holding `claude_oauth_token` or `anthropic_api_key` (not both) for `claude`, and/or `openai_api_key` for `codex`. Never decrypted when the selected adapter uses `base_url` with `"auth": "none"`. |
@@ -562,6 +562,74 @@ An Odoo administrator can edit the action and so decide who gets a key. The
 action's checks protect against every other user. To move the broker to another
 account, change `brokerUserId` and the broker's settings together.
 
+### Cloudflare job tokens
+
+A stack that declares its [Cloudflare permissions](usage.md#the-cloudflare-permissions-of-a-stack)
+needs no `cloudflare/cloudflare` login in the provider files. The broker creates
+an API token for each such stack of a job, limited to those permissions and to
+the tenant's runner addresses; [the Cloudflare issuer](broker.md#the-cloudflare-issuer)
+describes how. One tenant has one Cloudflare account here.
+
+1. **Runner addresses.** Declare [`request_ip`](#runner-addresses). Without it
+   no token is issued.
+2. **Minter token.** In the Cloudflare account, create an account-owned API token
+   with `Account API Tokens: Edit` (`Account API Tokens Write` in the API) for
+   that account. Cloudflare decides what it may pass on: when it refuses a
+   permission group, the job fails at bootstrap with `cloudflare_permission` or
+   `cloudflare`. This token can create a token with any permission it may pass on,
+   so it goes to the broker's operator alone. Never put it in `config/`, in a
+   provider file or in a repository.
+3. **Limit the minter token to the broker,** when the operator has given the broker
+   [a fixed address](broker.md#give-the-broker-a-fixed-address): set the token's
+   client IP filter to that address. It is not one of the runner addresses, because
+   the broker makes these calls. Without a fixed address, leave the filter off.
+4. **Broker.** Give the operator the account ID and the
+   [wrapped token](broker.md#wrap-an-issuers-secret) for the tenant's
+   `issuers.cloudflare` [settings](broker.md#configuration). The broker must be of
+   a release that has the issuer before anyone signs a scope with `cloudflare`: an
+   older one refuses the whole scope, its grants included.
+5. **Org Provider App.** Install it with `Contents: Read` on each consumer with
+   such a stack; the broker reads the signed scope with it. The state repository
+   needs nothing more.
+6. **Retire the static login.** A stack that declares `cloudflare` ignores the
+   `cloudflare/cloudflare` profile, and every other stack keeps using it. Once all
+   of the tenant's stacks declare it, remove the profile from both provider files
+   and delete the static tokens in Cloudflare.
+
+To let a repository of another tenant act on this tenant's account, nothing more
+is needed than steps 2 to 4 and a signature on
+[that repository's scope](usage.md#stacks-of-another-tenant). Read
+[what that signature means](broker.md#stacks-of-another-tenant) first.
+
+### Runner addresses
+
+`request_ip` in `config/settings.json` lists the public addresses from which the
+tenant's preview and apply jobs reach the internet:
+
+```json
+{
+  "request_ip": ["EXIT_NODE_IPV4/32", "EXIT_NODE_IPV6_PREFIX/64"]
+}
+```
+
+- **Used by** the [Cloudflare issuer](broker.md#the-cloudflare-issuer), which
+  limits every token to these addresses. It is optional, and nothing else reads
+  it.
+- **Values:** 1 to 32 distinct public CIDR blocks, each written as its network
+  address and prefix (`/32` for one IPv4 address). IPv4 blocks are `/16` or longer, IPv6
+  blocks `/32` or longer. Every job fails on another value.
+- **GitHub-hosted runners have no fixed address.** Route them through an
+  [exit node](#tailscale-connectivity), which needs `tailscale-exit-node: true` in
+  the caller, or use [custom runners](#5-optional-custom-runners) behind a fixed
+  one. List the IPv6 addresses too if jobs can use them: Cloudflare refuses a
+  token from an address that is not listed.
+- **In another tenant's account** the same addresses apply: a token for
+  [a stack of another tenant](usage.md#stacks-of-another-tenant) is limited to the
+  calling tenant's `request_ip`. That tenant trusts this list, so keep it as narrow
+  as the jobs' real egress.
+- **When to add it:** an earlier workflow release refuses the field and fails every
+  job, so add it only [after `v2` has moved](releases.md#switch-a-tenant-to-issued-cloudflare-tokens).
+
 ### Repair an Odoo recovery journal
 
 An `odoo` stack's [journal](adapters.md#the-recovery-journal) can stop every later
@@ -846,7 +914,7 @@ jobs:
 ## 5. Optional custom runners
 
 By default `infra.yml` runs on GitHub-hosted `ubuntu-24.04`. When a tenant
-needs fixed egress IPs (for example, IP-allowlisted Cloudflare API tokens) or
+needs fixed egress IPs (for example, for its [`request_ip`](#runner-addresses)) or
 private network connectivity, provision stateless Linux x64 self-hosted runners
 and pass `runs-on` from the consumer workflow:
 

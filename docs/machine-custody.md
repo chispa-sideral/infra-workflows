@@ -24,8 +24,8 @@ per job, and receives only what its verified identity allows:
 - for `plans-preview` and `apply` of a consumer with a stack that uses
   `integrations/github`, a token of the Org Provider App for that one
   repository;
-- for `plans-preview` and `apply`, for each stack whose adapter has an
-  [issuer](broker.md#responsibilities-and-boundaries), a login issued for that
+- for `plans-preview` and `apply`, for each stack that an
+  [issuer](broker.md#responsibilities-and-boundaries) serves, a login issued for that
   stack and job execution;
 - for `apply` only, the [runtime keys](broker.md#runtime-keys) that are due. `apply`
   asks for them itself and holds them in memory until they are encrypted for
@@ -124,12 +124,25 @@ its own signed scope and can have only those revoked, and each stack's process
 receives only its own. For Odoo the password is sent only to the host it was
 wrapped for, the action in Odoo refuses every caller but the service account and
 never mints for that account, so a job's key cannot be used to mint another.
+For Cloudflare the minter token is used only for the account it was wrapped for.
+A job's token has the permission groups the signed scope lists for its phase, never
+one that manages API tokens, and works only from the tenant's
+[runner addresses](bootstrap.md#runner-addresses).
 A [runtime key](broker.md#runtime-keys) is no job credential: it lasts, and whoever
 holds an identity among its export's recipients can use it as the user it names.
 Issuer modules share the broker's process and are
 [not isolated](broker.md#responsibilities-and-boundaries) from each other. What
-a key does not protect against is listed under
-[the Odoo issuer](broker.md#the-odoo-issuer).
+these logins do not protect against is listed under
+[the Odoo issuer](broker.md#the-odoo-issuer) and
+[the Cloudflare issuer](broker.md#the-cloudflare-issuer).
+
+**Stacks of another tenant.** The broker issues a login of another tenant's issuer
+only when a signer in that tenant's own `config/allowed_signers` signed the exact
+scope the job runs under. Each tenant's secret stays wrapped by its own KMS key,
+and the stack receives no login of the calling tenant. Whoever signs for
+another tenant's repository trusts that tenant's gates, runners and addresses, and
+the signature stays valid until the signer is removed; see
+[stacks of another tenant](broker.md#stacks-of-another-tenant).
 
 **Several stacks in one job.** Each [stack](adapters.md)'s process receives the
 logins of its own providers, its own project inputs and, for `opentofu`, a plan

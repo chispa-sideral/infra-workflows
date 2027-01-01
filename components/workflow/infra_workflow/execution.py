@@ -9,9 +9,9 @@ from . import redaction, sops
 from .contracts import Rejected, require, sha256, source_path
 from .opentofu import process_environment, run_plan_key
 from .git_state import GitState, private_write
-from .issued import ISSUED
+from .issued import ISSUED, issued_provider, issuer
 from .review import packet
-from .providers import login, token_environment
+from .providers import GITHUB_PROVIDER, login, token_environment
 from .signed_scope import authorize
 from .source import ADAPTERS, closure, discover
 
@@ -195,24 +195,34 @@ class Executor:
         }
 
     def _login(self, stack):
-        """The stack's provider logins and, where its adapter has one, the login the broker issued for it."""
+        """The stack's provider logins and, where an issuer serves it, the login the broker issued for it."""
         credentials, use_oidc, files = self._provider_login(stack)
-        if stack["adapter"] not in ISSUED:
+        name = issuer(stack)
+        if name is None:
             return credentials, use_oidc, files
         issued = json.loads(self.env.get("INFRA_ISSUED") or "{}")
         require(stack["id"] in issued, "the broker issued no login for this stack")
-        login = ISSUED[stack["adapter"]].environment(issued[stack["id"]])
+        login = ISSUED[name].environment(issued[stack["id"]])
         names = {*credentials, *files, *(name for _, values in files.values() for name in values)}
         require(names.isdisjoint(login), "a provider profile sets a variable of the login issued for this stack")
         return credentials | login, use_oidc, files
 
     def _provider_login(self, stack):
-        if not stack["providers"]:
+        # The broker issues this one, so a shared login that other stacks still use stays out of its way.
+        providers = [provider for provider in stack["providers"] if provider != issued_provider(stack)]
+        if not providers:
             return {}, False, {}
         payload = self.config.provider_payload(self.phase, self.executable, self.bootstrap.config_age_key)
+        if "tenant" in stack:
+            own = sorted({GITHUB_PROVIDER, *json.loads(payload)} & set(providers))
+            require(
+                not own,
+                f"stack {stack['id']} acts on another tenant, so it cannot use this tenant's login for "
+                f"{', '.join(own)}; leave it out of the stack's providers",
+            )
         return login(
             payload,
-            stack["providers"],
+            providers,
             self.repository,
             self.bootstrap.state_repository,
             self.env,

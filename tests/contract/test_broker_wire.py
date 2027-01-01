@@ -42,7 +42,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 import yaml
 
 from infra_broker import auth, cloud, grants, service
-from infra_broker.issuers import odoo
+from infra_broker.issuers import cloudflare, odoo
 from infra_workflow import broker_client, config, issued as issued_logins, providers, runtime, signed_scope
 from infra_workflow.contracts import Rejected
 
@@ -76,6 +76,16 @@ ACTION = ROOT / ".github/actions/github-token"
 ODOO_URL, ODOO_ACTION = "https://odoo.example.invalid", 89
 ODOO_USERS = {1: "first", 6: "broker", 7: "erp", 8: "crm", 9: "archived"}
 ODOO_STACK = {"id": "erp", "adapter": "odoo", "path": "infra/erp", "odoo_user": 7}
+# One Cloudflare account per tenant, and the addresses the caller's jobs come from.
+ACCOUNTS = {OWNER: "a" * 32, TARGET_OWNER: "b" * 32}
+ZONE, ADDRESSES = "c" * 32, ["93.184.216.34/32", "2606:2800:220:1::/64"]
+CLOUDFLARE = {
+    "preview": {"account": ["Account Settings Read"], "zone": ["DNS Read"]},
+    "apply": {"zone": ["DNS Read", "DNS Write"]},
+    "zones": [ZONE],
+}
+ACCOUNT_READ = {"account": ["Account Settings Read"]}
+CLOUDFLARE_STACK = {"id": "edge", "adapter": "opentofu", "path": "infra/edge", "cloudflare": CLOUDFLARE}
 MERGE, HEAD, HEAD_INFRA = "1" * 40, "2" * 40, "3" * 40
 # Read before any test replaces it: the broker locations this release really trusts.
 RELEASE_TRUST = frozenset().union(*broker_client.TRUSTED_BROKERS.values())
@@ -249,6 +259,36 @@ class Odoo:
             return {"error": {"message": "Odoo Server Error", "data": {"debug": json.dumps(params)}}}
 
 
+class CloudflareAccounts:
+    """Both tenants' accounts, each of which accepts only its own minter token."""
+
+    def __init__(self):
+        self.tokens = {account: [] for account in ACCOUNTS.values()}
+
+    def answer(self, method, url, headers, body):
+        account, _, path = url.removeprefix(cloudflare.ACCOUNTS).partition("/")
+        if headers["Authorization"] != "Bearer minter-token-" + account:
+            return 403, b""
+        tokens = self.tokens[account]
+        if method == "DELETE":
+            tokens[:] = [token for token in tokens if "tokens/" + token["id"] != path]
+            result = {}
+        elif method == "POST":
+            tokens.append({"id": f"t{len(tokens)}"} | body)
+            result = tokens[-1] | {"value": f"cloudflare-token-{account[0]}-{len(tokens)}"}
+        elif parse_qs(urlsplit(url).query)["page"] != ["1"]:
+            result = []
+        elif path.startswith("tokens/permission_groups"):
+            names = {"Account Settings Read": "account", "DNS Read": "account.zone", "DNS Write": "account.zone"}
+            result = [
+                {"id": name.replace(" ", "-"), "name": name, "scopes": ["com.cloudflare.api." + level]}
+                for name, level in names.items()
+            ]
+        else:
+            result = tokens
+        return 200, json.dumps({"success": True, "result": result}).encode()
+
+
 def scope_document(**changes):
     """The target repository's scope with one grant for the caller's release workflow."""
     grant = {
@@ -294,11 +334,19 @@ class World:
                 "url": ODOO_URL,
                 "password": "service-password",
             },
+        } | {
+            "wrappedCloudflare" + owner: {
+                "purpose": "issuer",
+                "adapter": "cloudflare",
+                "account_id": account,
+                "api_token": "minter-token-" + account,
+            }
+            for owner, account in ACCOUNTS.items()
         }
         registry = {"config": "wrapped-config", "repositories": {REPOSITORY_ID: "wrapped-state"}}
         self.registry = json.dumps(registry).encode()
-        self.leases, self.tokens, self.job, self.revoked = set(), {}, {}, []
-        self.files, self.odoo = {}, None
+        self.leases, self.tokens, self.job, self.revoked = {}, {}, {}, []
+        self.files, self.odoo, self.cloudflare = {}, None, CloudflareAccounts()
         tenant = {
             "state_repository": STATE_REPOSITORY,
             "kms_key": KMS_KEY,
@@ -311,7 +359,8 @@ class World:
                     "database": "example",
                     "login": "broker",
                     "action_id": ODOO_ACTION,
-                }
+                },
+                "cloudflare": {"secret": "wrappedCloudflare" + OWNER, "account_id": ACCOUNTS[OWNER]},
             },
         }
         configuration = {
@@ -325,6 +374,12 @@ class World:
                     "kms_key": KMS_KEY,
                     "state_app": {"client_id": "IvOtherState", "kms_key_version": KMS_KEY + "/cryptoKeyVersions/3"},
                     "provider_app": {"client_id": "IvOther", "kms_key_version": KMS_KEY + "/cryptoKeyVersions/4"},
+                    "issuers": {
+                        "cloudflare": {
+                            "secret": "wrappedCloudflare" + TARGET_OWNER,
+                            "account_id": ACCOUNTS[TARGET_OWNER],
+                        }
+                    },
                 },
             },
         }
@@ -390,8 +445,8 @@ class World:
 
     def upstream(self, method, url, headers=None, body=None, limit=None):
         """The broker side's outbound HTTP: GitHub's keys and API, Cloud KMS and Cloud Storage."""
-        del headers, limit
-        body = body if isinstance(body, dict) else {}
+        del limit
+        content, body = body, body if isinstance(body, dict) else {}
         if url == auth.GITHUB_ACTIONS_JWKS:
             numbers = self.key.public_key().public_numbers()
             encode = lambda number: b64url(number.to_bytes((number.bit_length() + 7) // 8))  # noqa: E731
@@ -401,17 +456,23 @@ class World:
         if url == cloud.METADATA_TOKEN:
             return 200, b'{"access_token": "runtime-access", "expires_in": 3600}'
         if url.startswith(cloud.STORAGE):
+            if method == "GET":
+                return (200, self.leases[url]) if url in self.leases else (404, b"")
             taken = url in self.leases
-            self.leases.add(url)
+            self.leases.setdefault(url, content)
             return (412 if taken else 200), b""
         if url.endswith(":asymmetricSign"):
             return 200, json.dumps({"signature": b64(b"signature")}).encode()
         if url.endswith(":decrypt"):
-            bound = body["additionalAuthenticatedData"] == b64(f"{OWNER}:{STATE_REPOSITORY}".encode())
+            foreign = body["ciphertext"] == "wrappedCloudflare" + TARGET_OWNER
+            holder = f"{TARGET_OWNER}:{TARGET_STATE}" if foreign else f"{OWNER}:{STATE_REPOSITORY}"
+            bound = body["additionalAuthenticatedData"] == b64(holder.encode())
             plaintext = json.dumps(self.wrapped[body["ciphertext"]]).encode()
             return (200, json.dumps({"plaintext": b64(plaintext)}).encode()) if bound else (400, b"")
         if url == ODOO_URL + "/jsonrpc" and self.odoo is not None:
             return 200, json.dumps({"jsonrpc": "2.0", "id": body["id"]} | self.odoo.answer(body)).encode()
+        if url.startswith(cloudflare.ACCOUNTS):
+            return self.cloudflare.answer(method, url, headers, body)
         return self.github(method, url.removeprefix(cloud.GITHUB), body)
 
     def github(self, method, path, body):
@@ -477,20 +538,43 @@ class World:
             state + "blobs/" + blob_id(signers): blob(signers),
         }
 
-    def propose(self, scope, signature, signers):
-        """Put a signed scope on the head of the caller's own pull request, whose merge commit the job runs at."""
+    def propose(self, scope, signature, signers, endorsement=None, target_signers=None):
+        """Put a signed scope on the head of the caller's own pull request, whose merge commit the job runs at.
+
+        `endorsement` is the other tenant's signature beside it, by a signer among `target_signers`.
+        """
         git, state = f"repos/{REPOSITORY}/git/", f"repos/{STATE_REPOSITORY}/git/"
-        config = [tree_entry("allowed_signers", signers), tree_entry("keys.json", self.registry)]
+        signed = [tree_entry("scope.md", scope), tree_entry("scope.md.sig", signature)]
+        if endorsement:
+            signed.append(tree_entry(f"scope.md.{TARGET_OWNER}.sig", endorsement))
+        settings = json.dumps({"request_ip": ADDRESSES}).encode()
+        config = [
+            tree_entry("allowed_signers", signers),
+            tree_entry("keys.json", self.registry),
+            tree_entry("settings.json", settings),
+        ]
         self.files = {
             git + "commits/" + MERGE: {"sha": MERGE, "parents": [{"sha": "4" * 40}, {"sha": HEAD}]},
             git + "trees/" + HEAD: tree({"path": "infra", "mode": "040000", "type": "tree", "sha": HEAD_INFRA}),
-            git + "trees/" + HEAD_INFRA: tree(tree_entry("scope.md", scope), tree_entry("scope.md.sig", signature)),
+            git + "trees/" + HEAD_INFRA: tree(*signed),
             git + "blobs/" + blob_id(scope): blob(scope),
             git + "blobs/" + blob_id(signature): blob(signature),
             state + "trees/" + CONFIG_TREE: tree(*config),
             state + "blobs/" + blob_id(signers): blob(signers),
             state + "blobs/" + blob_id(self.registry): blob(self.registry),
+            state + "blobs/" + blob_id(settings): blob(settings),
         }
+        if endorsement:
+            target = f"repos/{TARGET_STATE}/git/"
+            self.files |= {
+                git + "blobs/" + blob_id(endorsement): blob(endorsement),
+                target + "ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": COMMIT}},
+                target + "trees/" + COMMIT: tree(
+                    {"path": "config", "mode": "040000", "type": "tree", "sha": CONFIG_TREE}
+                ),
+                target + "trees/" + CONFIG_TREE: tree(tree_entry("allowed_signers", target_signers)),
+                target + "blobs/" + blob_id(target_signers): blob(target_signers),
+            }
 
 
 def relay(world):
@@ -526,6 +610,7 @@ def connect(test, world):
         (auth, "fetch", world.upstream),
         (cloud, "fetch", world.upstream),
         (odoo, "fetch", world.upstream),
+        (cloudflare, "fetch", world.upstream),
     ]:
         test.enterContext(patch.object(target, name, replacement))
     test.enterContext(patch("builtins.print"))
@@ -600,8 +685,105 @@ class BrokerWireTests(unittest.TestCase):
         self.assertEqual(outputs.read_text(), f"path=\ncommit={'1' * 40}\nblob={'2' * 40}\n")
 
 
+class JobSteps(unittest.TestCase):
+    """A managed job's bootstrap and cleanup steps, run as the workflow runs them."""
+
+    world: World
+    outputs: Path
+    stacks: list
+
+    def step(self, operation, check="9001", providers=(), job=None, **env):
+        """Run the job's bootstrap or cleanup step; returns its outputs."""
+        self.world.job = {
+            "job_workflow_ref": WORKFLOW_REF,
+            "event_name": "pull_request",
+            "environment": "machines-planner",
+            "check_run_id": check,
+            "ref": "refs/pull/7/merge",
+            "base_ref": "main",
+            "sha": MERGE,
+        } | (job or {})
+        self.outputs.write_text("")
+        environment = REQUEST | {
+            "INFRA_BROKER": LOCATION,
+            "INFRA_WORKFLOW_REF": WORKFLOW_REF,
+            "INFRA_ALLOW_PROVIDER": "true",
+            "INFRA_STACKS": json.dumps([stack | {"providers": list(providers)} for stack in self.stacks]),
+            "INFRA_SOURCE_SHA": HEAD,
+            "GITHUB_OUTPUT": str(self.outputs),
+        }
+        with patch.dict(os.environ, environment | env, clear=True):
+            operation()
+        return dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
+
+
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
-class OdooKeyTests(unittest.TestCase):
+class CloudflareTokenTests(JobSteps):
+    """One job's Cloudflare tokens, from stacks of two tenants through the broker and back."""
+
+    def setUp(self):
+        self.world = World()
+        self.outputs = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outputs"
+        for name in ("own", "target"):
+            (self.outputs.parent / name).mkdir()
+        self.signers, self.sign = signer(self.outputs.parent / "own")
+        self.target_signers, self.endorse = signer(self.outputs.parent / "target")
+        # This tenant has no Odoo.
+        del self.world.broker.config["tenants"][OWNER]["issuers"]["odoo"]
+        foreign = CLOUDFLARE_STACK | {"id": "theirs", "path": "infra/theirs", "tenant": TARGET_OWNER}
+        self.stacks = [CLOUDFLARE_STACK, foreign]
+        self.propose()
+        connect(self, self.world)
+
+    def propose(self, endorsement=None):
+        """Sign the scope for both tenants, or with another `endorsement` for the other one."""
+        own = {"repository": REPOSITORY, "repository_id": REPOSITORY_ID, "owner_id": OWNER}
+        raw = scope_document(**own, grants=None, stacks=self.stacks)
+        self.world.propose(raw, self.sign(raw), self.signers, endorsement or self.endorse(raw), self.target_signers)
+
+    def held(self):
+        return [[token["name"] for token in tokens] for tokens in self.world.cloudflare.tokens.values()]
+
+    def test_each_tenants_account_issues_for_its_own_stack_and_the_cleanup_ends_both(self):
+        outputs = self.step(prepare.prepare_bootstrap)
+        login = issued_logins.ISSUED["cloudflare"].environment
+        self.assertEqual(
+            {name: login(issued) for name, issued in json.loads(outputs["issued"]).items()},
+            {
+                "edge": {"CLOUDFLARE_API_TOKEN": "cloudflare-token-a-1"},
+                "theirs": {"CLOUDFLARE_API_TOKEN": "cloudflare-token-b-1"},
+            },
+        )
+        self.assertEqual(self.held(), [["infra-workflows job 9001 edge"], ["infra-workflows job 9001 theirs"]])
+        for (token,) in self.world.cloudflare.tokens.values():
+            # A pull request previews: read-only groups, and only from the caller's addresses.
+            groups = [group["id"] for policy in token["policies"] for group in policy["permission_groups"]]
+            self.assertEqual(groups, ["Account-Settings-Read", "DNS-Read"])
+            self.assertEqual(token["condition"], {"request.ip": {"in": ADDRESSES}})
+        self.step(prepare.revoke_tokens, check="900", INFRA_STATE_TOKEN="")
+        self.assertEqual([len(names) for names in self.held()], [1, 1])
+        # The branch and its scope may be gone by now.
+        self.world.files = {}
+        self.step(prepare.revoke_tokens, INFRA_STATE_TOKEN=outputs["state-token"])
+        self.assertEqual(self.held(), [[], []])
+
+    def test_apply_receives_the_apply_groups(self):
+        run = {"event_name": "push", "environment": "machines-executor", "ref": "refs/heads/main", "sha": HEAD}
+        self.step(prepare.prepare_bootstrap, job=run)
+        for (token,) in self.world.cloudflare.tokens.values():
+            (policy,) = token["policies"]
+            self.assertEqual([group["id"] for group in policy["permission_groups"]], ["DNS-Read", "DNS-Write"])
+
+    def test_a_refusal_by_the_other_tenant_is_named_and_leaves_a_clean_cleanup(self):
+        self.propose(self.endorse(scope_document()))
+        with self.assertRaisesRegex(Rejected, r"HTTP 403: target_signature"):
+            self.step(prepare.prepare_bootstrap)
+        self.assertEqual(self.held(), [[], []])
+        self.step(prepare.revoke_tokens, INFRA_STATE_TOKEN="")
+
+
+@unittest.skipUnless(shutil.which("age-keygen"), "age required")
+class OdooKeyTests(JobSteps):
     """One job's Odoo keys, from the reviewed stacks through the broker to the shipped action and back."""
 
     def setUp(self):
@@ -618,30 +800,6 @@ class OdooKeyTests(unittest.TestCase):
         self.stacks = list(stacks)
         raw = scope_document(**own, grants=None, stacks=self.stacks, **changes)
         self.world.propose(raw, self.sign(raw), self.signers)
-
-    def step(self, operation, check="9001", **env):
-        """Run the job's bootstrap or cleanup step as the workflow does; returns its outputs."""
-        self.world.job = {
-            "job_workflow_ref": WORKFLOW_REF,
-            "event_name": "pull_request",
-            "environment": "machines-planner",
-            "check_run_id": check,
-            "ref": "refs/pull/7/merge",
-            "base_ref": "main",
-            "sha": MERGE,
-        }
-        self.outputs.write_text("")
-        environment = REQUEST | {
-            "INFRA_BROKER": LOCATION,
-            "INFRA_WORKFLOW_REF": WORKFLOW_REF,
-            "INFRA_ALLOW_PROVIDER": "true",
-            "INFRA_STACKS": json.dumps([stack | {"providers": []} for stack in self.stacks]),
-            "INFRA_SOURCE_SHA": HEAD,
-            "GITHUB_OUTPUT": str(self.outputs),
-        }
-        with patch.dict(os.environ, environment | env, clear=True):
-            operation()
-        return dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
 
     def names(self):
         return [row["name"] for row in self.odoo.keys]
@@ -849,6 +1007,65 @@ class SharedRuleTests(unittest.TestCase):
     def test_the_broker_and_the_workflow_accept_the_same_optional_provider_permissions(self):
         self.assertEqual(service.OPTIONAL_PROVIDER_PERMISSIONS.keys(), config.OPTIONAL_GITHUB_PROVIDER_PERMISSIONS)
 
+    def test_the_broker_and_the_workflow_accept_the_same_request_addresses(self):
+        accepted = [*ADDRESSES, "93.184.0.0/16", "2606:2800::/32", "93.184.216.0/24"]
+        refused = [
+            "0.0.0.0/0",
+            "::/0",
+            "93.0.0.0/8",
+            "93.184.0.0/15",
+            "2606:2800::/31",
+            # Another spelling of a block, or one with host bits.
+            "93.184.216.34",
+            "93.184.216.34/24",
+            "93.184.216.0/255.255.255.0",
+            "2606:2800:0220:1::/64",
+            "2606:2800:220:1:0::/64",
+            " 93.184.216.34/32",
+            # Not public.
+            "10.1.0.0/16",
+            "100.64.0.0/16",
+            "127.0.0.1/32",
+            "192.0.2.1/32",
+            "224.0.1.0/24",
+            "fd00::/64",
+            "ff0e::/64",
+            "address",
+            "",
+            34,
+            True,
+            None,
+            ["93.184.216.34/32"],
+        ]
+        for value, expected in [*((value, True) for value in accepted), *((value, False) for value in refused)]:
+            with self.subTest(value=value):
+                self.assertEqual((service.valid_address(value), config.valid_address(value)), (expected, expected))
+        files = {"settings.json": json.dumps({"request_ip": accepted}).encode()}
+        self.assertEqual(self.addresses(files), [accepted, None])
+        many = [f"93.184.216.{n}/32" for n in range(33)]
+        self.assertEqual(
+            self.addresses({"settings.json": json.dumps({"request_ip": many[:32]}).encode()})[0], many[:32]
+        )
+        for value in (many, [], None, accepted[:1] * 2, accepted[0], {"in": accepted}, [*accepted, "::/0"]):
+            with self.subTest(value=value):
+                files = {"settings.json": json.dumps({"request_ip": value}).encode()}
+                self.assertEqual(self.addresses(files), ["refused", "refused"])
+        self.assertEqual(self.addresses({"settings.json": b"{}"}), [[], None])
+
+    @staticmethod
+    def addresses(files):
+        """What the broker reads as the caller's addresses, and the workflow's verdict on the same settings."""
+        verdicts = []
+        for read in (
+            lambda: service.Broker({"audience": "x", "workflow_ref": WORKFLOW_REF}, None)._request_ip(files),
+            lambda: config.parse_settings(files["settings.json"]) and None,
+        ):
+            try:
+                verdicts.append(read())
+            except (service.Denied, Rejected):
+                verdicts.append("refused")
+        return verdicts
+
     def test_the_broker_and_the_workflow_reach_the_same_verdict_on_a_scope_document(self):
         self.assertEqual(grants.FIELDS, signed_scope.FIELDS)
         self.assertEqual(grants.OPTIONAL_FIELDS, signed_scope.OPTIONAL_FIELDS)
@@ -858,6 +1075,11 @@ class SharedRuleTests(unittest.TestCase):
         grant = yaml.safe_load(scope_document().split(b"---\n")[1])["grants"][0]
         recipient = "age1" + "q" * 58
         stack = {"id": "default", "adapter": "opentofu", "path": "infra"}
+
+        def edge(zones=CLOUDFLARE["zones"], preview=CLOUDFLARE["preview"], apply=CLOUDFLARE["apply"], **changes):
+            own = {"preview": preview, "apply": apply, "zones": zones}
+            return CLOUDFLARE_STACK | {"cloudflare": {k: v for k, v in own.items() if v is not None}} | changes
+
         accepted = {
             "one grant": {},
             "no grants": {"grants": None},
@@ -888,6 +1110,34 @@ class SharedRuleTests(unittest.TestCase):
                     ODOO_STACK | {"id": "erp-2", "path": "infra/erp-2", "providers": ["a/b"]},
                     ODOO_STACK | {"id": "crm", "path": "infra/crm", "odoo_user": 2147483647},
                 ]
+            },
+            "cloudflare permissions": {
+                "stacks": [
+                    CLOUDFLARE_STACK | {"providers": ["cloudflare/cloudflare", "integrations/github"]},
+                    edge(id="b", path="infra/b", zones=["*"]),
+                    edge(
+                        id="c",
+                        path="infra/c",
+                        preview=ACCOUNT_READ,
+                        apply={"account": ["Zero Trust Write"]},
+                        zones=None,
+                    ),
+                    edge(id="d", path="infra/d", preview=ACCOUNT_READ),
+                    edge(id="e", path="infra/e", apply={"account": ["Account API Tokens Read"]}),
+                ]
+            },
+            "stacks of other tenants": {
+                "stacks": [
+                    CLOUDFLARE_STACK | {"tenant": OWNER, "providers": ["cloudflare/cloudflare"]},
+                    ODOO_STACK | {"tenant": OWNER},
+                ]
+            },
+            "stacks that name their own tenant": {
+                "stacks": [
+                    stack | {"tenant": TARGET_OWNER, "providers": ["integrations/github"]},
+                    ODOO_STACK | {"tenant": TARGET_OWNER, "runtime_keys": {"app": 57}},
+                ],
+                "exports": {"app": []},
             },
             "sixteen stacks": {"stacks": [stack | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(16)]},
             "runtime keys of two stacks": {
@@ -963,6 +1213,60 @@ class SharedRuleTests(unittest.TestCase):
                 f"runtime keys {value!r}": {"stacks": [ODOO_STACK | {"runtime_keys": value}], "exports": {"app": []}}
                 for value in [None, {}, [], ["app"], "app", 57]
                 + [{"app": user} for user in [0, -7, 1 << 31, 7.0, "57", True, None, [57], {"user": 57}]]
+            },
+            "cloudflare permissions of another adapter": {"stacks": [CLOUDFLARE_STACK | {"adapter": "odoo"}]},
+            "cloudflare permissions beside an unknown field": {"stacks": [CLOUDFLARE_STACK | {"account": "x"}]},
+            "an adapter named like the cloudflare issuer": {"stacks": [CLOUDFLARE_STACK | {"adapter": "cloudflare"}]},
+            **{
+                f"cloudflare {value!r}": {"stacks": [stack | {"cloudflare": value}]}
+                for value in [None, {}, [], "DNS Read", {"zones": ["*"]}, CLOUDFLARE | {"account_id": "a" * 32}]
+            },
+            **{
+                f"cloudflare {name}": {"stacks": [edge(**changes)]}
+                for name, changes in {
+                    "without preview": {"preview": None},
+                    "without apply": {"apply": None},
+                    "with an empty phase": {"apply": {}},
+                    "with an empty level": {"apply": {"zone": []}},
+                    "with another level": {"apply": {"zone": ["DNS Write"], "user": ["Memberships Read"]}},
+                    "with one name for a list": {"apply": {"zone": "DNS Write"}},
+                    "with a repeated name": {"apply": {"zone": ["DNS Write", "DNS Write"]}},
+                    "with too many names": {"apply": {"zone": [f"Group {n} Write" for n in range(33)]}},
+                    "with a name of another type": {"apply": {"zone": [7]}},
+                    "with a padded name": {"apply": {"zone": ["DNS Write "]}},
+                    "with a name of two lines": {"apply": {"zone": ["DNS\nWrite"]}},
+                    "with a long name": {"apply": {"zone": ["x" * 129]}},
+                    "writing in a preview": {"preview": {"zone": ["DNS Write"]}},
+                    "purging in a preview": {"preview": {"zone": ["Cache Purge"]}},
+                    "creating tokens": {"apply": {"account": ["Account API Tokens Write"], "zone": ["DNS Write"]}},
+                    "creating user tokens": {"apply": {"account": ["API Tokens Write"], "zone": ["DNS Write"]}},
+                    "editing tokens": {"apply": {"account": ["account api tokens edit"], "zone": ["DNS Write"]}},
+                    "without zones": {"zones": None},
+                    "with zones it has no use for": {
+                        "preview": ACCOUNT_READ,
+                        "apply": {"account": ["Zero Trust Write"]},
+                    },
+                    "with no zone": {"zones": []},
+                    "with every zone and one": {"zones": ["*", ZONE]},
+                    "with a repeated zone": {"zones": [ZONE, ZONE]},
+                    "with a zone's name": {"zones": ["example.com"]},
+                    "with every zone as text": {"zones": "*"},
+                }.items()
+            },
+            **{
+                f"tenant {value!r}": {"stacks": [CLOUDFLARE_STACK | {"tenant": value}]}
+                for value in [int(OWNER), int(TARGET_OWNER), "", "0", "0456", "other", "4" * 21, None, [OWNER]]
+            },
+            "another tenant without an issued login": {"stacks": [stack | {"tenant": OWNER}]},
+            "another tenant for an adapter without an issuer": {
+                "stacks": [stack | {"adapter": "vendor.tool-x", "tenant": OWNER}]
+            },
+            "another tenant beside the caller's GitHub login": {
+                "stacks": [CLOUDFLARE_STACK | {"tenant": OWNER, "providers": ["integrations/github"]}]
+            },
+            "another tenant with runtime keys": {
+                "stacks": [ODOO_STACK | {"tenant": OWNER, "runtime_keys": {"app": 57}}],
+                "exports": {"app": []},
             },
             "runtime key without exports": {"stacks": [ODOO_STACK | {"runtime_keys": {"app": 57}}]},
             "runtime key without its export": {

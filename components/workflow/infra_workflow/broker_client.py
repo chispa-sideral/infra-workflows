@@ -191,12 +191,12 @@ def runtime_keys(broker, env, names, source_sha):
     return keys
 
 
-def revoke_issued(broker, env, adapters):
+def revoke_issued(broker, env, issuers):
     """End everything the broker issued to this job, which the broker identifies by the verified job alone."""
     try:
         revoked = request("/v1/revoke", broker, env, {}).get("revoked")
         # An issuer the broker no longer knows would otherwise pass for one that was asked.
-        require(isinstance(revoked, list) and adapters <= set(map(str, revoked)), "issuer missing at the broker")
+        require(isinstance(revoked, list) and issuers <= set(map(str, revoked)), "issuer missing at the broker")
     except Rejected as error:
         raise Rejected(
             f"revoking the credentials issued to this job was not confirmed ({error}); "

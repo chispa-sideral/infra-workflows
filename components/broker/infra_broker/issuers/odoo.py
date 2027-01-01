@@ -48,7 +48,8 @@ def valid_settings(settings):
     )
 
 
-def issue(settings, secret, job, stacks):
+def issue(settings, secret, job, stacks, **_):
+    # Odoo keys have no read-only form and no address limit.
     keys = mint(settings, secret, "mint", job, [stack["odoo_user"] for stack in stacks])
     target = {"url": settings["url"], "database": settings["database"]}
     return [target | {"login": key["login"], "api_key": key["api_key"]} for key in keys]

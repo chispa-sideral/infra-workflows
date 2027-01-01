@@ -305,6 +305,35 @@ class StackTests(unittest.TestCase):
         ):
             self.preview(self.prepared(("one", "odoo"), ("two", "journal")))
 
+    def opentofu(self, **changes):
+        """The approved packet of one `opentofu` stack, run by a stub, with a Cloudflare token issued for it."""
+        self.env |= {"INFRA_ISSUED": json.dumps({"edge": {"api_token": "issued-cloudflare-token"}})}
+        self.env["INFRA_PROJECT_INPUTS"] = ""
+        prepared = self.prepared(("edge", "journal"))
+        providers = ["cloudflare/cloudflare", "example/keyless"]
+        declared = {"adapter": "opentofu", "providers": providers, "cloudflare": {}} | changes
+        prepared["specification"]["stacks"][0] |= declared
+        return prepared
+
+    def test_an_issued_cloudflare_token_replaces_the_shared_login_of_that_provider_alone(self):
+        shared = {
+            "cloudflare/cloudflare": {"env": {"CLOUDFLARE_API_TOKEN": "static-cloudflare-token"}},
+            "example/dns": {"env": {"DNS_TOKEN": "shared-dns-token"}},
+        }
+        payload = patch.object(TenantConfig, "provider_payload", return_value=json.dumps(shared).encode())
+        token = {"PATH": "/usr/bin", "CLOUDFLARE_API_TOKEN": "issued-cloudflare-token"}
+        with patch.dict(ADAPTERS, {"opentofu": Journal}), payload:
+            self.preview(self.opentofu())
+            self.assertEqual(Journal.runs[-1][2], token)
+            self.preview(self.opentofu(providers=["cloudflare/cloudflare", "example/dns"]))
+            self.assertEqual(Journal.runs[-1][2], token | {"DNS_TOKEN": "shared-dns-token"})
+            # For another tenant the same stack may not hold a login of the caller's.
+            self.preview(self.opentofu(tenant="777"))
+            self.assertEqual(Journal.runs[-1][2], token)
+            for provider in ("example/dns", "integrations/github"):
+                with self.subTest(provider=provider), self.assertRaisesRegex(Rejected, "login for " + provider):
+                    self.preview(self.opentofu(tenant="777", providers=["cloudflare/cloudflare", provider]))
+
     def runtime_key(self, user=57):
         """Declare one runtime key for the application whose new identity this returns."""
         application = self.identity()

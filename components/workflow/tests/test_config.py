@@ -350,3 +350,12 @@ class GitHubProviderSettingsTests(unittest.TestCase):
         ]:
             with self.subTest(block=block), self.assertRaises(Rejected):
                 parse_settings(json.dumps({"github_provider": block}).encode())
+
+
+class RequestIpSettingsTests(unittest.TestCase):
+    def test_the_addresses_are_optional_and_held_to_the_shared_rule(self):
+        # The contract suite compares the rule itself with the broker's.
+        parse_settings(json.dumps({"request_ip": ["93.184.216.34/32"]}).encode())
+        for value in (None, [], "93.184.216.34/32", ["93.184.216.34"], ["0.0.0.0/0"], ["93.184.216.34/32"] * 2):
+            with self.subTest(value=value), self.assertRaisesRegex(Rejected, "invalid request_ip"):
+                parse_settings(json.dumps({"request_ip": value}).encode())

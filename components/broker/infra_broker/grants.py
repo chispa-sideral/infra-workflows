@@ -34,12 +34,14 @@ REVIEWER_PREFERENCE = re.compile(r"(claude|codex)/[A-Za-z0-9][A-Za-z0-9._-]{0,12
 # workflow's rules; whether a stack's adapter exists is the workflow's to decide. A field beyond the
 # common ones belongs to the adapter's issuer module, and without one it is refused.
 STACK_FIELDS = {"id", "adapter", "path"}
-OPTIONAL_STACK_FIELDS = {"providers"}
+OPTIONAL_STACK_FIELDS = {"providers", "tenant"}
 STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
 RUNTIME_KEY_LIMIT = 16
+# The provider whose login is a token for the calling repository, never for another tenant.
+CALLER_PROVIDER = "integrations/github"
 
 GRANT_FIELDS = {
     "caller_owner_id",
@@ -187,8 +189,17 @@ def valid_grant(grant):
 
 
 def own_fields(stack):
-    """The fields that belong to the stack's adapter, not to every stack."""
+    """The fields that belong to the stack's issuer, not to every stack."""
     return {name: value for name, value in stack.items() if name not in STACK_FIELDS | OPTIONAL_STACK_FIELDS}
+
+
+def issuer(stack):
+    """The name of the one issuer that serves a stack: its adapter's, or the one whose field it declares."""
+    for name, module in ISSUERS.items():
+        adapter, field = getattr(module, "ADAPTER", name), getattr(module, "FIELD", None)
+        if stack["adapter"] == adapter and (field is None or field in stack):
+            return name
+    return None
 
 
 def valid_stack(stack):
@@ -200,17 +211,26 @@ def valid_stack(stack):
             for name, pattern in (("id", STACK_ID), ("adapter", STACK_ADAPTER), ("path", STACK_PATH))
         )
         and ("providers" not in stack or strings(stack["providers"], PROVIDER_KEY.fullmatch))
+        and ("tenant" not in stack or (isinstance(stack["tenant"], str) and bool(ID.fullmatch(stack["tenant"]))))
     ):
         return False
-    issuer, own = ISSUERS.get(stack["adapter"]), own_fields(stack)
-    return issuer.valid_fields(own) if issuer else not own
+    name, own = issuer(stack), own_fields(stack)
+    return ISSUERS[name].valid_fields(own) if name else not own
 
 
-def valid_stacks(stacks):
+def valid_foreign(stack):
+    """A stack of another tenant runs on that tenant's issued login alone, beside no credential of the caller's."""
+    return (
+        issuer(stack) is not None and "runtime_keys" not in stack and CALLER_PROVIDER not in stack.get("providers", [])
+    )
+
+
+def valid_stacks(stacks, owner_id):
     return (
         isinstance(stacks, list)
         and 1 <= len(stacks) <= 16
         and all(valid_stack(stack) for stack in stacks)
+        and all(stack.get("tenant", owner_id) == owner_id or valid_foreign(stack) for stack in stacks)
         and all(len({stack[name] for stack in stacks}) == len(stacks) for name in ("id", "path"))
     )
 
@@ -285,7 +305,7 @@ def document(raw, expected):
         and isinstance(header["environment"], str)
         and header["infrastructure_path"] == "infra"
         and ("exports" not in header or valid_exports(header["exports"]))
-        and ("stacks" not in header or valid_stacks(header["stacks"]))
+        and ("stacks" not in header or valid_stacks(header["stacks"], header["owner_id"]))
         and valid_runtime_keys(header)
         and ("reviewer" not in header or valid_reviewer(header["reviewer"]))
         and ("reviewers" not in header or "reviewer" not in header)
@@ -299,6 +319,10 @@ def document(raw, expected):
         or (isinstance(declared, list) and 1 <= len(declared) <= 32 and all(valid_grant(grant) for grant in declared)),
         "invalid_grants",
     )
+    for stack in header.get("stacks", []):
+        # From here on, a stack that names a tenant names another one.
+        if stack.get("tenant") == header["owner_id"]:
+            del stack["tenant"]
     return header
 
 
@@ -310,11 +334,11 @@ def scope(files, allowed_signers, expected):
 
 
 def issuable(header):
-    """The own fields of each stack an issuer serves, by adapter and stack ID."""
-    stacks: dict[str, dict] = {}
+    """The own fields of each stack an issuer serves, by tenant, None for the caller's own, issuer and stack ID."""
+    stacks: dict[tuple[str | None, str], dict] = {}
     for stack in header.get("stacks", []):
-        if stack["adapter"] in ISSUERS:
-            stacks.setdefault(stack["adapter"], {})[stack["id"]] = own_fields(stack)
+        if name := issuer(stack):
+            stacks.setdefault((stack.get("tenant"), name), {})[stack["id"]] = own_fields(stack)
     need(stacks, "scope")
     return stacks
 

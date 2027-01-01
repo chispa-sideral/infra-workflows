@@ -9,6 +9,7 @@ This core knows no target system. What is particular to one lives in its module 
 """
 
 from http import HTTPStatus
+import ipaddress
 import json
 import re
 import sys
@@ -44,6 +45,11 @@ PROVIDER_PERMISSIONS = ("secrets", "environments", "administration")
 OPTIONAL_PROVIDER_PERMISSIONS = {"actions": "read", "pages": "write"}
 PULL_REQUEST_EVENTS = {"pull_request", "pull_request_target"}
 GRANT_CLAIMS = ("ref", "event_name", "workflow_ref", "runner_environment")
+# The shortest prefix by IP version: a wider block is no tenant's own egress. The workflow holds the same rule.
+REQUEST_IP_PREFIX = {4: 16, 6: 32}
+REQUEST_IP_LIMIT = 32
+# The suffix of the lease object that says at which other tenants a job was issued something.
+TENANTS = "-tenants"
 
 
 def allow(condition, category, status=403):
@@ -73,6 +79,21 @@ def load(raw):
     return config
 
 
+def valid_address(value):
+    """A public CIDR block in its one canonical spelling, host addresses included."""
+    try:
+        network = ipaddress.ip_network(value) if isinstance(value, str) else None
+    except ValueError:
+        return False
+    return (
+        network is not None
+        and str(network) == value
+        and network.prefixlen >= REQUEST_IP_PREFIX[network.version]
+        and network.is_global
+        and not network.is_multicast
+    )
+
+
 def valid_app(app):
     return (
         isinstance(app, dict)
@@ -87,12 +108,12 @@ def valid_issuers(issuers):
         isinstance(issuers, dict)
         and bool(issuers)
         and all(
-            adapter in ISSUERS
+            issuer in ISSUERS
             and isinstance(entry, dict)
             and isinstance(entry.get("secret"), str)
             and bool(WRAPPED.fullmatch(entry["secret"]))
-            and ISSUERS[adapter].valid_settings({name: entry[name] for name in entry if name != "secret"})
-            for adapter, entry in issuers.items()
+            and ISSUERS[issuer].valid_settings({name: entry[name] for name in entry if name != "secret"})
+            for issuer, entry in issuers.items()
         )
     )
 
@@ -180,12 +201,24 @@ class Broker:
         )
         return plain
 
-    def _issuer(self, tenant, owner, adapter):
-        """One issuer's settings and unwrapped secret, which was wrapped for that issuer alone."""
-        settings = dict(tenant["issuers"][adapter])
+    def _issuer(self, tenant, owner, issuer, target=None):
+        """One issuer's settings and unwrapped secret, which was wrapped for that issuer alone.
+
+        With `target`, they are those of that other tenant, whose key and owner ID wrapped the secret.
+        """
+        if target:
+            tenant, owner = self._issuing_tenant(target), target
+        allow(issuer in tenant.get("issuers", {}), "issuer_settings")
+        settings = dict(tenant["issuers"][issuer])
         secret = self._unwrap(tenant, owner, settings.pop("secret"))
-        allow((secret.pop("purpose", None), secret.pop("adapter", None)) == ("issuer", adapter), "key")
+        allow((secret.pop("purpose", None), secret.pop("adapter", None)) == ("issuer", issuer), "key")
         return settings, secret
+
+    def _issuing_tenant(self, owner):
+        """The entry of another tenant a signed scope names: its owner's, never one for a single repository."""
+        tenant = self.config["tenants"].get(owner)
+        allow(tenant is not None, "target")
+        return tenant
 
     def _managed(self, token, context):
         """The verified job of the managed workflow, its tenant, environment and execution ID."""
@@ -236,13 +269,24 @@ class Broker:
             grant["github_provider_token"] = self._own_token(claims, tenant, permissions)
         if issue:
             # Last, so that nothing else can fail and lose the answer once a credential exists.
-            grant |= self._issued(claims, tenant, check, reader, files)
+            grant |= self._issued(claims, tenant, check, reader, files, write)
         return grant
 
-    def _provider_permissions(self, files, level):
+    def _settings(self, files):
         settings = json_object(files["settings.json"]) if "settings.json" in files else {}
         allow(settings is not None, "settings")
-        provider = settings.get("github_provider", {})
+        return settings
+
+    def _request_ip(self, files):
+        """The CIDRs the tenant says its jobs come from, none when it does not say."""
+        settings = self._settings(files)
+        if "request_ip" not in settings:
+            return []
+        allow(grants.strings(settings["request_ip"], valid_address, REQUEST_IP_LIMIT), "settings")
+        return settings["request_ip"]
+
+    def _provider_permissions(self, files, level):
+        provider = self._settings(files).get("github_provider", {})
         allow(isinstance(provider, dict) and set(provider) <= {"permissions"}, "settings")
         requested = provider.get("permissions", [])
         allow(isinstance(requested, list) and all(isinstance(name, str) for name in requested), "settings")
@@ -262,7 +306,7 @@ class Broker:
         )
 
     def _own_scope(self, claims, tenant, state_reader, files):
-        """The commit whose source this job runs, and the verified signed scope in it."""
+        """The commit whose source this job runs, the verified signed scope in it, its bytes and their reader."""
         repository, reader = claims["repository"], state_reader
         # The Provider App is never installed on the state repository; the State App reads it.
         if repository.lower() != tenant["state_repository"].lower():
@@ -283,19 +327,75 @@ class Broker:
         }
         signers = grants.signers(files.get("allowed_signers"))
         signed = self.cloud.committed_scope(reader, repository, commit)
-        return commit, grants.scope(signed, signers, identity)
+        return commit, grants.scope(signed, signers, identity), signed, reader
 
-    def _issued(self, claims, tenant, check, state_reader, files):
-        """Credentials for each stack of the job's own signed scope whose adapter has an issuer."""
-        commit, scope = self._own_scope(claims, tenant, state_reader, files)
-        stacks = grants.issuable(scope)
-        allow(stacks.keys() <= tenant.get("issuers", {}).keys(), "issuer_settings")
-        issued = {}
-        for adapter, fields in stacks.items():
-            settings, secret = self._issuer(tenant, claims["repository_owner_id"], adapter)
-            credentials = ISSUERS[adapter].issue(settings, secret, check, list(fields.values()))
-            issued |= dict(zip(fields, credentials, strict=True))
+    def _endorse(self, target, claims, commit, signed, reader):
+        """Require that a signer of the tenant `target` signed exactly the scope this job runs under.
+
+        The caller's own signature is enough when `target` admits its signer. Otherwise the same
+        commit holds a second signature, in a file named after `target`.
+        """
+        tenant = self._issuing_tenant(target)
+        try:
+            state_reader = self.cloud.installation_token(
+                tenant["state_app"], tenant["state_repository"], {"contents": "read"}, owner_id=target
+            )
+        except Denied as denied:
+            raise (Denied(403, "state_app") if denied.status == 403 else denied) from None
+        names, refusal = ("allowed_signers",), "target_signers"
+        _, config = self.cloud.config_files(state_reader, tenant["state_repository"], names, refusal)
+        try:
+            signers = grants.signers(config.get("allowed_signers"))
+        except Denied:
+            raise Denied(403, refusal) from None
+        raw, signature = signed
+        try:
+            grants.signed(raw, signature, signers)
+            return
+        except Denied:
+            pass
+        try:
+            names = (f"scope.md.{target}.sig",)
+            (signature,) = self.cloud.committed_scope(reader, claims["repository"], commit, names)
+            grants.signed(raw, signature, signers)
+        except Denied as denied:
+            raise (Denied(403, "target_signature") if denied.status == 403 else denied) from None
+
+    def _issued(self, claims, tenant, check, state_reader, files, write):
+        """Credentials for each stack of the job's own signed scope that an issuer serves."""
+        commit, scope, signed, reader = self._own_scope(claims, tenant, state_reader, files)
+        stacks, owner = grants.issuable(scope), claims["repository_owner_id"]
+        foreign = {target: [name for other, name in stacks if other == target] for target, _ in stacks if target}
+        for target in foreign:
+            self._endorse(target, claims, commit, signed, reader)
+        request_ip = self._request_ip(files)
+        # Every secret is unwrapped before the first credential exists.
+        unwrapped = [self._issuer(tenant, owner, issuer, target) for target, issuer in stacks]
+        if foreign:
+            # Before anything is minted, so that cleaning up needs no scope and no answer that arrived.
+            self.cloud.lease(self.config["lease_bucket"], owner, check + TENANTS, json.dumps(foreign).encode())
+        issued, done = {}, []
+        try:
+            for ((_, issuer), fields), (settings, secret) in zip(stacks.items(), unwrapped, strict=True):
+                entries = [{"id": stack_id} | own for stack_id, own in fields.items()]
+                credentials = ISSUERS[issuer].issue(
+                    settings, secret, check, entries, write=write, request_ip=request_ip
+                )
+                done.append((issuer, settings, secret))
+                issued |= dict(zip(fields, credentials, strict=True))
+        except Exception:
+            self._take_back(done, check)
+            raise
         return {"source_sha": commit, "issued": issued}
+
+    def _take_back(self, done, check):
+        """Revoke what a bootstrap that now fails was issued. The job's cleanup and the expiry cover the rest."""
+        for issuer, settings, secret in done:
+            try:
+                ISSUERS[issuer].revoke(settings, secret, check)
+            except Exception:
+                # The failure that led here is the answer.
+                pass
 
     def runtime_keys(self, token, body, context):
         """Lasting keys for the consumer's application, by the names its own signed scope declares."""
@@ -309,7 +409,7 @@ class Broker:
         if not names:
             return {"runtime_keys": {}}
         reader, _, _, files = self._admitted(tenant, claims["repository_id"], (*CONFIG_FILES, "allowed_signers"))
-        commit, scope = self._own_scope(claims, tenant, reader, files)
+        commit, scope, _, _ = self._own_scope(claims, tenant, reader, files)
         requested = {
             adapter: {name: user for name, user in users.items() if name in names}
             for adapter, users in grants.runtime_users(scope).items()
@@ -325,21 +425,37 @@ class Broker:
         return {"source_sha": commit, "runtime_keys": minted}
 
     def revoke(self, token, body, context):
-        """End what this job execution was issued for itself. Repeatable, and needs no proof that anything was."""
+        """End what this job execution was issued for itself. Repeatable, and needs no proof that anything was.
+
+        Every issuer of the job's own tenant is asked, and at other tenants only those the bootstrap
+        recorded. An answer names theirs as `<owner ID>/<issuer>`.
+        """
         allow(body == {}, "body", 400)
         claims, tenant, environment, check = self._managed(token, context)
         allow(environment is not None, "environment")
-        adapters, failure = sorted(tenant.get("issuers", {})), None
-        for adapter in adapters:
-            try:
-                settings, secret = self._issuer(tenant, claims["repository_owner_id"], adapter)
-                ISSUERS[adapter].revoke(settings, secret, check)
-            except Exception as error:
-                # Every other issuer is still asked; the first failure is the answer.
-                failure = failure or error
+        owner, revoked, failure = claims["repository_owner_id"], [], None
+
+        def end(target, issuers):
+            nonlocal failure
+            for issuer in issuers:
+                try:
+                    settings, secret = self._issuer(tenant, owner, issuer, target)
+                    ISSUERS[issuer].revoke(settings, secret, check)
+                except Exception as error:
+                    # Every other issuer is still asked; the first failure is the answer.
+                    failure = failure or error
+                revoked.append(f"{target}/{issuer}" if target else issuer)
+
+        end(None, sorted(tenant.get("issuers", {})))
+        try:
+            recorded = self.cloud.leased(self.config["lease_bucket"], owner, check + TENANTS) or {}
+        except Denied as denied:
+            recorded, failure = {}, failure or denied
+        for target, issuers in sorted(recorded.items()):
+            end(target, issuers)
         if failure is not None:
             raise failure
-        return {"revoked": adapters}
+        return {"revoked": revoked}
 
     def state_reader(self, token, body, context):
         allow(body == {}, "body", 400)

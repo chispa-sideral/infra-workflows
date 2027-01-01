@@ -10,8 +10,10 @@ import hcl2
 
 from infra_workflow.ansible_ad import MicrosoftAD
 from infra_workflow.contracts import require, source_path
+from infra_workflow.issued import issued_provider
 from infra_workflow.odoo import Odoo
 from infra_workflow.opentofu import OpenTofu
+from infra_workflow.providers import GITHUB_PROVIDER
 
 
 ROOT = "infra"
@@ -31,9 +33,19 @@ def discover(root, stacks):
                 signed is None or set(signed) <= set(native),
                 f"stack {stack['id']} declares providers its source does not use",
             )
-        providers = native if signed is None else signed
-        # With the fields the signed scope holds for this adapter alone, so that the review covers them.
-        found.append(stack | {"providers": sorted(providers or [])})
+        providers = (native if signed is None else signed) or []
+        login = issued_provider(stack)
+        require(
+            login is None or login in providers,
+            f"stack {stack['id']} declares permissions for {login}, which is not among its providers",
+        )
+        require(
+            "tenant" not in stack or GITHUB_PROVIDER not in providers,
+            f"stack {stack['id']} acts on another tenant, so it cannot use {GITHUB_PROVIDER}; "
+            "leave it out of the stack's providers",
+        )
+        # With the fields the signed scope holds for this stack alone, so that the review covers them.
+        found.append(stack | {"providers": sorted(providers)})
     spec = {"stacks": found}
     if (root / ROOT / "verify.py").exists():
         source_path(root, ROOT + "/verify.py")

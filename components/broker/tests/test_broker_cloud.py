@@ -67,6 +67,24 @@ class CloudTests(unittest.TestCase):
         # The metadata token is reused until it nears expiry.
         self.assertEqual([request[1] for request in self.requests].count(cloud.METADATA_TOKEN), 1)
 
+    def test_a_lease_can_hold_what_a_later_request_of_the_job_reads(self):
+        url = cloud.STORAGE + "bucket/leases/456/789-tenants"
+        self.answers[("PUT", url)] = (200, b"")
+        self.cloud.lease("bucket", "456", "789-tenants", b'{"777": ["stub"]}')
+        _, _, headers, body = self.sent("PUT", url)
+        self.assertEqual((body, headers["Content-Length"]), (b'{"777": ["stub"]}', "17"))
+        self.assertEqual(headers["x-goog-if-generation-match"], "0")
+        self.answers[("GET", url)] = (200, body)
+        self.assertEqual(self.cloud.leased("bucket", "456", "789-tenants"), {"777": ["stub"]})
+        self.answers[("GET", url)] = (404, b"")
+        self.assertIsNone(self.cloud.leased("bucket", "456", "789-tenants"))
+        # Only a missing object means that nothing was recorded.
+        for answer in ((403, b""), (500, b""), (200, b""), (200, b"[]")):
+            self.answers[("GET", url)] = answer
+            with self.subTest(answer=answer), self.assertRaises(Denied) as denied:
+                self.cloud.leased("bucket", "456", "789-tenants")
+            self.assertEqual(denied.exception.status, 502)
+
     def test_unwrap_binds_the_ciphertext_to_its_additional_authenticated_data(self):
         url = f"{cloud.KMS}{KEY}:decrypt"
         self.answers[("POST", url)] = (200, {"plaintext": b64(b"secret")})

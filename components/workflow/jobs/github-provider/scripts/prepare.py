@@ -14,7 +14,7 @@ from infra_workflow import broker_client, runtime
 from infra_workflow.config import load_config
 from infra_workflow.contracts import require
 from infra_workflow.git_state import GitState
-from infra_workflow.issued import ISSUED
+from infra_workflow.issued import issuer
 from infra_workflow.job import guarded, output, pinned_config_commit
 from infra_workflow.providers import GITHUB_PROVIDER, names_one_repository
 
@@ -24,9 +24,13 @@ def reviewed_stacks():
     return json.loads(os.environ["INFRA_STACKS"]) if os.environ.get("INFRA_ALLOW_PROVIDER") == "true" else []
 
 
-def issued_adapters(stacks):
-    """The adapter of each stack whose login the broker issues, by stack ID."""
-    return {stack["id"]: stack["adapter"] for stack in stacks if stack["adapter"] in ISSUED}
+def issuers(stacks):
+    """The issuer of each stack whose login the broker issues, by stack ID, as `/v1/revoke` names it."""
+    return {
+        stack["id"]: f"{stack['tenant']}/{name}" if "tenant" in stack else name
+        for stack in stacks
+        if (name := issuer(stack))
+    }
 
 
 def prepare_bootstrap():
@@ -40,7 +44,7 @@ def prepare_bootstrap():
     env = os.environ
     location = broker_client.managed(env.get("INFRA_BROKER", ""), env.get("INFRA_WORKFLOW_REF", ""))
     stacks = reviewed_stacks()
-    expected = issued_adapters(stacks)
+    expected = issuers(stacks)
     body = {"github_provider": any(GITHUB_PROVIDER in stack["providers"] for stack in stacks)}
     grant = broker_client.call("/v1/bootstrap", location, env, body | ({"issue": True} if expected else {}))
     issued = grant.get("issued", {})
@@ -106,15 +110,18 @@ def revoke_tokens():
     """Last step of a job: end the installation tokens it was handed, and what the broker issued for its stacks.
 
     The broker is asked whenever a reviewed stack has an issued login, also when this job received
-    none: a bootstrap that failed or was cancelled may still have left one behind.
+    none: a bootstrap that failed or was cancelled may still have left one behind. Without a
+    bootstrap that succeeded, only the broker knows whether it got as far as another tenant; it
+    fails the request itself when it cannot end what it recorded there.
     """
+    bootstrapped = bool(os.environ.get("INFRA_STATE_TOKEN"))
     for name in ("INFRA_STATE_TOKEN", "INFRA_GITHUB_PROVIDER_TOKEN"):
         if os.environ.get(name):
             broker_client.revoke(os.environ[name])
-    adapters = set(issued_adapters(reviewed_stacks()).values())
-    if adapters:
+    names = set(issuers(reviewed_stacks()).values())
+    if names:
         location = broker_client.managed(os.environ.get("INFRA_BROKER", ""), os.environ.get("INFRA_WORKFLOW_REF", ""))
-        broker_client.revoke_issued(location, os.environ, adapters)
+        broker_client.revoke_issued(location, os.environ, {n for n in names if bootstrapped or "/" not in n})
 
 
 if __name__ == "__main__":
