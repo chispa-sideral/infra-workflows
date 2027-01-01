@@ -94,7 +94,8 @@ def login(payload, providers, repository, state_repository, env, reserved_audien
                 names_one_repository(value, (state_repository, workflow_repository), oidc=oidc)
                 for value in [*values.values(), *filter(None, [profile.get("audience")])]
             ),
-            "provider profile names one repository, but the login serves the whole tenant" + where,
+            f"provider profile for {provider} names one repository, but the login serves the whole tenant;"
+            " see docs/bootstrap.md#a-login-names-no-single-repository",
         )
         if variable:
             files[variable] = (profile["audience"], values)

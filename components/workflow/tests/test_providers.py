@@ -97,8 +97,8 @@ class ProviderTests(unittest.TestCase):
                 self.file_profile(credentials=value),
             ]
         message = (
-            "provider profile names one repository, but the login serves the whole tenant"
-            " for example/service; see docs/bootstrap.md#provider-logins"
+            "provider profile for example/service names one repository, but the login serves the whole tenant;"
+            " see docs/bootstrap.md#a-login-names-no-single-repository"
         )
         for profile in profiles:
             with self.subTest(profile=profile):
