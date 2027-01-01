@@ -153,8 +153,11 @@ def publish_decision(decision, review_packet):
 
 
 def terminal_result(adapter, result):
-    """Only the CLI's terminal error envelope can authorize another attempt."""
-    status = None
+    """Only the CLI's terminal error envelope can authorize another attempt.
+
+    A rejection names the class of the failure in fixed words, never the CLI's own text.
+    """
+    status = failure = None
     if adapter == "claude":
         event = json.loads(result.stdout)
         require(isinstance(event, dict) and event.get("type") == "result", "invalid Claude result")
@@ -162,6 +165,9 @@ def terminal_result(adapter, result):
             return json.dumps(event.get("structured_output")), None
         if result.returncode == 1 and event.get("is_error") is True and "structured_output" not in event:
             status = event.get("api_error_status")
+            # The CLI sets a null status when a request got no HTTP answer.
+            null_status = "api_error_status" in event and status is None
+            failure = "transport/connection error" if null_status else "no HTTP status"
     else:
         events = [json.loads(line) for line in result.stdout.splitlines()]
         require(events and all(isinstance(e, dict) for e in events), "invalid Codex events")
@@ -179,15 +185,18 @@ def terminal_result(adapter, result):
             require(len(messages) == 1, "ambiguous Codex decision")
             return messages[0], None
         if result.returncode == 1 and terminal.get("type") == "turn.failed" and not messages:
+            failure = "no HTTP status"
             message = terminal["error"]["message"]
             match = re.match(r"(?:exceeded retry limit, last status: |unexpected status )(\d{3})\b", message)
             if match:
                 status = int(match[1])
     if status == 429:
         return None, "rate limited"
-    if status in (502, 503, 504, 529):
+    if status in (500, 502, 503, 504, 529):
         return None, "provider unavailable"
-    raise Rejected(f"{adapter} review did not complete")
+    if status is not None:
+        failure = f"HTTP {status}" if type(status) is int and 100 <= status <= 599 else "invalid HTTP status"
+    raise Rejected(f"{adapter} review did not complete" + (f" ({failure})" if failure else ""))
 
 
 def attempt(binary, adapter, model, effort, endpoint, secrets, area, packet):

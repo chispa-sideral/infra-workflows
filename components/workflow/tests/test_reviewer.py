@@ -537,7 +537,56 @@ class OrderedReviewerTests(unittest.TestCase):
                 self.assertEqual(run.call_count, 2)
                 self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CODE_MAX_RETRIES"], retries)
                 self.assertEqual(decrypt.call_count, 0 if url else 1)
-                self.assertEqual(json.loads((area / "failure.json").read_bytes())["attempts"], [])
+                self.assertEqual(
+                    json.loads((area / "failure.json").read_bytes()),
+                    {"failure": "claude review did not complete (transport/connection error)", "attempts": []},
+                )
+
+    def test_an_upstream_500_advances_to_the_next_reviewer(self):
+        cfg = make_config(
+            "claude",
+            "sonnet",
+            adapters={a: ReviewerAdapterConfig("https://example.invalid", "none") for a in ("claude", "codex")},
+        )
+        prepared = packet("source", IDENTITY, {"stacks": STACKS}, {"scope": "test"}, {"infra/main.tf": "#"})
+        failed = subprocess.CompletedProcess([], 1, '{"type":"result","is_error":true,"api_error_status":500}', "")
+        decision = json.dumps({"decision": "approve", "reasons": ["Safe"], "safety_assessment": "Reviewed"})
+        events = [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": decision}},
+            {"type": "turn.completed"},
+        ]
+        approved = subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, events)), "")
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(subprocess, "run", side_effect=started(failed, approved)),
+        ):
+            area = Path(root)
+            (area / "decision-schema.json").write_text("{}")
+            reviewer.run_preferences(area, cfg, make_boot(), reviewer.selections(self.entries), False, prepared)
+            record = json.loads((area / "decision.json").read_bytes())
+        self.assertEqual(record["reviewer"], "codex/astra:high")
+        self.assertEqual(record["attempts"], ["claude/sonnet:medium (provider unavailable)"])
+
+    def test_a_rejection_names_only_the_class_of_the_failure(self):
+        private = "private body https://example.invalid/key"
+        claude = {"type": "result", "is_error": True, "result": private}
+        for adapter, event, failure in [
+            ("claude", claude | {"api_error_status": 400}, " (HTTP 400)"),
+            ("claude", claude | {"api_error_status": 401}, " (HTTP 401)"),
+            ("claude", claude | {"api_error_status": None}, " (transport/connection error)"),
+            ("claude", claude, " (no HTTP status)"),
+            ("claude", claude | {"api_error_status": private}, " (invalid HTTP status)"),
+            ("claude", claude | {"api_error_status": 500, "structured_output": {"decision": "approve"}}, ""),
+            (
+                "codex",
+                {"type": "turn.failed", "error": {"message": f"unexpected status 401 Unauthorized: {private}"}},
+                " (HTTP 401)",
+            ),
+            ("codex", {"type": "turn.failed", "error": {"message": private}}, " (no HTTP status)"),
+        ]:
+            with self.subTest(event=event), self.assertRaises(Rejected) as rejected:
+                reviewer.terminal_result(adapter, subprocess.CompletedProcess([], 1, json.dumps(event), private))
+            self.assertEqual(str(rejected.exception), f"{adapter} review did not complete{failure}")
 
     def test_only_terminal_provider_status_can_advance(self):
         for event in [
@@ -582,6 +631,7 @@ class OrderedReviewerTests(unittest.TestCase):
                 "unexpected status 503 Service Unavailable: service unavailable, url: https://example.invalid",
                 "provider unavailable",
             ),
+            ("exceeded retry limit, last status: 500 Internal Server Error", "provider unavailable"),
         ]:
             events = [{"type": "error", "message": message}, {"type": "turn.failed", "error": {"message": message}}]
             result = subprocess.CompletedProcess([], 1, "\n".join(map(json.dumps, events)), "")

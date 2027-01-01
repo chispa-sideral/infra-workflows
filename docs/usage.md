@@ -251,11 +251,14 @@ reviewers:
 ```
 
 Each entry specifies `adapter/model:effort`. Use `low`, `medium` or `high`.
-Each gate starts at the top. It advances on a confirmed rate limit or temporary
-provider outage. An approval, rejection or escalation ends that review.
-Missing or invalid decisions, authentication failures, unknown errors and
-exhausted lists fail closed. The report shows the selected reviewer and why
-earlier attempts were skipped.
+Each gate starts at the top. It advances on a confirmed rate limit (HTTP `429`)
+or temporary provider outage (HTTP `500`, `502`, `503`, `504` or `529`). An
+approval, rejection or escalation ends that review.
+Missing or invalid decisions, authentication failures, connection failures,
+unknown errors and exhausted lists fail closed. The report shows the selected
+reviewer and why earlier attempts were skipped. When a reviewer's error stops the
+gate, the report names its class, such as `HTTP 401` or
+`transport/connection error`, without the provider's response.
 
 A single `reviewer` still takes `adapter` and `model` and runs once. Omit both
 fields to inherit the [tenant or shared defaults](bootstrap.md#ordered-reviewers).

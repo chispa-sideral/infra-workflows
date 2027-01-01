@@ -59,6 +59,15 @@ repository must change it before `v2` moves to this release.
   subject that the whole tenant shares. An apply login is first exercised by a
   push to the admitted branch, so a PR run does not show that it is clean.
 
+## Unreleased — reviewer fallback on HTTP 500
+
+No caller changes anything.
+
+- **Fallback:** an HTTP `500` from a reviewer's provider now counts as a
+  temporary outage, so an [ordered list](usage.md) advances to its next reviewer.
+- **Diagnostics:** a reviewer error that stops a gate names its class, such as
+  `HTTP 401` or `transport/connection error`, and never the provider's response.
+
 ## v2.3.0 and broker-v0.4.0 — opt-in read-only `actions` for the GitHub provider
 
 No caller changes anything, and a tenant that does not opt in keeps the same
