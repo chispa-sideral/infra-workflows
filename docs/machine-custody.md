@@ -177,9 +177,11 @@ neither `infra/scope.md` nor `infra/scope.md.sig` exists on the admitted base
 branch (first-time onboarding, or after scope deletion), PR runs inherit the tenant or shared defaults. Brokered identities and state tokens are excluded from OpenTofu
 subprocesses, verification scripts, and artifacts.
 
-Changing `config/` takes two things that only the tenant's administrator
-holds: administrator access to `<state-repo>`, and, to edit an encrypted file
-or its recipient list, a private identity that is already a recipient (see
+Changing `config/` takes two things that the tenant's administrator controls:
+administrator access to `<state-repo>`, and, to edit an encrypted file
+or its recipient list, a private identity that is already a recipient. That is
+the off-host recovery identity or, with the administrator's approval, the config
+identity that an operator unwraps with the tenant's KMS key (see
 [change config on a running tenant](bootstrap.md#change-config-on-a-running-tenant)).
 Neither is stored in infra-workflows. An agent that
 [operates a state repository from the infra-workflows project](intent.md#tenant-state-repositories-operated-from-this-project)
