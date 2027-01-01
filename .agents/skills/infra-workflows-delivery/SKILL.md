@@ -12,6 +12,12 @@ as the project procedure. An agent given one bounded step of another agent's
 change, or a request that changes no code here, does that step with the
 project's tasks.
 
+For the first kind, a merge to `main` runs the checks workflow and nothing
+else: it publishes and deploys nothing. Callers run a moving release tag such
+as `v2`, and the broker image is published only from a `broker-v*` tag, so
+merging alone does not roll a change out to tenants;
+[releases](../../../docs/releases.md#versioning-and-tags) do that separately.
+
 A change in a tenant's state repository is the second kind. Nothing in this
 repository changes, so it has no PR and no judge call here. The rest of this
 skill is what the docs do not say about making one.
