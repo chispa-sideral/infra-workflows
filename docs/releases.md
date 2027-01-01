@@ -1,9 +1,12 @@
 # Releases and migration
 
-## Unreleased — Cloudflare tokens issued per job, and stacks of another tenant
+## v2.4.0 and broker-v0.5.0 (2027-01-01) — issued Cloudflare tokens, tenant-wide login validation, and reviewer HTTP 500 fallback
 
-No caller changes anything, and a tenant that does not opt in keeps its current
-Cloudflare login. This needs a new broker image and a `v2` release.
+No caller changes anything, and a tenant that does not opt in to issued
+Cloudflare tokens keeps its current Cloudflare login. A tenant whose shared
+login is locked to one repository must change it before `v2` moves to this
+release. Cloudflare token issuance requires `broker-v0.5.0` and this `v2`
+release; follow [the rollout order](#switch-a-tenant-to-issued-cloudflare-tokens).
 
 - **Issued Cloudflare tokens:** an `opentofu` stack can
   [declare its Cloudflare permissions](usage.md#the-cloudflare-permissions-of-a-stack)
@@ -16,17 +19,36 @@ Cloudflare login. This needs a new broker image and a `v2` release.
   `tenant`, when a signer of that tenant signed the scope too.
 - **New tenant setting:** [`request_ip`](bootstrap.md#runner-addresses) in
   `config/settings.json`, required to issue Cloudflare tokens and otherwise unused.
-- **Broker:** new optional [`issuers.cloudflare`](broker.md#configuration)
+- **Broker (`broker-v0.5.0`):** new optional [`issuers.cloudflare`](broker.md#configuration)
   settings. `/v1/revoke` now reads one more object from the lease bucket in every
   job that has an issued login, `odoo` stacks included. The roles the
   [deployment](broker.md#deploy) lists already allow it.
+- **Shared logins that name one repository are refused:** a provider profile, or
+  `tailscale.audience` in `config/settings.json`, that
+  [names one repository](bootstrap.md#a-login-names-no-single-repository) — the
+  GitHub OIDC subject `repo:OWNER/REPO`, or `https://github.com/OWNER/REPO` as an
+  audience — is refused (the state repository and the workflow repository stay
+  allowed). Every job whose stacks select that profile, and every job that joins
+  the tailnet with that audience, fails. Before `v2` moves, the tenant
+  administrator checks both provider files and `tailscale.audience` for those
+  two forms and gives each login an audience or subject that the whole tenant
+  shares. An apply login is first exercised by a push to the admitted branch, so
+  a PR run does not show that it is clean.
+- **Reviewer fallback on HTTP 500 and diagnostics:** an HTTP `500` from a
+  reviewer's provider now counts as a temporary outage, so an
+  [ordered list](usage.md) advances to its next reviewer. A reviewer error that
+  stops a gate names its class, such as `HTTP 401` or
+  `transport/connection error`, and never the provider's response.
+- **Ownership and tenant-wide credential docs:** clarified
+  [what the tenant side owns versus each consumer](intent.md) and documented
+  tenant-wide [provider logins and first-login bootstrap](bootstrap.md#4-provider-logins-and-oidc).
 
 ### Switch a tenant to issued Cloudflare tokens
 
 Both the broker and the workflow refuse a whole scope that holds a field they do
 not know, and the workflow a setting it does not know. Follow this order:
 
-1. **The operator deploys the new broker image** to staging and confirms there
+1. **The operator deploys `broker-v0.5.0`** to staging and confirms there
    [what the tests cannot](broker.md#staging): that Cloudflare accepts the address
    condition and refuses a token from any other address. Then the operator deploys it
    to production. To restrict the minter token to the broker, first
@@ -41,32 +63,6 @@ not know, and the workflow a setting it does not know. Follow this order:
    tenant signs too for a stack that names one.
 5. **When no stack uses it any more,** the tenant administrator removes
    `cloudflare/cloudflare` from both provider files and deletes the static tokens.
-
-## Unreleased — shared logins that name one repository are refused
-
-No caller changes anything. A tenant whose shared login is locked to one
-repository must change it before `v2` moves to this release.
-
-- **What is refused:** a provider profile, or `tailscale.audience` in
-  `config/settings.json`, that
-  [names one repository](bootstrap.md#a-login-names-no-single-repository): the
-  GitHub OIDC subject `repo:OWNER/REPO`, or `https://github.com/OWNER/REPO` as an
-  audience. The state repository and the workflow repository stay allowed.
-- **What fails:** every job whose stacks select that profile, and every job that
-  joins the tailnet with that audience.
-- **Before `v2` moves:** the tenant administrator checks both provider files and
-  `tailscale.audience` for those two forms and gives each login an audience or
-  subject that the whole tenant shares. An apply login is first exercised by a
-  push to the admitted branch, so a PR run does not show that it is clean.
-
-## Unreleased — reviewer fallback on HTTP 500
-
-No caller changes anything.
-
-- **Fallback:** an HTTP `500` from a reviewer's provider now counts as a
-  temporary outage, so an [ordered list](usage.md) advances to its next reviewer.
-- **Diagnostics:** a reviewer error that stops a gate names its class, such as
-  `HTTP 401` or `transport/connection error`, and never the provider's response.
 
 ## v2.3.0 and broker-v0.4.0 — opt-in read-only `actions` for the GitHub provider
 
