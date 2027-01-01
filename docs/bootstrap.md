@@ -92,7 +92,8 @@ identity, as in an organization.
 Create `.sops.yaml` on `main` targeting the public recipient of the tenant's
 config identity and the off-host `recovery_recipient`. The broker releases the
 config identity only to jobs, so an administrator edits these files with the
-recovery identity or [an approved KMS unwrap](#change-config-on-a-running-tenant).
+recovery identity, or approves
+[a KMS unwrap](#change-config-on-a-running-tenant) by an operator.
 The recovery identity also reads tenant data
 [without the broker](broker.md#break-glass-recovery):
 
@@ -318,8 +319,9 @@ public API.
 
 Like every provider login, it is one per phase for the whole tenant. If the
 phase files already have a `tailscale/tailscale` entry, it serves the next
-consumer too: when it lacks a scope or a tag, widen its identity instead of
-replacing the entry. Replace an identity that admits only one repository with
+consumer too: when it lacks a scope or a tag,
+[widen its identity](#create-the-first-login) instead of replacing the entry.
+Replace an identity that admits only one repository with
 one that matches the rules below.
 
 Use two federated identities for the issuer
@@ -330,27 +332,30 @@ Use two federated identities for the issuer
 | Subject | `repo:OWNER@<owner_id>/*:environment:machines-planner` | `repo:OWNER@<owner_id>/*:environment:machines-executor` |
 | To manage OAuth clients | `oauth_keys:read` | `oauth_keys` |
 | To manage federated identities, including these two | `federated_keys:read` | `federated_keys` |
-| To give a client `devices:core` or `auth_keys` | nothing more | the same scopes, and a tag |
+| To give a client or an identity other scopes | nothing more | the same scopes, and a tag if they include `devices:core` or `auth_keys` |
 
 - **Subject:** it matches every repository of the owner, the state repository
   included, in that phase's environment only. If some of them use another `sub`
-  format, change the part before `:environment:` as
-  [the joining identity](#the-federated-identity) describes.
+  format, adapt the pattern as
+  [the joining identity](#the-federated-identity) describes, and keep the
+  environment in it.
 - **Custom claim rules:** add the three rules of
   [the joining identity](#the-federated-identity), with the same values:
   `job_workflow_ref`, `repository_owner_id` and `runner_environment`. Do not add
   a rule that names one repository.
 - **Several trust domains under one owner:** an identity takes a single subject
   pattern, so it cannot list repositories. Narrow the part before
-  `:environment:` to a pattern that only this tenant's repositories match, such
-  as a shared name prefix. Without one, managed jobs of the other domain can use
-  this login too if its administrator configures the same client ID.
+  `:environment:` to a pattern that only this tenant's repositories match, the
+  state repository included, such as a shared name prefix. Without one, managed
+  jobs of the other domain can use this login too: the client ID is not a
+  secret.
 - **Scopes:** choose them for what the tenant's consumers manage, not only for
   the consumer that asked first. For other kinds of resource, add the matching
   [Tailscale scope](https://tailscale.com/kb/1623/trust-credentials), its
   `:read` form for preview.
 - **Tag:** give the apply identity a tag that covers the tags consumers assign:
-  that tag itself, or one that owns them in the tailnet policy. Every consumer's
+  that tag itself, or one that owns them under `tagOwners` in the tailnet
+  policy, which must define it first. Every consumer's
   apply can then use all of them; which ones a consumer may use goes in its
   signed scope.
 - **Preview must read every kind of key that consumers manage.** When Tailscale
@@ -383,10 +388,11 @@ The two identities belong to the tenant, so the state repository's
 the same login, so it cannot log in to create the first pair. Break that loop
 once:
 
-1. The operator creates both identities with a Tailscale API access token that
-   expires in one day, then revokes the token. Do not pass it to the pipeline:
-   it carries all of the operator's own permissions, and so would every phase
-   that receives it.
+1. The operator creates both identities, including the `federated_keys` scopes
+   that step 3 needs, in the Tailscale admin console. To create them through
+   the API instead, use an API access token that expires in one day, then revoke
+   it. Do not pass it to the pipeline: it carries all of the operator's own
+   permissions, and so would every phase that receives it.
 2. The operator adds both logins to the phase files, as
    [a config change](#change-config-on-a-running-tenant).
 3. The state repository declares both as `tailscale_federated_identity` in its
@@ -395,14 +401,24 @@ once:
    them: a replaced identity has a new client ID, which the phase files do not
    hold, so every consumer's Tailscale stacks are locked out.
 
-From then on the identities change through PRs in the state repository.
-Consumers declare only their own Tailscale resources, in their own `infra/`.
+From then on the identities change through PRs in the state repository, with one
+exception: the apply identity can hand out only the scopes and tags it holds. To
+give it a new one, the operator widens it in Tailscale first, then the state
+repository's `infra/` declares the same.
 
-Every consumer that uses the provider receives this login, and an apply
-identity with `federated_keys` can change any federated identity of the
-tailnet, these two included. As with any login, what limits a consumer is its
-signed scope and the two gates, so have that scope name the Tailscale clients,
-identities and tags the consumer manages, and never these two identities.
+Consumers declare only their own Tailscale resources, in their own `infra/`.
+Every consumer that uses the provider receives this login, and its reach is the
+whole tailnet:
+
+- **`federated_keys`** can change the trust rule of any federated identity or
+  delete it, these two and [the joining identity](#the-federated-identity)
+  included, and can create one that admits callers outside `infra.yml`.
+- **`oauth_keys`** can change or delete any OAuth client, and can create one
+  whose secret does not expire.
+
+As with any login, what limits a consumer is its signed scope and the two gates.
+Have that scope name the clients, identities, scopes and tags the consumer
+manages, and never an identity of the tenant.
 
 ### Odoo job keys
 
@@ -712,16 +728,18 @@ its limits do not cover the resource, its signed scope.
   write the JSON, then `sops --encrypt --in-place config/<name>.sops.json`.
 - **Editing an existing file or changing the recipient list** needs a private
   identity that is already a recipient. The broker releases the config identity
-  only to jobs. An operator who may decrypt with the tenant's KMS key can, with
-  the tenant administrator's approval, unwrap the `config` entry of
-  `config/keys.json` with the same
-  [additional authenticated data](broker.md#tenant-key-registry) and pass its
-  `age_key` to `sops` as `SOPS_AGE_KEY` in that process only, never on disk or
-  in output. Otherwise the tenant administrator runs the `sops` step where the
+  only to jobs, so the tenant administrator runs the `sops` step where the
   off-host recovery key is held, for example to change recipients:
   ```sh
   for f in config/*.sops.json; do sops updatekeys --yes "$f"; done
   ```
+  Alternatively, with the tenant administrator's approval, an operator who may
+  decrypt with the tenant's KMS key unwraps the `config` entry of
+  `config/keys.json` with the same
+  [additional authenticated data](broker.md#tenant-key-registry) and passes its
+  `age_key` to `sops` as `SOPS_AGE_KEY` in that process only, never on disk or
+  in output. Do not grant that decrypt access just for an edit: the same key
+  also unwraps every repository's state identity and the issuers' secrets.
   When neither identity is available, recreate each file from the original
   secret values instead.
 - **Removing a recipient:** `sops updatekeys` alone retains the existing data
