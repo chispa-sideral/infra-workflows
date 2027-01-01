@@ -123,7 +123,7 @@ login per phase, and every consumer whose stacks use that provider receives it:
 Creating the cloud identity behind the first login of a provider is a one-time
 manual step when nothing can declare it yet. Afterwards, declare it in the state
 repository's [own `infra/`](#self-managed-infra-in-state-repo) where that root
-can manage it.
+can manage it. [Tailscale](#create-the-first-login) is a worked example.
 
 Each phase file (`config/providers-preview.sops.json` and
 `config/providers-apply.sops.json`) maps lowercase `namespace/name` provider
@@ -309,34 +309,51 @@ Use native OIDC when the provider needs to request fresh tokens itself.
 
 ### Tailscale provider logins
 
-A consumer that manages Tailscale credentials from `infra/`, such as the OAuth
-client of a Kubernetes operator, needs a `tailscale/tailscale` login. This is
-not [the identity that joins jobs to the tailnet](#the-federated-identity), and
-the login alone does not need `tailscale: true`: the provider calls Tailscale's
+Consumers that manage Tailscale resources from their own `infra/`, such as the
+OAuth client of a Kubernetes operator, need the tenant to have a
+`tailscale/tailscale` login. This is not
+[the identity that joins jobs to the tailnet](#the-federated-identity), and the
+login alone does not need `tailscale: true`: the provider calls Tailscale's
 public API.
 
-**One consumer per tenant:** a phase file holds one login per provider address,
-shared by the whole tenant, and the identities below admit one repository.
-Before adding this login, check that neither file already has a
-`tailscale/tailscale` entry: replacing it locks out the consumer that uses it.
+Like every provider login, it is one per phase for the whole tenant. If the
+phase files already have a `tailscale/tailscale` entry, it serves the next
+consumer too: when it lacks a scope or a tag, widen its identity instead of
+replacing the entry. Replace an identity that admits only one repository with
+one that matches the rules below.
 
 Use two federated identities for the issuer
 `https://token.actions.githubusercontent.com`, one per phase:
 
 | | Preview | Apply |
 | --- | --- | --- |
-| End of the subject | `:environment:machines-planner` | `:environment:machines-executor` |
+| Subject | `repo:OWNER@<owner_id>/*:environment:machines-planner` | `repo:OWNER@<owner_id>/*:environment:machines-executor` |
 | To manage OAuth clients | `oauth_keys:read` | `oauth_keys` |
 | To manage federated identities, including these two | `federated_keys:read` | `federated_keys` |
 | To give a client `devices:core` or `auth_keys` | nothing more | the same scopes, and a tag |
 
-- **Subject and claims:** name the one consumer repository in the subject, in
-  the `sub` format that repository uses, and add the three claim rules of
-  [the joining identity](#the-federated-identity).
-- **Tag:** give the apply identity the narrowest tag that covers the tags its
-  clients need: that tag itself, or one that owns it in the tailnet policy. A
-  tag that owns many others lets the consumer enroll devices under all of them.
-- **Preview must read every kind of key the root manages.** When Tailscale
+- **Subject:** it matches every repository of the owner, the state repository
+  included, in that phase's environment only. If some of them use another `sub`
+  format, change the part before `:environment:` as
+  [the joining identity](#the-federated-identity) describes.
+- **Custom claim rules:** add the three rules of
+  [the joining identity](#the-federated-identity), with the same values:
+  `job_workflow_ref`, `repository_owner_id` and `runner_environment`. Do not add
+  a rule that names one repository.
+- **Several trust domains under one owner:** an identity takes a single subject
+  pattern, so it cannot list repositories. Narrow the part before
+  `:environment:` to a pattern that only this tenant's repositories match, such
+  as a shared name prefix. Without one, managed jobs of the other domain can use
+  this login too if its administrator configures the same client ID.
+- **Scopes:** choose them for what the tenant's consumers manage, not only for
+  the consumer that asked first. For other kinds of resource, add the matching
+  [Tailscale scope](https://tailscale.com/kb/1623/trust-credentials), its
+  `:read` form for preview.
+- **Tag:** give the apply identity a tag that covers the tags consumers assign:
+  that tag itself, or one that owns them in the tailnet policy. Every consumer's
+  apply can then use all of them; which ones a consumer may use goes in its
+  signed scope.
+- **Preview must read every kind of key that consumers manage.** When Tailscale
   answers `404` for a key, the provider treats it as deleted and plans a new
   one, so each apply can create another long-lived client. After the first
   apply, check that a second preview shows no change before anything else is
@@ -361,8 +378,10 @@ identity's client ID:
 
 #### Create the first login
 
-The consumer owns its identities, but its pipeline cannot log in to create the
-first pair. Break that loop once:
+The two identities belong to the tenant, so the state repository's
+[own `infra/`](#self-managed-infra-in-state-repo) declares them. That root uses
+the same login, so it cannot log in to create the first pair. Break that loop
+once:
 
 1. The operator creates both identities with a Tailscale API access token that
    expires in one day, then revokes the token. Do not pass it to the pipeline:
@@ -370,15 +389,20 @@ first pair. Break that loop once:
    that receives it.
 2. The operator adds both logins to the phase files, as
    [a config change](#change-config-on-a-running-tenant).
-3. The consumer declares both as `tailscale_federated_identity` in `infra/`,
-   with `import {}` blocks whose `id` is the client ID. Its signed scope must
-   authorize the import and should forbid replacing or destroying them: a
-   replaced identity has a new client ID, which the phase files do not hold, so
-   the consumer is locked out.
+3. The state repository declares both as `tailscale_federated_identity` in its
+   `infra/`, with `import {}` blocks whose `id` is the client ID. Its signed
+   scope must authorize the import and should forbid replacing or destroying
+   them: a replaced identity has a new client ID, which the phase files do not
+   hold, so every consumer's Tailscale stacks are locked out.
 
-From then on the identities change through the consumer's PRs. An apply
-identity with `federated_keys` can change its own access, so the signed scope
-and the two gates are what limit it.
+From then on the identities change through PRs in the state repository.
+Consumers declare only their own Tailscale resources, in their own `infra/`.
+
+Every consumer that uses the provider receives this login, and an apply
+identity with `federated_keys` can change any federated identity of the
+tailnet, these two included. As with any login, what limits a consumer is its
+signed scope and the two gates, so have that scope name the Tailscale clients,
+identities and tags the consumer manages, and never these two identities.
 
 ### Odoo job keys
 

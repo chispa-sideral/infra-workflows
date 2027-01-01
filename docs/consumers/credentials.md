@@ -55,9 +55,9 @@ When the operator configures
 an `oidc` profile for that provider in the state repository's phase file, the
 provider uses the gated job's GitHub identity to authenticate preview or apply;
 see [Provider logins and OIDC](../bootstrap.md#4-provider-logins-and-oidc).
-When the identity to declare is the login itself, the operator creates it once
-and the project adopts it; see
-[Create the first login](../bootstrap.md#create-the-first-login).
+That login and the identity behind it belong to the tenant, so the project does
+not declare them. If the tenant has no login for the provider yet,
+[request one](../capture.md#cloud-access-what-to-send-and-what-to-do-yourself).
 
 ## Example: native delivery from apply
 
