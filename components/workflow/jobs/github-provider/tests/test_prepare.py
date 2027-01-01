@@ -196,7 +196,10 @@ class PrepareTests(unittest.TestCase):
             ):
                 bootstrap.return_value.config_commit = pin
                 bootstrap.return_value.reserved_audiences = reserved or self.location.reserved_audiences
-                load.return_value.tailscale = parse_settings(json.dumps(settings))[-1]
+                bootstrap.return_value.state_repository = "tenant/infra-state"
+                parsed = parse_settings(json.dumps(settings))
+                load.return_value.tailscale = parsed.tailscale
+                load.return_value.workflow_repository = parsed.workflow_repository
                 try:
                     prepare.prepare_tailscale()
                 except Rejected:
@@ -227,6 +230,24 @@ class PrepareTests(unittest.TestCase):
             self.tailscale_outputs({"tailscale": block}, "false", reserved=("api.tailscale.com/client",))
         joined = self.tailscale_outputs({"tailscale": block | {"audience": "custom-audience"}}, "false")
         self.assertEqual(joined["audience"], "custom-audience")
+
+    def test_the_join_refuses_an_audience_that_names_one_repository(self):
+        block = {"oauth_client_id": "client", "tags": ["tag:ci"]}
+        for audience in ["https://github.com/tenant/app", "repo:tenant/app:environment:machines-executor"]:
+            with (
+                self.subTest(audience=audience),
+                self.assertRaisesRegex(Rejected, "^tailscale.audience names one repository") as refused,
+            ):
+                self.tailscale_outputs({"tailscale": block | {"audience": audience}}, "false")
+            self.assertNotIn("tenant/app", str(refused.exception))
+        for audience in [
+            "https://github.com/tenant",
+            "https://github.com/tenant/infra-state",
+            "https://github.com/chispa-sideral/infra-workflows",
+        ]:
+            with self.subTest(audience=audience):
+                joined = self.tailscale_outputs({"tailscale": block | {"audience": audience}}, "false")
+                self.assertEqual(joined["audience"], audience)
 
     def test_only_the_trust_gate_joins_without_a_config_pin(self):
         settings = {"tailscale": {"oauth_client_id": "client", "tags": ["tag:ci"]}}

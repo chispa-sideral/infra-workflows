@@ -1,5 +1,22 @@
 # Releases and migration
 
+## Unreleased — shared logins that name one repository are refused
+
+No caller changes anything. A tenant whose shared login is locked to one
+repository must change it before `v2` moves to this release.
+
+- **What is refused:** a provider profile, or `tailscale.audience` in
+  `config/settings.json`, that
+  [names one repository](bootstrap.md#a-login-names-no-single-repository): the
+  GitHub OIDC subject `repo:OWNER/REPO`, or `https://github.com/OWNER/REPO` as an
+  audience. The state repository and the workflow repository stay allowed.
+- **What fails:** every job whose stacks select that profile, and every job that
+  joins the tailnet with that audience.
+- **Before `v2` moves:** the tenant administrator checks both provider files and
+  `tailscale.audience` for those two forms and gives each login an audience or
+  subject that the whole tenant shares. An apply login is first exercised by a
+  push to the admitted branch, so a PR run does not show that it is clean.
+
 ## v2.3.0 and broker-v0.4.0 — opt-in read-only `actions` for the GitHub provider
 
 No caller changes anything, and a tenant that does not opt in keeps the same

@@ -35,6 +35,11 @@ CONTROL_PREFIXES = (
     "NPM_",
     "ANSIBLE_",
 )
+# One literal GitHub repository in lower case, with the IDs of an immutable subject. A name that a wildcard ends
+# stands for several.
+REPOSITORY = r"([a-z0-9-]+)(?:@[0-9]+)?/([a-z0-9_.-]+)(?![a-z0-9_.*?\[-])"
+SUBJECT_REPOSITORY = re.compile(r"(?<![a-z0-9_.-])repo:" + REPOSITORY)
+AUDIENCE_REPOSITORY = re.compile(r"(?<![a-z0-9_./-])https://github\.com/" + REPOSITORY)
 
 
 def valid_value(value):
@@ -43,10 +48,27 @@ def valid_value(value):
     )
 
 
-def login(payload, providers, repository, state_repository, env, reserved_audiences=()):
+def names_one_repository(value, tenant_repositories, *, oidc):
+    """Whether a shared config value names one GitHub repository that is not the tenant's own.
+
+    A static value (`oidc` false) may hold a repository URL; only in an OIDC setting is it an audience.
+    The callers' errors never repeat the value, which may come from an encrypted file.
+    """
+    own = {repository.lower() for repository in tenant_repositories}
+    for pattern in (SUBJECT_REPOSITORY, AUDIENCE_REPOSITORY) if oidc else (SUBJECT_REPOSITORY,):
+        # JSON inside a value may escape its slashes.
+        for owner, name in pattern.findall(value.replace("\\/", "/").lower()):
+            # https://github.com/orgs/NAME and /enterprises/NAME are owners, not repositories.
+            if owner not in {"orgs", "enterprises"} and f"{owner}/{name.removesuffix('.git')}" not in own:
+                return True
+    return False
+
+
+def login(payload, providers, repository, state_repository, env, reserved_audiences=(), workflow_repository=""):
     """Select the login of each reviewed provider.
 
     `reserved_audiences` are the broker's own; no provider profile may ask for a token naming one.
+    A profile serves the whole tenant, so it may name no repository but the state and workflow ones.
     """
     profiles = json.loads(payload)
     require(isinstance(profiles, dict) and GITHUB_PROVIDER not in profiles, "invalid managed provider profiles")
@@ -66,10 +88,19 @@ def login(payload, providers, repository, state_repository, env, reserved_audien
         values, variable = validate_profile(profile, names, where)
         audiences = {profile.get("audience"), *(profile.get("oidc", {}).values())}
         require(audiences.isdisjoint(reserved_audiences), "provider profile uses a reserved OIDC audience" + where)
+        oidc = "oidc" in profile
+        require(
+            not any(
+                names_one_repository(value, (state_repository, workflow_repository), oidc=oidc)
+                for value in [*values.values(), *filter(None, [profile.get("audience")])]
+            ),
+            f"provider profile for {provider} names one repository, but the login serves the whole tenant;"
+            " see docs/bootstrap.md#a-login-names-no-single-repository",
+        )
         if variable:
             files[variable] = (profile["audience"], values)
         else:
-            use_oidc = use_oidc or "oidc" in profile
+            use_oidc = use_oidc or oidc
             selected.update(values)
     return selected, use_oidc, files
 

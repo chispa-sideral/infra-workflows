@@ -58,6 +58,110 @@ class ProviderTests(unittest.TestCase):
         unselected = {"example/other": {"oidc": {"OTHER_AUDIENCE": reserved[0]}}}
         self.assertEqual(login(json.dumps(unselected).encode(), [self.provider], "o/p", "o/s", {}, reserved)[0], {})
 
+    def select_shared(self, profile, provider=provider):
+        return login(
+            json.dumps({self.provider: profile}).encode(),
+            [provider],
+            "owner/app",
+            "owner/state",
+            {},
+            workflow_repository="product/workflows",
+        )
+
+    @staticmethod
+    def file_profile(audience="service", credentials="${SERVICE_FILE}"):
+        return {"oidc": {"CREDENTIALS": credentials}, "audience": audience, "token_file": "SERVICE_FILE"}
+
+    def test_profile_that_names_one_repository_is_refused_without_repeating_it(self):
+        subjects = [
+            "repo:owner/app",
+            "repo:owner/app:environment:machines-executor",
+            "repo:owner/other:*",
+            "REPO:Owner/Other:ref:refs/heads/main",
+            "repo:owner@1/app@2:environment:machines-executor",
+            "repo:owner/state-2:environment:machines-executor",
+            json.dumps({"subject": "repo:owner/app:environment:machines-planner"}),
+        ]
+        audiences = [
+            "https://github.com/owner/app",
+            "https://GitHub.com/Owner/Other.git",
+            "https://github.com/owner/app/path",
+            json.dumps({"type": "external_account", "audience": "https://github.com/owner/other"}),
+            json.dumps({"audience": "https://github.com/owner/other"}).replace("/", "\\/"),
+        ]
+        profiles = [{"env": {"SERVICE_SUBJECT": value}} for value in subjects]
+        for value in subjects + audiences:
+            profiles += [
+                {"oidc": {"SERVICE_ID": "shared", "SERVICE_AUDIENCE": value}},
+                self.file_profile(audience=value),
+                self.file_profile(credentials=value),
+            ]
+        message = (
+            "provider profile for example/service names one repository, but the login serves the whole tenant;"
+            " see docs/bootstrap.md#a-login-names-no-single-repository"
+        )
+        for profile in profiles:
+            with self.subTest(profile=profile):
+                with self.assertRaises(Rejected) as refused:
+                    self.select_shared(profile)
+                self.assertEqual(str(refused.exception), message)
+                # A profile the run does not select is never read.
+                self.assertEqual(self.select_shared(profile, "example/other"), ({}, False, {}))
+
+    def test_tenant_wide_profile_is_accepted(self):
+        pool = "iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/github/providers/app"
+        google = {
+            "type": "external_account",
+            "audience": "//" + pool,
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": "https://sts.googleapis.com/v1/token",
+            "credential_source": {"file": "${SERVICE_FILE}"},
+        }
+        oidc_values = [
+            "example-audience",
+            "api://AzureADTokenExchange",
+            "sts.amazonaws.com",
+            "https://github.com/owner",
+            "https://github.com/owner/",
+            "https://github.com/owner/app-*",
+            "https://github.com/orgs/owner",
+            "https://github.com/enterprises/owner",
+            # The tenant's own repositories.
+            "https://github.com/Owner/State",
+            "https://github.com/owner/state.git",
+            "https://github.com/product/workflows",
+            "repo:product/workflows:ref:refs/tags/v2",
+            # A path or name that equals the caller's is no evidence of a lock.
+            "arn:aws:iam::123456789012:role/owner/app",
+            "owner/app",
+            "product/workflows/.github/workflows/infra.yml@refs/tags/v2",
+        ]
+        shared_subjects = [
+            "repo:owner/*",
+            "repo:owner@1/*",
+            "repo:owner*/*",
+            "repo:owner/app-*:environment:machines-executor",
+            "repo:owner/app-?:environment:machines-executor",
+            "monorepo:owner/app",
+            "repo:Owner@1/State@2:environment:machines-executor",
+        ]
+        static = [
+            "opaque+token/with/slashes==",
+            "https://github.com/owner/app",
+            "https://api.example.invalid/owner/app",
+        ]
+        profiles = [{"env": {"SERVICE_TOKEN": value}} for value in static + shared_subjects]
+        profiles += [{"oidc": {"SERVICE_AUDIENCE": value}} for value in oidc_values + shared_subjects]
+        profiles += [self.file_profile(audience=value) for value in oidc_values + shared_subjects]
+        profiles.append(self.file_profile("https://" + pool, json.dumps(google)))
+        for profile in profiles:
+            with self.subTest(profile=profile):
+                values, _, files = self.select_shared(profile)
+                if "token_file" in profile:
+                    self.assertEqual(files, {"SERVICE_FILE": (profile["audience"], profile["oidc"])})
+                else:
+                    self.assertEqual(values, profile.get("oidc", profile.get("env")))
+
     def test_profile_cannot_override_job_controls_or_another_selected_login(self):
         for name in [
             "PATH",

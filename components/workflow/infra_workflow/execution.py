@@ -217,6 +217,7 @@ class Executor:
             self.bootstrap.state_repository,
             self.env,
             self.bootstrap.reserved_audiences,
+            self.config.workflow_repository,
         )
 
     def _area(self, stack):

@@ -177,6 +177,25 @@ class ExecutionTests(unittest.TestCase):
         ):
             missing_oidc.stack(self.stack)
 
+    def test_login_may_name_the_tenants_workflow_repository_but_no_consumer(self):
+        prepared = self.packet('resource "terraform_data" "keep" {}')
+        self.stack["providers"] = ["example/service"]
+        executor = execution.Executor(
+            prepared, self.env, self.root / "named", "preview", bootstrap=self.boot, config=self.config
+        )
+        for repository, refused in [(self.config.workflow_repository, False), ("org/project", True)]:
+            payload = encoded({"example/service": {"env": {"SERVICE_SUBJECT": f"repo:{repository}:pull_request"}}})
+            with (
+                self.subTest(repository=repository),
+                patch.object(TenantConfig, "provider_payload", return_value=payload),
+            ):
+                if refused:
+                    with self.assertRaisesRegex(Rejected, "names one repository"):
+                        executor.stack(self.stack)
+                else:
+                    self.assertIn("SERVICE_SUBJECT", executor.stack(self.stack).env)
+                executor.discard(self.stack)
+
     def test_file_login_is_private_to_each_plan_or_apply(self):
         prepared = self.packet('resource "terraform_data" "keep" {}')
         self.stack["providers"] = ["example/service"]
