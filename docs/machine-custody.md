@@ -2,9 +2,11 @@
 
 Projects are trusted within their tenant's state-repository trust domain. The
 signed scope and two reviews check source and planned effects before apply.
-Projects own their deployment identities; native infrastructure can grant a
-scoped identity access when the provider supports it, or use shared tenant
-providers when narrower authority is unavailable.
+Projects own their deployment and workload identities and declare them, with
+their permissions, in their own `infra/`. The tenant's provider logins that
+apply those declarations are shared and privileged: the signed scope and the
+gates limit a project, not a login narrowed to it. See
+[who owns what](intent.md#who-owns-what).
 
 ## Brokered custody
 

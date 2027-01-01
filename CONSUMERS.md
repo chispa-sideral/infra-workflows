@@ -19,6 +19,12 @@ and the tool that currently writes each one. Give each property one writer.
 The [DNS import example](docs/consumers/cloudflare.md#a-deployments-own-tunnel)
 shows how to take over an existing record.
 
+All of it goes in this repository's `infra/`, including the project's service
+accounts, custom IAM roles and workload identity federation. The tenant's
+provider login creates them, and your [signed scope](#3-write-and-sign-the-scope)
+says what the project may change. Do not ask the tenant to create or adjust them
+for you; see [who owns what](docs/intent.md#who-owns-what).
+
 Get the repository and owner IDs:
 
 ```sh
@@ -33,7 +39,8 @@ GitHub OIDC identity, and the broker selects your tenant's state repository.
 See [operator setup](docs/bootstrap.md).
 
 Anything this needs on the tenant's side is the tenant administrator's to
-change, not the project's: a shared provider login, an admitted scope signer,
+change, not the project's: a tenant-wide provider login that is missing or
+broken, an admitted scope signer,
 your repository's entry in the state repository's `config/keys.json`,
 or a state repository for a new organization. Where infra-workflows operates
 the tenant's state repository, send that as a

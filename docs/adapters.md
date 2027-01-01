@@ -338,7 +338,8 @@ OpenTofu providers a consumer uses. Providers of an `opentofu` stack fall into t
 - **`infra-state` level (shared across consumers in a state repository):**
   listed in `<state-repo>` `config/providers-preview.sops.json` and
   `config/providers-apply.sops.json`, keyed by lowercase `namespace/name` from
-  the stack's `.terraform.lock.hcl`. The executor injects each matched
+  the stack's `.terraform.lock.hcl`. Each phase file holds one login per
+  provider [for the whole tenant](intent.md#who-owns-what). The executor injects each matched
   provider's `env` or `oidc` variables into that stack. Prefer [file profiles](bootstrap.md#github-oidc-token-files):
   they supply one temporary subject token file for one audience during plan
   and apply. Native `oidc` is unrestricted: it gives the stack's whole OpenTofu process
@@ -349,8 +350,9 @@ OpenTofu providers a consumer uses. Providers of an `opentofu` stack fall into t
   `integrations/github`: the broker mints a short-lived token of the tenant's
   Org Provider App for the calling repository alone (`Secrets`, `Environments`,
   `Administration`, plus any tenant opt-in permissions from
-  `github_provider.permissions` in `config/settings.json` such as `Pages`: read
-  in preview, write in apply), with no fallback to the State App.
+  [`github_provider.permissions`](bootstrap.md#github-provider-optional-permissions)
+  in `config/settings.json`: read in preview, write in apply, except `Actions`,
+  which stays read in both), with no fallback to the State App.
 - **Consumer-repo level:** any lockfile provider other than
   `integrations/github` that is absent from `config/providers-*.sops.json` is
   skipped without error. Consumers can use keyless/utility providers directly

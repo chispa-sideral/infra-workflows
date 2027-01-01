@@ -108,6 +108,23 @@ The recovery identity also reads tenant data
 
 ## 4. Provider logins and OIDC
 
+A provider login belongs to the tenant, not to a consumer. Each provider has one
+login per phase, and every consumer whose stacks use that provider receives it:
+
+- **Preview** can only read.
+- **Apply** is privileged: it can manage what the tenant's consumers manage with
+  that provider, including the service accounts, roles and workload federation
+  they declare in their own `infra/`.
+- **Limits on one consumer** go in its signed scope, which the two gates
+  enforce. Do not lock the login to one repository or give it a custom role that
+  lists one consumer's resource types; see
+  [why the login is not the boundary](intent.md#why-the-login-is-not-the-boundary).
+
+Creating the cloud identity behind the first login of a provider is a one-time
+manual step when nothing can declare it yet. Afterwards, declare it in the state
+repository's [own `infra/`](#self-managed-infra-in-state-repo) where that root
+can manage it.
+
 Each phase file (`config/providers-preview.sops.json` and
 `config/providers-apply.sops.json`) maps lowercase `namespace/name` provider
 addresses from a stack's OpenTofu lockfile, or the keys a stack of another
@@ -194,10 +211,10 @@ On the domain, as its administrator:
    `ms-DS-MachineAccountQuota` is `0`: its default lets every domain user add
    computers.
 4. **Apply:** delegate the managed organizational unit only, for the object
-   classes and rights the playbook needs. This example lets the account create
-   and delete users and groups there, and gives it full control (`GA`) of those
-   users and groups, including their passwords and permissions. Grant less when
-   the playbook does less:
+   classes and rights the tenant's playbooks need. This example lets the
+   account create and delete users and groups there, and gives it full control
+   (`GA`) of those users and groups, including their passwords and permissions.
+   Grant less when those playbooks do less:
 
    ```powershell
    $ou = "OU=Managed,DC=example,DC=com"
@@ -215,33 +232,41 @@ to write, and the apply account must be refused outside the unit.
 
 By default, the broker grants only `Secrets`, `Environments`, and
 `Administration` (`read` in `plans-preview`, `write` in `apply`) when minting
-an `integrations/github` token. Tenants whose consumers manage GitHub Pages
-(`github_repository_pages`) can opt in to additional repository permissions in
-`config/settings.json`:
+an `integrations/github` token. Tenants can opt in to additional repository
+permissions in `config/settings.json`, by name and without a level:
 
 ```json
 {
   "github_provider": {
-    "permissions": ["pages"]
+    "permissions": ["actions", "pages"]
   }
 }
 ```
 
-- **Allowed values:** currently `"pages"` only. Any unknown or duplicate value
-  fails closed during config validation.
-- **Access level:** every enabled optional permission inherits the job's access
-  level (`read` in `plans-preview`, `write` in `apply`), never `write` in
-  preview.
+| Value | Needed for | `plans-preview` | `apply` | Org Provider App permission |
+| --- | --- | --- | --- | --- |
+| `"actions"` | Refreshing a `github_repository_environment` of a private repository, which otherwise fails with `403 Resource not accessible by integration` | `read` | `read` | `Actions: Read` |
+| `"pages"` | `github_repository_pages` | `read` | `write` | `Pages: Read & Write` |
+
+- **Allowed values:** only those in the table. The broker and the workflow each
+  refuse an unknown or duplicate value, so the job fails.
+- **`actions` is read-only:** no job ever receives `actions: write`, which
+  could dispatch, rerun and cancel workflows, even if the App has it. Grant the
+  App `Actions: Read` only. Read access covers the repository's workflow runs,
+  logs and artifacts.
 - **Tenant-wide scope and prerequisites:** opt-in permissions apply to every
   ordinary consumer using `integrations/github` in the tenant, including
-  consumers that do not manage Pages. Grant and approve `Pages` (Read & Write)
-  on the tenant's Org Provider App installation before adding `"pages"` to
-  `config/settings.json`; otherwise GitHub rejects token minting and the job
-  fails at bootstrap.
-- **Rollout compatibility:** older workflow releases reject unknown fields in
-  `config/settings.json` even when provider login is skipped. Upgrade every
-  workflow sharing that `config/settings.json` (including self-managed state
-  repositories) before adding `github_provider`.
+  consumers that do not need them. Grant the permission in the table to the
+  tenant's Org Provider App and approve it on the installation before adding
+  the value to `config/settings.json`; otherwise GitHub rejects token minting
+  and the job fails at bootstrap with `app_permission`.
+- **Rollout compatibility:** a workflow release that does not know
+  `github_provider` or one of its values fails every job of its callers, even
+  when provider login is skipped. Before adding one, move every caller sharing
+  that `config/settings.json` (including self-managed state repositories) to a
+  release that accepts it. No `v1` release accepts `"actions"`, so callers on
+  `@v1` or `@stable` move to `@v2` first. For `"actions"`, follow
+  [the rollout order](releases.md#opt-in-to-actions).
 
 ### GitHub OIDC token files
 
@@ -615,6 +640,14 @@ alone on a public reusable workflow. The
 environment: it also admits the gates, which have none. Do not widen a cloud
 provider's rule the same way; the gates need no provider login.
 
+The rule behind a shared provider login admits the tenant's consumers, so do not
+pin it to one repository. Where a cloud matches only exact subjects, add one
+trust entry per admitted repository to the same identity. A rule that matches
+the owner admits every `infra.yml@v2` job of that owner in that environment, and
+the broker releases the tenant's configuration only to repositories in
+`config/keys.json`. When one owner has several trust domains, name each domain's
+repositories in its rule instead of the owner alone.
+
 Bind `job_workflow_ref` to exactly
 `chispa-sideral/infra-workflows/.github/workflows/infra.yml@refs/tags/v2`
 (with the tag protected by a tag ruleset), in wildcard-capable systems (AWS
@@ -635,6 +668,10 @@ repository (its ID and wrapped state identity in `config/keys.json`) or
 changing `settings.json` is a commit to `config/` or `.sops.yaml`
 on the state repository's `main`, pushed with administrator access. The state
 App cannot write there.
+
+A consumer that starts to manage another kind of resource with a provider the
+tenant already has needs no change here. It changes its own `infra/` and, when
+its limits do not cover the resource, its signed scope.
 
 - **When it takes effect:** each run pins the `main` commit when its trust gate
   starts. A run that is still in progress when `main` changes stops at its next
@@ -671,6 +708,11 @@ App cannot write there.
 
 ## Self-managed `infra/` in `<state-repo>`
 
+This root declares [tenant-level resources](intent.md#the-tenant-side) only,
+such as the cloud identities behind the provider logins and the Odoo job-key
+action. Never add a consumer's resources, service accounts, roles or workload
+federation; they belong in that consumer's `infra/`.
+
 Complete the manual bootstrap first. Restrict write access, branch creation and
 PR creation in this private repository to tenant administrators. Keep the state
 App's push access limited to the orphan `state` branch. List this repository's
@@ -680,7 +722,10 @@ If its root needs the GitHub provider, pass a repository-exclusive credential
 through its stack's [`project-inputs`](adapters.md#project-exclusive-secret-inputs) and reference the corresponding sensitive
 OpenTofu variable in the provider configuration.
 
-Bind admin OIDC registrations exclusively to the applicable subject,
+A phase file holds one login per provider, so for a provider that consumers also
+use, this root receives the same tenant-wide login they do. Only for a provider
+that no consumer uses, bind the OIDC registration exclusively to the state
+repository's applicable subject,
 `repo:OWNER/<state-repo>:environment:machines-planner` or
 `repo:OWNER/<state-repo>:environment:machines-executor`, alongside the
 `job_workflow_ref` restriction above. Give the planner read-only access.

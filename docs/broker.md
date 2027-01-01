@@ -122,7 +122,9 @@ Neither can widen anything. The GitHub provider token is for
 the calling repository alone, never for the state repository, and carries
 `Secrets`, `Environments` and `Administration`, plus the
 [optional permissions](bootstrap.md#github-provider-optional-permissions) the
-tenant lists in `config/settings.json`.
+tenant lists in `config/settings.json`. `actions` is `read` in `apply` too. A
+malformed `github_provider` block, or an unknown or duplicate permission in it,
+is refused as `settings`.
 
 Each job execution bootstraps once. Before signing or unwrapping anything the
 broker creates the zero-byte object `leases/<owner_id>/<check_run_id>` with

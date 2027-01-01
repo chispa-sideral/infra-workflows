@@ -311,18 +311,45 @@ class PolicyTests(unittest.TestCase):
         grant = self.bootstrap(ask, environment=service.EXECUTOR, **state_repository)
         self.assertNotIn("github_provider_token", grant)
         self.assertEqual(grant["state_age_key"], age("R"))
-        self.cloud.settings = {"github_provider": {"permissions": ["pages", "packages"]}}
-        grant = self.bootstrap(ask, environment=service.PLANNER, check_run_id="9002")
-        self.assertEqual(
-            json.loads(grant["github_provider_token"].split(":", 2)[2]),
-            dict.fromkeys(["administration", "environments", "pages", "secrets"], "read"),
-        )
-        for check, permissions in enumerate(["pages", [["pages"]], [{"pages": True}]], 9003):
-            self.cloud.settings = {"github_provider": {"permissions": permissions}}
-            with self.subTest(permissions=permissions):
-                self.refused("settings", ask, environment=service.PLANNER, check_run_id=str(check))
         self.broker = service.Broker(configuration({"456": tenant()}), self.cloud)
-        self.refused("provider", ask, environment=service.PLANNER, check_run_id="9010")
+        self.refused("provider", ask, environment=service.PLANNER, check_run_id="9002")
+
+    def test_an_optional_provider_permission_never_exceeds_its_own_highest_level(self):
+        self.cloud.settings = {"github_provider": {"permissions": ["pages", "actions"]}}
+        names = ["actions", "administration", "environments", "pages", "secrets"]
+        for check, (environment, expected) in enumerate(
+            [
+                (service.PLANNER, dict.fromkeys(names, "read")),
+                (service.EXECUTOR, dict.fromkeys(names, "write") | {"actions": "read"}),
+            ],
+            9001,
+        ):
+            with self.subTest(environment):
+                grant = self.bootstrap({"github_provider": True}, environment=environment, check_run_id=str(check))
+                self.assertEqual(json.loads(grant["github_provider_token"].split(":", 2)[2]), expected)
+
+    def test_provider_settings_the_broker_does_not_know_release_no_provider_token(self):
+        ask = {"github_provider": True}
+        for check, provider in enumerate(
+            [
+                None,
+                ["actions"],
+                {"permission": ["actions"]},
+                {"permissions": ["actions"], "level": "write"},
+                {"permissions": None},
+                {"permissions": "pages"},
+                {"permissions": [["pages"]]},
+                {"permissions": [{"pages": True}]},
+                {"permissions": ["pages", "packages"]},
+                {"permissions": ["actions:write"]},
+                {"permissions": ["actions", "actions"]},
+            ],
+            9001,
+        ):
+            self.cloud.settings = {"github_provider": provider}
+            with self.subTest(provider=provider):
+                self.refused("settings", ask, environment=service.EXECUTOR, check_run_id=str(check))
+        self.assertNotIn("IvProvider", [call[1] for call in self.cloud.calls if call[0] == "mint"])
 
     def test_tenant_is_selected_by_owner_unless_the_repository_has_its_own_entry(self):
         other = tenant(state_repository="tenant/second-state")
