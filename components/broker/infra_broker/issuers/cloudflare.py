@@ -230,7 +230,9 @@ class Account:
         status, data = fetch(method, self.url + path, self.headers, body, BODY_LIMIT)
         need(status not in {401, 403}, "cloudflare_login")
         answer = json_object(data) or {}
-        return status, answer.get("result") if status == 200 and answer.get("success") is True else None
+        # A `200` that does not say it succeeded confirms nothing, a deletion least of all.
+        need(status != 200 or answer.get("success") is True)
+        return status, answer.get("result")
 
     def pages(self, path, query=""):
         """Every entry of a list. Its counts ignore filters, so it ends with a page that brings nothing new."""

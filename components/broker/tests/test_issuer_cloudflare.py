@@ -229,6 +229,9 @@ class CloudflareIssuerTests(unittest.TestCase):
         self.account.failing = {("DELETE", "tokens/a"): 404, ("DELETE", "tokens/b"): 500}
         self.refused("cloudflare", lambda: cloudflare.revoke(SETTINGS, SECRET, "9001"), 502)
         self.assertEqual([token["id"] for token in self.account.tokens], ["a", "b"])
+        # An answer that does not confirm the deletion is a failure, whatever its status.
+        self.account.failing = {("DELETE", "tokens/a"): 404, ("DELETE", "tokens/b"): 200}
+        self.refused("cloudflare", lambda: cloudflare.revoke(SETTINGS, SECRET, "9001"), 502)
         self.account.failing = {("DELETE", "tokens/a"): 404}
         cloudflare.revoke(SETTINGS, SECRET, "9001")
 
