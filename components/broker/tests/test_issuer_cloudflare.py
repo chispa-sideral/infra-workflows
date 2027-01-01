@@ -294,6 +294,21 @@ class CloudflareIssuerTests(unittest.TestCase):
             ):
                 self.refused("cloudflare", lambda: cloudflare.revoke(SETTINGS, SECRET, "9001"), 502)
 
+    def test_only_a_plain_200_carries_a_result(self):
+        for method in ("GET", "POST"):
+            for status in (201, 202, 206):
+
+                def fetch(asked, *arguments, method=method, status=status):
+                    answer = self.account.fetch(asked, *arguments)
+                    return (status, answer[1]) if asked == method else answer
+
+                with self.subTest(method=method, status=status), patch.object(cloudflare, "fetch", side_effect=fetch):
+                    self.refused("cloudflare", self.issue, 502)
+                    if method == "GET":
+                        self.refused("cloudflare", lambda: cloudflare.revoke(SETTINGS, SECRET, "9001"), 502)
+        # A token created by an answer that was refused is found by its name.
+        self.assertEqual(self.account.tokens, [])
+
     def test_a_list_that_never_ends_is_refused(self):
         endless = iter(range(10**6))
 

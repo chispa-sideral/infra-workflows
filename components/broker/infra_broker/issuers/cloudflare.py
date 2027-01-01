@@ -232,7 +232,7 @@ class Account:
         answer = json_object(data) or {}
         # A `200` that does not say it succeeded confirms nothing, a deletion least of all.
         need(status != 200 or answer.get("success") is True)
-        return status, answer.get("result")
+        return status, answer.get("result") if status == 200 else None
 
     def pages(self, path, query=""):
         """Every entry of a list. Its counts ignore filters, so it ends with a page that brings nothing new."""
