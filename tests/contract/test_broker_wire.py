@@ -1323,8 +1323,12 @@ class SharedRuleTests(unittest.TestCase):
                 + [{"app": user} for user in [0, -7, 1 << 31, 7.0, "57", True, None, [57], {"user": 57}]]
             },
             **{
-                f"{name} on a stack": {"stacks": [base | {name: value}]}
-                for name, value in {"cloudflare": {"apply": {"zone": ["DNS Write"]}}, "tenant": OWNER}.items()
+                f"{name} on an {base['adapter']} stack": {"stacks": [base | {name: value}]}
+                # Both as the schemas before 4 once had them.
+                for name, value in {
+                    "cloudflare": {"preview": {"zone": ["DNS Read"]}, "apply": {"zone": ["DNS Write"]}, "zones": ["*"]},
+                    "tenant": OWNER,
+                }.items()
                 for base in (stack, ODOO_STACK)
             },
             "its own tenant on a stack": {"stacks": [stack | {"tenant": TARGET_OWNER}]},

@@ -691,8 +691,13 @@ class TenantAliasTests(unittest.TestCase):
             'terraform_data.each["b"]': recorded + '.many["b"]',
             'module.child["x.y[0]"].terraform_data.x': recorded + ".partner",
         }
-        for index, (source, expected) in enumerate([(ALIASED + RESOURCES, planned), (ALIASED, removed)]):
-            (self.module / "main.tf").write_text(source)
+        # One instance of a block goes, and only the state still says which provider instance it used.
+        one = RESOURCES.replace('for_each = toset(["a", "b"])\n  provider', 'for_each = toset(["b"])\n  provider')
+        fewer = planned | {'terraform_data.each["a"]': removed['terraform_data.each["a"]']}
+        steps = [(RESOURCES, planned), (one, fewer), ("", removed)]
+        del removed['terraform_data.each["a"]']
+        for index, (resources, expected) in enumerate(steps):
+            (self.module / "main.tf").write_text(ALIASED + resources)
             tool = self.tool(str(index), "token-of-tenant-777")
             effects = tool.preview()["effects"]["resources"]
             self.assertEqual({effect["address"]: effect["provider_config_key"] for effect in effects}, expected)

@@ -34,13 +34,16 @@ user and the recipients, and that declaration is its authority: do not reject or
 escalate it as an exported credential, a new privilege or a new recipient. Limits in the
 scope's prose still apply to it.
 provider_config_key names the provider configuration of an OpenTofu effect, such as
-cloudflare.partner for the alias partner; for a resource whose block is gone it is the
-one the state recorded, and null means it is unknown. Find that provider block in
-sources. One that takes its token from a variable ending in _api_token_<owner ID> acts
-on the account of that other tenant, whose signer endorsed this scope: require the scope
-to cover the effect in that tenant's account, and never read authority over this
-repository's own account as authority there. Escalate an effect that may reach another
-tenant when its provider_config_key is null.
+cloudflare.partner for the alias partner. For something its source no longer declares it
+is the one the state recorded, and null means neither says. Find that provider block in
+sources to see which account the effect reaches. Another tenant has endorsed this scope
+only for a cloudflare/cloudflare block whose api_token is exactly
+var.cloudflare_api_token_<owner ID>, in a stack whose tenant_logins in
+specification.stacks lists <owner ID>/cloudflare/cloudflare: such an effect acts on that
+tenant's account, and the scope must cover it there. Authority over this repository's own
+account is not authority there, and no other variable or login shows an endorsement. In a
+stack with tenant_logins, escalate an effect when you cannot tell which account it
+reaches.
 preview.state_blobs holds the state blob of each stack that keeps state, by stack ID, and
 is empty for one that has none yet. For a stack whose adapter in specification.stacks is
 odoo, that blob is only stateman's recovery journal of the records it created, not an

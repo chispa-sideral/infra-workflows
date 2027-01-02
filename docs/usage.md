@@ -206,9 +206,13 @@ token in that tenant's account, and passes it to this stack alone.
 - **The declaration** must be in the stack's own directory, once, with `type`,
   `ephemeral` and `sensitive` written exactly so. OpenTofu then keeps the value out
   of saved plans and state. The trust gate refuses anything else, and also a value
-  for the variable in `terraform.tfvars`, `*.auto.tfvars` or
-  [`project-inputs`](adapters.md#project-exclusive-secret-inputs). Pass the alias to
-  a module through its `providers`.
+  for the variable in `terraform.tfvars` or `*.auto.tfvars`. One in
+  [`project-inputs`](adapters.md#project-exclusive-secret-inputs) fails
+  `plans-preview` before any stack runs. Pass the alias to a module through its
+  `providers`.
+- **The name is reserved** in the root of every `opentofu` stack:
+  `cloudflare_api_token_` and a number means another tenant's login, never an input
+  of the project.
 - **The other tenant endorses the scope,** as below.
 - **The scope's prose covers it.** The scope gate sees which alias each change goes
   through (`provider_config_key`) and needs the prose to allow the change in that

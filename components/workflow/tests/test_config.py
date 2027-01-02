@@ -371,3 +371,10 @@ class IssuedLoginSettingsTests(unittest.TestCase):
         for value in (None, [provider], {"plan": [provider]}, {"apply": provider}, {"apply": ["example/dns"]}):
             with self.subTest(value=value), self.assertRaisesRegex(Rejected, "invalid issued_logins"):
                 parse_settings(json.dumps({"issued_logins": value}).encode())
+        # The last of two would leave the shared login in use where the broker refuses the file.
+        for raw in (
+            '{"issued_logins": {"apply": ["%s"]}, "issued_logins": {}}',
+            '{"a": {"apply": ["%s"], "apply": []}}',
+        ):
+            with self.subTest(raw=raw), self.assertRaisesRegex(Rejected, "without repeated names"):
+                parse_settings((raw % provider).encode())

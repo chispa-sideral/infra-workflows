@@ -19,11 +19,17 @@ ROOT = "infra"
 ADAPTERS = {"opentofu": OpenTofu, "ansible.microsoft.ad": MicrosoftAD, "odoo": Odoo}
 
 
-def unique(pairs):
-    """A JSON object, refused with a repeated name: OpenTofu reads every one of them and Python only the last."""
-    names = [name for name, _ in pairs if name != "//"]
-    require(len(names) == len(set(names)), "a root with a variable for another tenant's login repeats a JSON name")
-    return dict(pairs)
+def merged(pairs):
+    """A JSON object in which a repeated name keeps every value, as OpenTofu does, and not only the last."""
+    result = {}
+    for name, value in pairs:
+        result[name] = [*blocks(result[name]), *blocks(value)] if name in result else value
+    return result
+
+
+def unescaped(name):
+    """A quoted HCL name as OpenTofu reads it; the parser leaves its escapes alone."""
+    return re.sub(r"\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})", lambda match: chr(int(match[1] or match[2], 16)), name)
 
 
 def loaded_files(directory):
@@ -57,17 +63,15 @@ def tenants(directory, prefix):
     declaration, and no variable file, which would win over the environment, sets it.
     """
     configuration, variables = loaded_files(directory)
-    if not any(prefix in path.read_text() for path in configuration):
+    # Most roots declare none and are not parsed. An escape could hide the name.
+    if not any(re.search(re.escape(prefix) + r"|\\u", path.read_text(), re.IGNORECASE) for path in configuration):
         return []
     declared = {}
     for path in configuration:
-        for part in blocks(parse(path.name, path.read_text(), object_pairs_hook=unique)):
+        for part in blocks(parse(path.name, path.read_text(), object_pairs_hook=merged)):
             for group in blocks(part.get("variable", [])):
                 for name, body in group.items():
-                    require(
-                        "\\" not in name, "a root with a variable for another tenant's login escapes a variable name"
-                    )
-                    declared.setdefault(name, []).extend(blocks(body))
+                    declared.setdefault(unescaped(name), []).extend(blocks(body))
     found = {name: re.fullmatch(re.escape(prefix) + r"([1-9][0-9]{0,19})", name) for name in declared}
     found = {name: match[1] for name, match in found.items() if match}
     for name in found:
@@ -80,9 +84,9 @@ def tenants(directory, prefix):
             f"variable {name} needs one declaration with type = string, ephemeral = true and sensitive = true",
         )
     for path in variables if found else []:
-        values = blocks(parse(path.name, path.read_text(), object_pairs_hook=unique))
+        values = blocks(parse(path.name, path.read_text()))
         require(
-            not any(name in found or "\\" in name for part in values for name in part),
+            not any(name in found for part in values for name in part),
             f"{path.name} must not set a variable that receives another tenant's login",
         )
     return sorted(found.values(), key=int)

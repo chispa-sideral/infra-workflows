@@ -3,8 +3,16 @@
 ## Unreleased — closed scope (schema 4) and tenant-wide issued Cloudflare logins
 
 For `broker-v0.6.0` and the `v2` release after `v2.4.0`. A repository with a signed
-scope of schemas 1 to 3 changes nothing, unless a stack of it has `cloudflare` or
-`tenant`, which are gone. Neither side accepts schema 4, `issued_logins` or
+scope of schemas 1 to 3 changes nothing, with two exceptions to look for before `v2`
+moves:
+
+- a stack with `cloudflare` or `tenant` in the scope: both fields are gone;
+- an OpenTofu root with a variable of its own named `cloudflare_api_token_` and a
+  number: that name [now means another tenant's login](usage.md#another-tenants-cloudflare-account).
+  Rename it, also in `project-inputs`.
+
+A tenant whose `config/settings.json` repeats a name in one object fails every job until
+it is corrected; the broker refuses such a file already. Neither side accepts schema 4, `issued_logins` or
 `job_user` before its release, so follow [the order](#move-to-schema-4).
 
 - **Schema 4:** the frontmatter of `infra/scope.md` is

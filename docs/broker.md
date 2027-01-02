@@ -510,8 +510,8 @@ provider. It does so in the phases the tenant
 - **Permissions in `preview`:** every permission group in the account's own list, for
   the account or for zones, whose name ends in ` Read`.
 - **Permissions in `apply`:** every group in that list, except those that manage API
-  tokens. Cloudflare reports error `1001` when a token creates another that could
-  manage tokens, and with one a job could give itself a token that lasts.
+  tokens: with one a job could give itself a token that lasts. Cloudflare is also
+  said to refuse it, with error `1001`, which [staging](#staging) has to confirm.
 - **Named groups instead:** `permissions` in the issuer's
   [settings](#configuration) replaces either phase's default, for an account where
   Cloudflare refuses the full set or a tenant that wants less. The same two limits

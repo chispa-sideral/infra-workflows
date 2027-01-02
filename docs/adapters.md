@@ -260,7 +260,8 @@ that can write.
 
 Apply does not evaluate the definitions again. It writes the values in the saved
 plan, and stateman refuses the plan when the database, the journal or anything it
-read has changed since. Both jobs log in as the user the signed scope names. The
+read has changed since. Both jobs log in as the tenant's `job_user`, or without one as the
+user a scope of schemas 1 to 3 [names](usage.md#the-odoo-user-of-a-stack). The
 records are saved one at a time, so an apply that fails keeps those it had already
 saved. Scheduled actions of the stack are paused while its records change, and a
 failed apply leaves them inactive until one succeeds.

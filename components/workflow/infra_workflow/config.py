@@ -8,7 +8,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from . import redaction, sops
-from .contracts import require
+from .contracts import require, unique_object
 from .issued import LOGINS
 from .runtime import AGE_RECIPIENT_PATTERN, require_classic_recipients, valid_repository
 from .signed_scope import MODEL_PATTERN, REVIEWER_ADAPTERS, parse_reviewers, parse_signers
@@ -353,9 +353,10 @@ def parse_settings(raw):
     if raw is None:
         raw = b"{}"
     try:
-        data = json.loads(raw)
+        # As the broker reads the same file: otherwise the two could differ on what a tenant opted in to.
+        data = json.loads(raw, object_pairs_hook=unique_object)
     except ValueError:
-        require(False, "config/settings.json must be valid JSON")
+        require(False, "config/settings.json must be valid JSON without repeated names")
     require(isinstance(data, dict) and set(data) <= SETTINGS_FIELDS, "invalid config/settings.json fields")
     workflow_repository = data.get("workflow_repository", DEFAULT_WORKFLOW_REPOSITORY)
     require(valid_repository(workflow_repository), "invalid workflow_repository in config/settings.json")

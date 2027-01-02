@@ -42,7 +42,8 @@ git push -u origin state
    The broker mints every state-repository token from it, read-only except for
    `apply`, so no separate state-reader App is needed.
 2. **Org Provider App** (only when consumers use the `integrations/github`
-   OpenTofu provider or have an [`odoo` stack](#odoo-job-keys), or a repository
+   OpenTofu provider, have an [`odoo` stack](#odoo-job-keys) or use a provider
+   whose [login is issued](#issued-provider-logins), or a repository
    [grants tokens to other repositories](broker.md#tokens-for-another-repository)):
    register a private GitHub App, installed on those repositories and
    **never** on `OWNER/infra-state`.
@@ -52,9 +53,10 @@ git push -u origin state
      the consumer repositories.
    - For grants: `Contents: Read` and every permission a grant releases,
      installed on each repository that declares `grants`.
-   - For `odoo` stacks: `Contents: Read`, installed on each consumer that has
-     one, so that the broker can read its signed scope. The state repository's
-     own `odoo` stack does not need the App.
+   - For `odoo` stacks and issued provider logins, another tenant's included:
+     `Contents: Read`, installed on each consumer that has one, so that the broker
+     can read its signed scope. The state repository's own stacks do not need the
+     App.
 
    Register the App with the permissions of the uses the tenant has, and no
    others.
@@ -1055,8 +1057,9 @@ sent to a custom endpoint.
 
 ### Consumer reviewer allowlist and per-adapter endpoints
 
-Consumers can select a single reviewer or an ordered list in their
-signed `infra/scope.md` frontmatter (see [signed scope](usage.md#signed-scope)).
+Consumers whose signed `infra/scope.md` has schema 1, 2 or 3 can select a single
+reviewer or an ordered list in it (see [prose and reviewers](usage.md#prose-and-reviewers)).
+Schema 4 has no such field.
 Without `reviewer.allowed` in `config/settings.json`, only the active default pairs are authorized.
 
 Use `reviewer.allowed` to authorize additional exact `(adapter, model)` pairs,

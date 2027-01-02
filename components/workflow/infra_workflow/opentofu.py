@@ -144,17 +144,19 @@ def provider_keys(plan):
     return keys
 
 
-def recorded_provider(state, item):
-    """The provider configuration the state records for an instance, all that is left of a removed block."""
+def recorded_providers(state, item):
+    """The provider configurations the raw state records for an instance itself and for its resource.
+
+    An instance has its own when that configuration has several instances.
+    """
     place = ("module", "mode", "type", "name")
     for resource in state.get("resources", []):
         if [resource.get(key) for key in place] != [item.get(key) for key in ("module_address", *place[1:])]:
             continue
         for instance in resource.get("instances", []):
             if (instance.get("index_key"), instance.get("deposed")) == (item.get("index"), item.get("deposed")):
-                # An instance has its own when its provider configuration has several.
-                return instance.get("provider") or resource.get("provider")
-    return None
+                return instance.get("provider"), resource.get("provider")
+    return None, None
 
 
 def reviewable_changes(plan, state=None):
@@ -162,10 +164,12 @@ def reviewable_changes(plan, state=None):
     keys = provider_keys(plan)
 
     def provider(item):
+        """The key its block names or, for what no block covers any more, the configuration the state recorded."""
         module = INSTANCE_KEY.sub("", item.get("module_address", ""))
-        return keys.get((module, item.get("mode"), item.get("type"), item.get("name"))) or recorded_provider(
-            state or {}, item
-        )
+        key = keys.get((module, item.get("mode"), item.get("type"), item.get("name")))
+        own, resource = recorded_providers(state or {}, item)
+        # The block that remains does not say which of several instances a removed one of its own used.
+        return own if own and item["change"]["actions"] == ["delete"] else key or own or resource
 
     def change(item):
         detail = item["change"]

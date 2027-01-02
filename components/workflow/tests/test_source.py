@@ -133,6 +133,8 @@ class TenantLoginTests(Fixture):
     def test_a_variable_that_could_reach_a_plan_or_state_is_refused_however_it_is_written(self):
         loose = VARIABLE.replace("  ephemeral = true\n", "")
         merged = 'variable "cloudflare_api_token_777" {\n  ephemeral = false\n}\n'
+        escaped = '{"variable": {"\\u0063loudflare_api_token_777": %s}}'
+        property_twice = '{"type": "string", "sensitive": true, "ephemeral": false, "ephemeral": true}'
         twice = '{"variable": {"cloudflare_api_token_777": {"ephemeral": false}, "cloudflare_api_token_777": %s}}'
         for name, files in {
             "no ephemeral": {"tenants.tf": loose},
@@ -145,19 +147,44 @@ class TenantLoginTests(Fixture):
             "a JSON list": {"x.tf.json": json.dumps([{"variable": [{"cloudflare_api_token_777": [{}]}]}])},
             "a repeated JSON name": {"tenants.tf": "", "x.tf.json": twice % json.dumps(DECLARED)},
             "an escaped name": {"x_override.tf": merged.replace('"c', '"\\u0063')},
+            "only an escaped name": {"tenants.tf": loose.replace('"c', '"\\U00000063')},
+            "only an escaped JSON name": {
+                "tenants.tf": "",
+                "x.tf.json": escaped % json.dumps(DECLARED | {"type": "any"}),
+            },
+            "a repeated JSON property": {"tenants.tf": "", "x.tf.json": escaped % property_twice},
             "a file that takes its place": {"tenants.tofu": loose},
             "an OpenTofu override file": {"override.tofu": merged},
             "a repeated block": {"tenants.tf": VARIABLE * 2},
         }.items():
             with self.subTest(name):
                 written = [self.write("infra/" + file, body) for file, body in files.items()]
-                with self.assertRaisesRegex(
-                    Rejected, "needs one declaration|repeats a JSON name|escapes a variable name"
-                ):
+                with self.assertRaisesRegex(Rejected, "needs one declaration"):
                     self.logins()
                 for path in written:
                     path.unlink()
                 self.write("infra/tenants.tf", VARIABLE)
+
+    def test_an_escaped_declaration_is_found_and_held_to_the_same_rules(self):
+        (self.root / "infra/tenants.tf").unlink()
+        name = "\\u0063loudflare_api_token_777"
+        for file, body in {
+            "x.tf.json": '{"variable": {"%s": %s}}' % (name, json.dumps(DECLARED)),
+            "x.tf": VARIABLE.replace("cloudflare_api_token_777", name),
+        }.items():
+            path = self.write("infra/" + file, body)
+            values = self.write("infra/terraform.tfvars", 'cloudflare_api_token_777 = "x"\n')
+            with self.subTest(file):
+                with self.assertRaisesRegex(Rejected, "must not set"):
+                    self.logins()
+                values.unlink()
+                self.assertEqual(self.logins(), ["777/cloudflare/cloudflare"])
+            path.unlink()
+
+    def test_a_root_without_such_a_variable_may_repeat_or_escape_what_it_likes(self):
+        self.write("infra/tenants.tf", "# no cloudflare_api_token_ here\n")
+        self.write("infra/x.tf.json", '{"//": 1, "//": 2, "locals": {"a": 1, "a": "\\u0063"}}')
+        self.assertIsNone(self.logins())
 
     def test_files_opentofu_does_not_load_change_nothing(self):
         for name in ("tenants.tf", ".hidden.tf", "notes.txt", "old.tf.bak"):
