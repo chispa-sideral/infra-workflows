@@ -28,8 +28,9 @@ def merged(pairs):
 
 
 def unescaped(text):
-    """Text with its `\\u` and `\\U` escapes replaced, in which HCL and JSON could spell a name."""
-    return re.sub(r"\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})", lambda match: chr(int(match[1] or match[2], 16)), text)
+    """Text with the `\\u` and `\\U` escapes of ASCII characters replaced, in which HCL and JSON could spell a name."""
+    escape = r"\\(?:u00|U000000)([0-7][0-9A-Fa-f])"
+    return re.sub(escape, lambda match: chr(int(match[1], 16)), text)
 
 
 def loaded_files(directory):

@@ -126,8 +126,8 @@ def redact(value, sensitive):
 INSTANCE_KEY = re.compile(r'\[(?:"(?:[^"\\]|\\.)*"|[0-9]+)\]')
 
 
-# The alias in the provider configuration a state records for an instance, before the key of one of several.
-RECORDED_INSTANCE = re.compile(r'(?:module\.[^\[]+\.)?provider\["[^"]*"\]\.([^\[]+)\[')
+# The module and the alias in the provider configuration a state records for an instance, before its own key.
+RECORDED_INSTANCE = re.compile(r'(?:(module\.[^\[]+)\.)?provider\["[^"]*"\]\.([^\[]+)\[')
 
 
 def provider_keys(plan):
@@ -175,7 +175,9 @@ def reviewable_changes(plan, state=None):
         if key and own and item["change"]["actions"] == ["delete"]:
             # The block that remains decides, but not which instance of its configuration a removed one used.
             recorded = RECORDED_INSTANCE.match(own)
-            return own if recorded and recorded[1] == key.partition(".")[2] else key
+            # A configuration of a child module's own has that module before its name: `module.child:cloudflare.many`.
+            module, _, name = key.rpartition(":")
+            return own if recorded and (recorded[1] or "", recorded[2]) == (module, name.partition(".")[2]) else key
         return key or own or resource
 
     def change(item):

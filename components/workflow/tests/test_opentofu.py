@@ -695,6 +695,31 @@ class TenantAliasTests(unittest.TestCase):
             with self.subTest(alias=alias, deposed=deposed, actions=actions):
                 self.assertEqual(reviewable_changes(plan, state)["resources"][0]["provider_config_key"], expected)
 
+    def test_a_removed_instance_of_a_modules_own_provider_keeps_its_instance(self):
+        header = CHILD.split("resource")[0]
+        child = (
+            header
+            + """
+        provider "terraform" {
+          alias    = "many"
+          for_each = toset(["a", "x\\"].y[0]"])
+        }
+        resource "terraform_data" "each" {
+          for_each = toset(%s)
+          provider = terraform.many[each.key]
+        }
+        """
+        )
+        (self.module / "main.tf").write_text(ALIASED + 'module "child" { source = "./child" }\n')
+        for index, instances in enumerate(['["a", "x\\"].y[0]"]', '["a"]']):
+            (self.module / "child/main.tf").write_text(child % instances)
+            tool = self.tool(str(index), "token-of-tenant-777")
+            effects = tool.preview()["effects"]["resources"]
+            tool.apply()
+        found = {effect["provider_config_key"]: effect["actions"] for effect in effects}
+        removed = r'module.child.provider["terraform.io/builtin/terraform"].many["x\"].y[0]"]'
+        self.assertEqual(found, {"module.child:terraform.many": ["no-op"], removed: ["delete"]})
+
     def test_a_plan_is_refused_when_opentofu_reads_the_variable_as_one_it_may_keep(self):
         # OpenTofu ends a heredoc at a marker with a space after it; the parser of the earlier check reads on.
         hidden = 'variable "cloudflare_api_token_777" {\n  ephemeral = false\n}\n'

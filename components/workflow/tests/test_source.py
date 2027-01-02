@@ -187,7 +187,7 @@ class TenantLoginTests(Fixture):
         self.assertIsNone(self.logins())
         # This parser reads no such identifier, and such a file was never parsed here.
         self.write("infra/tenants.tf", "")
-        self.write("infra/x.tofu", 'locals {\n  caf\u00e9 = "\\u00e9"\n}\n')
+        self.write("infra/x.tofu", '# \\UFFFFFFFF \\uD800\nlocals {\n  caf\u00e9 = "\\u00e9"\n}\n')
         self.assertIsNone(self.logins())
 
     def test_files_opentofu_does_not_load_change_nothing(self):
