@@ -175,7 +175,7 @@ class TenantLoginTests(Fixture):
             path = self.write("infra/" + file, body)
             values = self.write("infra/terraform.tfvars", 'cloudflare_api_token_777 = "x"\n')
             with self.subTest(file):
-                with self.assertRaisesRegex(Rejected, "must not set"):
+                with self.assertRaisesRegex(Rejected, "must not mention"):
                     self.logins()
                 values.unlink()
                 self.assertEqual(self.logins(), ["777/cloudflare/cloudflare"])
@@ -184,6 +184,10 @@ class TenantLoginTests(Fixture):
     def test_a_root_without_such_a_variable_may_repeat_or_escape_what_it_likes(self):
         self.write("infra/tenants.tf", "# no cloudflare_api_token_ here\n")
         self.write("infra/x.tf.json", '{"//": 1, "//": 2, "locals": {"a": 1, "a": "\\u0063"}}')
+        self.assertIsNone(self.logins())
+        # This parser reads no such identifier, and such a file was never parsed here.
+        self.write("infra/tenants.tf", "")
+        self.write("infra/x.tofu", 'locals {\n  caf\u00e9 = "\\u00e9"\n}\n')
         self.assertIsNone(self.logins())
 
     def test_files_opentofu_does_not_load_change_nothing(self):
@@ -199,7 +203,7 @@ class TenantLoginTests(Fixture):
             if name.endswith(".json"):
                 own, other = '{"cloudflare_api_token_\\u0037\\u0037\\u0037": "x"}', '{"region": "x"}'
             path = self.write("infra/" + name, own)
-            with self.subTest(name=name), self.assertRaisesRegex(Rejected, name + " must not set"):
+            with self.subTest(name=name), self.assertRaisesRegex(Rejected, name + " must not mention"):
                 self.logins()
             path.write_text(other)
             self.assertEqual(self.logins(), ["777/cloudflare/cloudflare"])

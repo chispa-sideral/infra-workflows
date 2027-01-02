@@ -295,7 +295,9 @@ class Executor:
         if state is not None:
             assert instance.state_file is not None
             private_write(instance.state_file, state)
-        instance.set_inputs(self.inputs.get(stack["id"], {}) | self._tenant_logins(stack))
+        instance.set_inputs(self.inputs.get(stack["id"], {}))
+        if tenants := self._tenant_logins(stack):
+            instance.set_ephemeral_inputs(tenants)
         instance.initialize()
         return instance
 

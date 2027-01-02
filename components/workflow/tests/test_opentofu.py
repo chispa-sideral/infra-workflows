@@ -26,6 +26,7 @@ from infra_workflow.opentofu import (
     run_plan_key,
     reviewable_changes,
 )
+from infra_workflow.source import tenants
 
 
 PLAN_KEY = base64.b64encode(bytes(range(32))).decode()
@@ -672,8 +673,40 @@ class TenantAliasTests(unittest.TestCase):
     def tool(self, job, token):
         tool = OpenTofu(self.module, self.root / job, process_environment(os.environ), plan_key=PLAN_KEY)
         tool.initialize()
-        tool.set_inputs({"cloudflare_api_token_777": token})
+        tool.set_ephemeral_inputs({"cloudflare_api_token_777": token})
         return tool
+
+    def test_a_removed_instance_is_shown_with_the_provider_opentofu_uses_for_it(self):
+        recorded = 'provider["terraform.io/builtin/terraform"].many["a"]'
+        instances = [{"index_key": "a", "provider": recorded}]
+        instances.append({"index_key": "a", "deposed": "0a1b2c3d", "provider": recorded.replace('"a"', '"old"')})
+        place = {"mode": "managed", "type": "terraform_data", "name": "each"}
+        state = {"resources": [place | {"instances": instances}]}
+        for alias, deposed, actions, expected in [
+            ("many", {}, ["delete"], recorded),
+            ("many", {"deposed": "0a1b2c3d"}, ["delete"], recorded.replace('"a"', '"old"')),
+            # The block now names another configuration, which OpenTofu then takes.
+            ("partner", {}, ["delete"], "terraform.partner"),
+            ("many", {}, ["update"], "terraform.many"),
+        ]:
+            block = place | {"provider_config_key": "terraform." + alias}
+            change = place | deposed | {"address": "x", "index": "a", "change": {"actions": actions}}
+            plan = {"resource_changes": [change], "configuration": {"root_module": {"resources": [block]}}}
+            with self.subTest(alias=alias, deposed=deposed, actions=actions):
+                self.assertEqual(reviewable_changes(plan, state)["resources"][0]["provider_config_key"], expected)
+
+    def test_a_plan_is_refused_when_opentofu_reads_the_variable_as_one_it_may_keep(self):
+        # OpenTofu ends a heredoc at a marker with a space after it; the parser of the earlier check reads on.
+        hidden = 'variable "cloudflare_api_token_777" {\n  ephemeral = false\n}\n'
+        override = f"locals {{\n  a = <<E\nE \n}}\n{hidden}locals {{\n  b = <<E\nE\n}}\n"
+        main = ALIASED + 'locals {\n  a = ""\n  b = ""\n}\nresource "terraform_data" "own" {}\n'
+        (self.module / "main.tf").write_text(main)
+        (self.module / "x_override.tf").write_text(override)
+        self.assertEqual(tenants(self.module, "cloudflare_api_token_"), ["777"])
+        tool = self.tool("plan", "token-of-tenant-777")
+        with self.assertRaisesRegex(Rejected, "must be ephemeral and sensitive"):
+            tool.preview()
+        self.assertFalse(tool.plan.exists())
 
     def test_a_review_sees_the_alias_of_each_change_also_of_a_removed_block(self):
         recorded = 'provider["terraform.io/builtin/terraform"]'

@@ -13,7 +13,7 @@ import subprocess
 
 from infra_workflow import redaction
 from infra_workflow.adapter import Adapter
-from infra_workflow.contracts import classify_plan, require, sha256, source_path
+from infra_workflow.contracts import Rejected, classify_plan, require, sha256, source_path
 from infra_workflow.git_state import private_write
 
 PROVIDER = re.compile(
@@ -126,6 +126,10 @@ def redact(value, sensitive):
 INSTANCE_KEY = re.compile(r'\[(?:"(?:[^"\\]|\\.)*"|[0-9]+)\]')
 
 
+# The alias in the provider configuration a state records for an instance, before the key of one of several.
+RECORDED_INSTANCE = re.compile(r'(?:module\.[^\[]+\.)?provider\["[^"]*"\]\.([^\[]+)\[')
+
+
 def provider_keys(plan):
     """The key of the provider configuration each resource block uses, by module path, mode, type and name.
 
@@ -168,8 +172,11 @@ def reviewable_changes(plan, state=None):
         module = INSTANCE_KEY.sub("", item.get("module_address", ""))
         key = keys.get((module, item.get("mode"), item.get("type"), item.get("name")))
         own, resource = recorded_providers(state or {}, item)
-        # The block that remains does not say which of several instances a removed one of its own used.
-        return own if own and item["change"]["actions"] == ["delete"] else key or own or resource
+        if key and own and item["change"]["actions"] == ["delete"]:
+            # The block that remains decides, but not which instance of its configuration a removed one used.
+            recorded = RECORDED_INSTANCE.match(own)
+            return own if recorded and recorded[1] == key.partition(".")[2] else key
+        return key or own or resource
 
     def change(item):
         detail = item["change"]
@@ -342,6 +349,7 @@ class OpenTofu(Adapter):
         self.state_file = self.directory / "terraform.tfstate"
         # The state view `encrypt_state` read, with the digest of the state it describes.
         self.state_view = None
+        self.ephemeral = set()
         for key in list(self.env):
             require(not key.startswith("TF_CLI_ARGS"), "ambient OpenTofu CLI arguments rejected")
             require(not key.startswith("TF_VAR_"), "ambient OpenTofu variables rejected")
@@ -378,6 +386,10 @@ class OpenTofu(Adapter):
             }
         )
 
+    def set_ephemeral_inputs(self, values):
+        self.set_inputs(values)
+        self.ephemeral |= values.keys()
+
     def preview(self, exports=()):
         """Write the saved plan and describe it; with `plan_key` the file is ciphertext."""
         self.plan.unlink(missing_ok=True)
@@ -393,6 +405,13 @@ class OpenTofu(Adapter):
         )
         data = json.loads(self.run("show", "-json", str(self.plan)).stdout)
         status = classify_plan(result.returncode, data)
+        # By OpenTofu's own reading, whatever the source looked like. Without it the plan just saved may hold the value.
+        variables = data.get("configuration", {}).get("root_module", {}).get("variables", {})
+        for name in sorted(self.ephemeral):
+            declared = variables.get(name, {})
+            if not (declared.get("ephemeral") is True and declared.get("sensitive") is True):
+                self.plan.unlink()
+                raise Rejected(f"variable {name} must be ephemeral and sensitive, which OpenTofu does not read it as")
         config_outputs = data.get("configuration", {}).get("root_module", {}).get("outputs", {})
         planned_outputs = data.get("planned_values", {}).get("outputs", {})
         output_changes = data.get("output_changes", {})

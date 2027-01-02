@@ -65,6 +65,9 @@ class Journal(Adapter):
     def set_inputs(self, values):
         self.inputs = values
 
+    def set_ephemeral_inputs(self, values):
+        self.inputs = self.inputs | values
+
     def initialize(self):
         # No earlier stack's plaintext is left beside this one's.
         others = [path.name for path in self.scratch.parent.parent.iterdir()]

@@ -50,6 +50,10 @@ class Adapter:
     def set_inputs(self, values):
         raise NotImplementedError
 
+    def set_ephemeral_inputs(self, values):
+        """More inputs, for a tool that can refuse a source that would keep them in its plan or state."""
+        raise NotImplementedError
+
     def preview(self) -> dict:
         """Change nothing, write `plan`, and return `status`, `effects.resources`, `limitations`, `drift_observed`.
 

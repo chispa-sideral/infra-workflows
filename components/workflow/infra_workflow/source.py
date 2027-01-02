@@ -27,9 +27,9 @@ def merged(pairs):
     return result
 
 
-def unescaped(name):
-    """A quoted HCL name as OpenTofu reads it; the parser leaves its escapes alone."""
-    return re.sub(r"\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})", lambda match: chr(int(match[1] or match[2], 16)), name)
+def unescaped(text):
+    """Text with its `\\u` and `\\U` escapes replaced, in which HCL and JSON could spell a name."""
+    return re.sub(r"\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})", lambda match: chr(int(match[1] or match[2], 16)), text)
 
 
 def loaded_files(directory):
@@ -60,11 +60,12 @@ def tenants(directory, prefix):
     """The owner IDs of the variables `<prefix><owner ID>` a root declares, each one ephemeral and sensitive.
 
     An override file or a second spelling of a name could take `ephemeral` away again, so a name has one
-    declaration, and no variable file, which would win over the environment, sets it.
+    declaration, and no variable file, which would win over the environment, mentions it. Where this parser and
+    OpenTofu's read a file differently, the adapter still holds the plan to what OpenTofu read.
     """
     configuration, variables = loaded_files(directory)
-    # Most roots declare none and are not parsed. An escape could hide the name.
-    if not any(re.search(re.escape(prefix) + r"|\\u", path.read_text(), re.IGNORECASE) for path in configuration):
+    # Most roots declare none and are not parsed.
+    if not any(prefix in unescaped(path.read_text()) for path in configuration):
         return []
     declared = {}
     for path in configuration:
@@ -83,11 +84,11 @@ def tenants(directory, prefix):
             and body.get("sensitive") is True,
             f"variable {name} needs one declaration with type = string, ephemeral = true and sensitive = true",
         )
-    for path in variables if found else []:
-        values = blocks(parse(path.name, path.read_text()))
+    for path in variables:
+        text = unescaped(path.read_text())
         require(
-            not any(name in found for part in values for name in part),
-            f"{path.name} must not set a variable that receives another tenant's login",
+            not any(name in text for name in found),
+            f"{path.name} must not mention a variable that receives another tenant's login",
         )
     return sorted(found.values(), key=int)
 
