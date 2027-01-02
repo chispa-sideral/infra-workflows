@@ -218,10 +218,9 @@ token in that tenant's account, and passes it to this stack alone.
 - **The scope's prose covers it.** The scope gate sees which alias each change goes
   through (`provider_config_key`) and needs the prose to allow the change in that
   tenant's account. Name the tenant there.
-- **Both phases must be open there:** the other tenant also
-  [opts in](bootstrap.md#issued-provider-logins) to issued Cloudflare logins for each
-  phase. With `preview` alone, a pull request passes and the apply after the merge
-  is refused.
+- **The other tenant has the issuer:** its
+  [Cloudflare issuer](bootstrap.md#cloudflare-job-tokens) is set up at the broker.
+  Which logins its own repositories use in each phase does not matter.
 - **What stays here:** the state, both gates, the reviewers and the addresses the
   token is limited to are this tenant's.
 

@@ -323,7 +323,7 @@ the tenant's `config/` stores none of them. Nothing in the signed scope asks for
 | --- | --- | --- |
 | [Odoo](usage.md#the-odoo-user-of-a-stack), one per `odoo` stack | Always | `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_PASSWORD`; the password is the issued API key |
 | [Cloudflare](usage.md#the-cloudflare-login-of-a-stack), one for all `opentofu` stacks that lock `cloudflare/cloudflare` | In the phases in which the tenant [opted in](bootstrap.md#issued-provider-logins) | `CLOUDFLARE_API_TOKEN`; the tenant's own `cloudflare/cloudflare` profile is ignored |
-| [Another tenant's Cloudflare account](usage.md#another-tenants-cloudflare-account) | The `opentofu` stack declares the variable, and that tenant endorsed the scope and opted in | `TF_VAR_cloudflare_api_token_<owner_id>` |
+| [Another tenant's Cloudflare account](usage.md#another-tenants-cloudflare-account) | The `opentofu` stack declares the variable, and that tenant endorsed the scope and has the Cloudflare issuer | `TF_VAR_cloudflare_api_token_<owner_id>` |
 
 A stack receives only the logins it uses. A profile of another provider
 of such a stack that sets one of these variables fails the job.

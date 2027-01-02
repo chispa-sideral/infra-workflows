@@ -344,7 +344,8 @@ class World:
         self.leases, self.tokens, self.job, self.revoked = {}, {}, {}, []
         self.files, self.odoo, self.cloudflare = {}, None, CloudflareAccounts()
         self.settings = {"request_ip": ADDRESSES, "issued_logins": OPTED_IN}
-        self.target_settings = {"issued_logins": OPTED_IN}
+        # The other tenant's own repositories apply with its shared login.
+        self.target_settings = {"issued_logins": {"preview": [CLOUDFLARE], "apply": []}}
         tenant = {
             "state_repository": STATE_REPOSITORY,
             "kms_key": KMS_KEY,
@@ -819,11 +820,6 @@ class CloudflareTokenTests(JobSteps):
             self.run_step(prepare.prepare_bootstrap)
         self.assertEqual(self.held(), [[], []])
         self.run_step(prepare.revoke_tokens, INFRA_STATE_TOKEN="")
-        self.world.target_settings = {"issued_logins": {"preview": [CLOUDFLARE]}}
-        self.propose()
-        with self.assertRaisesRegex(Rejected, r"HTTP 403: issued_logins"):
-            self.run_step(prepare.prepare_bootstrap, "apply", check="9002")
-        self.assertEqual(self.held(), [[], []])
 
 
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
