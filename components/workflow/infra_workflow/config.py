@@ -8,7 +8,8 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from . import redaction, sops
-from .contracts import require
+from .contracts import require, unique_object
+from .issued import LOGINS
 from .runtime import AGE_RECIPIENT_PATTERN, require_classic_recipients, valid_repository
 from .signed_scope import MODEL_PATTERN, REVIEWER_ADAPTERS, parse_reviewers, parse_signers
 
@@ -23,6 +24,7 @@ SETTINGS_FIELDS = {
     "tailscale",
     "github_provider",
     "request_ip",
+    "issued_logins",
 }
 # The shortest prefix by IP version: a wider block is no tenant's own egress. The broker holds the same rule.
 REQUEST_IP_PREFIX = {4: 16, 6: 32}
@@ -157,6 +159,22 @@ def check_request_ip(addresses):
     )
 
 
+def parse_issued_logins(data):
+    """The providers by phase whose login the broker issues for this tenant, in place of the shared one."""
+    require(
+        isinstance(data, dict) and data.keys() <= {"preview", "apply"},
+        "invalid issued_logins in config/settings.json; list providers under preview and apply",
+    )
+    for providers in data.values():
+        require(
+            isinstance(providers, list)
+            and all(isinstance(provider, str) and provider in LOGINS for provider in providers)
+            and len(providers) == len(set(providers)),
+            "invalid issued_logins in config/settings.json; list distinct providers among " + ", ".join(sorted(LOGINS)),
+        )
+    return {phase: tuple(providers) for phase, providers in data.items()}
+
+
 @dataclass(frozen=True)
 class ReviewerAdapterConfig:
     base_url: str = ""
@@ -175,6 +193,7 @@ class ParsedSettings(NamedTuple):
     reviewer_defaults: tuple[str, ...]
     inherited_reviewers: bool
     github_provider_permissions: tuple[str, ...]
+    issued_logins: dict[str, tuple[str, ...]]
     tailscale: TailscaleConfig | None
 
 
@@ -195,6 +214,7 @@ class TenantConfig:
     reviewer_adapters: dict[str, ReviewerAdapterConfig] = field(default_factory=dict)
     reviewer_defaults: tuple[str, ...] = ()
     inherited_reviewers: bool = False
+    issued_logins: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def preferences(self, requested):
         if isinstance(requested, list):
@@ -333,9 +353,10 @@ def parse_settings(raw):
     if raw is None:
         raw = b"{}"
     try:
-        data = json.loads(raw)
+        # As the broker reads the same file: otherwise the two could differ on what a tenant opted in to.
+        data = json.loads(raw, object_pairs_hook=unique_object)
     except ValueError:
-        require(False, "config/settings.json must be valid JSON")
+        require(False, "config/settings.json must be valid JSON without repeated names")
     require(isinstance(data, dict) and set(data) <= SETTINGS_FIELDS, "invalid config/settings.json fields")
     workflow_repository = data.get("workflow_repository", DEFAULT_WORKFLOW_REPOSITORY)
     require(valid_repository(workflow_repository), "invalid workflow_repository in config/settings.json")
@@ -397,6 +418,7 @@ def parse_settings(raw):
         tailscale=tailscale,
         reviewer_defaults=defaults,
         inherited_reviewers=not legacy and "defaults" not in reviewer,
+        issued_logins=parse_issued_logins(data.get("issued_logins", {})),
     )
 
 
@@ -428,4 +450,5 @@ def load_config(store, commit=""):
         reviewer_adapters=parsed.reviewer_adapters,
         reviewer_defaults=parsed.reviewer_defaults,
         inherited_reviewers=parsed.inherited_reviewers,
+        issued_logins=parsed.issued_logins,
     )

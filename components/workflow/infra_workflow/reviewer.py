@@ -11,6 +11,7 @@ from . import redaction, sops
 from .config import reviewer_pair
 from .contracts import Rejected, encoded, require, sha256, source_path
 from .git_state import private_write
+from .issued import login_names
 from .job import context, output
 from .opentofu import process_environment
 from .review import adapter_result, decision_schema, effects_packet, prompt, review_document, validate
@@ -109,7 +110,10 @@ def prepare_review():
         output("authorization", authorization)
         output("config_commit", config.config_commit)
         # What the later jobs install and which logins they ask for.
-        output("stacks", encoded(review_packet["specification"]["stacks"]).decode())
+        stacks = review_packet["specification"]["stacks"]
+        output("stacks", encoded(stacks).decode())
+        for job in ("preview", "apply"):
+            output(f"{job}_logins", encoded(login_names(stacks, config.issued_logins.get(job, ()))).decode())
     packet_data = encoded(review_packet)
     review_file = area / "review-packet.json"
     review_file.write_bytes(packet_data)

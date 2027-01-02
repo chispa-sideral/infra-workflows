@@ -1,5 +1,6 @@
 """Each declared stack is validated by its adapter before anything is reviewed or run."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,7 +13,10 @@ def stack(stack_id="default", path="infra", **extra):
     return {"id": stack_id, "adapter": "opentofu", "path": path} | extra
 
 
-class SpecificationTests(unittest.TestCase):
+DECLARED = {"type": "string", "ephemeral": True, "sensitive": True}
+
+
+class Fixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.write("infra/main.tf", 'module "example" { source = "./modules/example" }')
@@ -23,6 +27,8 @@ class SpecificationTests(unittest.TestCase):
         path.write_text(body)
         return path
 
+
+class SpecificationTests(Fixture):
     def test_only_declared_stacks_run_in_their_declared_order(self):
         self.write("infra/modules/example/main.tf", 'resource "terraform_data" "example" {}')
         self.write("infra/app/main.tf.json", "{}")
@@ -89,26 +95,115 @@ class SpecificationTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "stack app declares providers its source does not use"):
             discover(self.root, [stack("app", "infra/app", providers=["example/dns"])])
 
-    def test_a_stack_with_cloudflare_permissions_must_use_that_provider(self):
-        locked = self.write("infra/.terraform.lock.hcl", 'provider "registry.opentofu.org/cloudflare/cloudflare" {}\n')
-        declared = stack(cloudflare={})
-        self.assertEqual(
-            discover(self.root, [declared])["stacks"], [declared | {"providers": ["cloudflare/cloudflare"]}]
-        )
-        locked.write_text(locked.read_text() + 'provider "registry.opentofu.org/example/dns" {}\n')
-        for providers in (["example/dns"], None):
-            if providers is None:
-                locked.unlink()
-            with self.subTest(providers=providers), self.assertRaisesRegex(Rejected, "not among its providers"):
-                discover(self.root, [declared | ({"providers": providers} if providers else {})])
 
-    def test_a_stack_of_another_tenant_cannot_use_the_callers_github_login(self):
-        self.write(
-            "infra/.terraform.lock.hcl",
-            'provider "registry.opentofu.org/cloudflare/cloudflare" {}\n'
-            'provider "registry.opentofu.org/integrations/github" {}\n',
-        )
-        foreign = stack(cloudflare={}, tenant="777")
-        with self.assertRaisesRegex(Rejected, "cannot use integrations/github"):
-            discover(self.root, [foreign])
-        discover(self.root, [foreign | {"providers": ["cloudflare/cloudflare"]}])
+VARIABLE = 'variable "cloudflare_api_token_777" {\n  type      = string\n  ephemeral = true\n  sensitive = true\n}\n'
+
+
+class TenantLoginTests(Fixture):
+    """A root asks for another tenant's login with a variable that OpenTofu keeps out of plans and state."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("infra/.terraform.lock.hcl", 'provider "registry.opentofu.org/cloudflare/cloudflare" {}\n')
+        self.write("infra/tenants.tf", VARIABLE)
+
+    def logins(self, **changes):
+        (found,) = discover(self.root, [stack(**changes)], "456")["stacks"]
+        return found.get("tenant_logins")
+
+    def test_each_variable_asks_for_the_login_of_the_tenant_it_names(self):
+        self.write("infra/more.tf.json", json.dumps({"variable": {"cloudflare_api_token_1000": DECLARED}}))
+        # Anything else with a similar name is the project's own, and so is a module's variable.
+        self.write("infra/own.tf", 'variable "cloudflare_api_token_main" {}\nvariable "cloudflare_api_token_0777" {}\n')
+        self.write("infra/modules/example/main.tf", VARIABLE.replace("777", "778"))
+        self.assertEqual(self.logins(), ["777/cloudflare/cloudflare", "1000/cloudflare/cloudflare"])
+        (self.root / "infra/tenants.tf").unlink()
+        (self.root / "infra/more.tf.json").unlink()
+        self.assertIsNone(self.logins())
+
+    def test_the_variable_needs_the_provider_and_another_tenant(self):
+        with self.assertRaisesRegex(Rejected, "needs cloudflare/cloudflare among the stack's providers"):
+            self.write("infra/.terraform.lock.hcl", 'provider "registry.opentofu.org/example/dns" {}\n')
+            self.logins()
+        self.setUp()
+        self.write("infra/tenants.tf", VARIABLE.replace("777", "456"))
+        with self.assertRaisesRegex(Rejected, "names this repository's own tenant"):
+            self.logins()
+
+    def test_a_variable_that_could_reach_a_plan_or_state_is_refused_however_it_is_written(self):
+        loose = VARIABLE.replace("  ephemeral = true\n", "")
+        merged = 'variable "cloudflare_api_token_777" {\n  ephemeral = false\n}\n'
+        escaped = '{"variable": {"\\u0063loudflare_api_token_777": %s}}'
+        property_twice = '{"type": "string", "sensitive": true, "ephemeral": false, "ephemeral": true}'
+        twice = '{"variable": {"cloudflare_api_token_777": {"ephemeral": false}, "cloudflare_api_token_777": %s}}'
+        for name, files in {
+            "no ephemeral": {"tenants.tf": loose},
+            "no sensitive": {"tenants.tf": VARIABLE.replace("  sensitive = true\n", "")},
+            "no type": {"tenants.tf": VARIABLE.replace("  type      = string\n", "")},
+            "another type": {"tenants.tf": VARIABLE.replace("= string", "= any")},
+            "an expression": {"tenants.tf": VARIABLE.replace("ephemeral = true", "ephemeral = !false")},
+            "an override file": {"x_override.tf": merged},
+            "a JSON override file": {"override.tf.json": json.dumps({"variable": {"cloudflare_api_token_777": {}}})},
+            "a JSON list": {"x.tf.json": json.dumps([{"variable": [{"cloudflare_api_token_777": [{}]}]}])},
+            "a repeated JSON name": {"tenants.tf": "", "x.tf.json": twice % json.dumps(DECLARED)},
+            "an escaped name": {"x_override.tf": merged.replace('"c', '"\\u0063')},
+            "only an escaped name": {"tenants.tf": loose.replace('"c', '"\\U00000063')},
+            "only an escaped JSON name": {
+                "tenants.tf": "",
+                "x.tf.json": escaped % json.dumps(DECLARED | {"type": "any"}),
+            },
+            "a repeated JSON property": {"tenants.tf": "", "x.tf.json": escaped % property_twice},
+            "a file that takes its place": {"tenants.tofu": loose},
+            "an OpenTofu override file": {"override.tofu": merged},
+            "a repeated block": {"tenants.tf": VARIABLE * 2},
+        }.items():
+            with self.subTest(name):
+                written = [self.write("infra/" + file, body) for file, body in files.items()]
+                with self.assertRaisesRegex(Rejected, "needs one declaration"):
+                    self.logins()
+                for path in written:
+                    path.unlink()
+                self.write("infra/tenants.tf", VARIABLE)
+
+    def test_an_escaped_declaration_is_found_and_held_to_the_same_rules(self):
+        (self.root / "infra/tenants.tf").unlink()
+        name = "\\u0063loudflare_api_token_777"
+        for file, body in {
+            "x.tf.json": '{"variable": {"%s": %s}}' % (name, json.dumps(DECLARED)),
+            "x.tf": VARIABLE.replace("cloudflare_api_token_777", name),
+        }.items():
+            path = self.write("infra/" + file, body)
+            values = self.write("infra/terraform.tfvars", 'cloudflare_api_token_777 = "x"\n')
+            with self.subTest(file):
+                with self.assertRaisesRegex(Rejected, "must not mention"):
+                    self.logins()
+                values.unlink()
+                self.assertEqual(self.logins(), ["777/cloudflare/cloudflare"])
+            path.unlink()
+
+    def test_a_root_without_such_a_variable_may_repeat_or_escape_what_it_likes(self):
+        self.write("infra/tenants.tf", "# no cloudflare_api_token_ here\n")
+        self.write("infra/x.tf.json", '{"//": 1, "//": 2, "locals": {"a": 1, "a": "\\u0063"}}')
+        self.assertIsNone(self.logins())
+        # This parser reads no such identifier, and such a file was never parsed here.
+        self.write("infra/tenants.tf", "")
+        self.write("infra/x.tofu", '# \\UFFFFFFFF \\uD800\nlocals {\n  caf\u00e9 = "\\u00e9"\n}\n')
+        self.assertIsNone(self.logins())
+
+    def test_files_opentofu_does_not_load_change_nothing(self):
+        for name in ("tenants.tf", ".hidden.tf", "notes.txt", "old.tf.bak"):
+            self.write("infra/" + name, 'variable "cloudflare_api_token_778" {}\n')
+        self.write("infra/tenants.tofu", VARIABLE)
+        self.assertEqual(self.logins(), ["777/cloudflare/cloudflare"])
+
+    def test_no_variable_file_may_set_it(self):
+        # OpenTofu prefers these to the environment: the alias would act on an account nobody reviewed.
+        for name in ("terraform.tfvars", "x.auto.tfvars", "terraform.tfvars.json", "x.auto.tfvars.json"):
+            own, other = 'cloudflare_api_token_777 = "x"\n', 'region = "x"\n'
+            if name.endswith(".json"):
+                own, other = '{"cloudflare_api_token_\\u0037\\u0037\\u0037": "x"}', '{"region": "x"}'
+            path = self.write("infra/" + name, own)
+            with self.subTest(name=name), self.assertRaisesRegex(Rejected, name + " must not mention"):
+                self.logins()
+            path.write_text(other)
+            self.assertEqual(self.logins(), ["777/cloudflare/cloudflare"])

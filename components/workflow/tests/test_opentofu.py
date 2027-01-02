@@ -26,6 +26,7 @@ from infra_workflow.opentofu import (
     run_plan_key,
     reviewable_changes,
 )
+from infra_workflow.source import tenants
 
 
 PLAN_KEY = base64.b64encode(bytes(range(32))).decode()
@@ -618,3 +619,159 @@ class NativeDesiredStateTests(unittest.TestCase):
                     self.assertEqual(preview["effects"]["resources"][0]["actions"], ["delete"])
                 tool.apply()
             self.assertEqual(tool.resources(), [])
+
+
+ALIASED = """
+terraform {
+  required_providers { terraform = { source = "terraform.io/builtin/terraform" } }
+}
+variable "cloudflare_api_token_777" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+provider "terraform" { alias = "partner" }
+provider "terraform" {
+  alias    = "many"
+  for_each = toset(["a", "b"])
+}
+"""
+RESOURCES = """
+resource "terraform_data" "own" {}
+resource "terraform_data" "theirs" {
+  provider = terraform.partner
+  count    = 1
+  provisioner "local-exec" {
+    command     = "printf %s \\"$TOKEN\\" > used"
+    environment = { TOKEN = var.cloudflare_api_token_777 }
+  }
+}
+resource "terraform_data" "each" {
+  for_each = toset(["a", "b"])
+  provider = terraform.many[each.key]
+}
+module "child" {
+  source    = "./child"
+  for_each  = toset(["x.y[0]"])
+  providers = { terraform = terraform.partner }
+}
+"""
+CHILD = ALIASED.split("variable")[0] + 'resource "terraform_data" "x" {}\n'
+
+
+@unittest.skipUnless(shutil.which("tofu"), "OpenTofu required")
+class TenantAliasTests(unittest.TestCase):
+    """One root with a provider alias per tenant, each fed by an ephemeral variable."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.module = self.root / "infra"
+        (self.module / "child").mkdir(parents=True)
+        (self.module / "child/main.tf").write_text(CHILD)
+        (self.module / "main.tf").write_text(ALIASED + RESOURCES)
+
+    def tool(self, job, token):
+        tool = OpenTofu(self.module, self.root / job, process_environment(os.environ), plan_key=PLAN_KEY)
+        tool.initialize()
+        tool.set_ephemeral_inputs({"cloudflare_api_token_777": token})
+        return tool
+
+    def test_a_removed_instance_is_shown_with_the_provider_opentofu_uses_for_it(self):
+        recorded = 'provider["terraform.io/builtin/terraform"].many["a"]'
+        instances = [{"index_key": "a", "provider": recorded}]
+        instances.append({"index_key": "a", "deposed": "0a1b2c3d", "provider": recorded.replace('"a"', '"old"')})
+        place = {"mode": "managed", "type": "terraform_data", "name": "each"}
+        state = {"resources": [place | {"instances": instances}]}
+        for alias, deposed, actions, expected in [
+            ("many", {}, ["delete"], recorded),
+            ("many", {"deposed": "0a1b2c3d"}, ["delete"], recorded.replace('"a"', '"old"')),
+            # The block now names another configuration, which OpenTofu then takes.
+            ("partner", {}, ["delete"], "terraform.partner"),
+            ("many", {}, ["update"], "terraform.many"),
+        ]:
+            block = place | {"provider_config_key": "terraform." + alias}
+            change = place | deposed | {"address": "x", "index": "a", "change": {"actions": actions}}
+            plan = {"resource_changes": [change], "configuration": {"root_module": {"resources": [block]}}}
+            with self.subTest(alias=alias, deposed=deposed, actions=actions):
+                self.assertEqual(reviewable_changes(plan, state)["resources"][0]["provider_config_key"], expected)
+
+    def test_a_removed_instance_of_a_modules_own_provider_keeps_its_instance(self):
+        header = CHILD.split("resource")[0]
+        child = (
+            header
+            + """
+        provider "terraform" {
+          alias    = "many"
+          for_each = toset(["a", "x\\"].y[0]"])
+        }
+        resource "terraform_data" "each" {
+          for_each = toset(%s)
+          provider = terraform.many[each.key]
+        }
+        """
+        )
+        (self.module / "main.tf").write_text(ALIASED + 'module "child" { source = "./child" }\n')
+        for index, instances in enumerate(['["a", "x\\"].y[0]"]', '["a"]']):
+            (self.module / "child/main.tf").write_text(child % instances)
+            tool = self.tool(str(index), "token-of-tenant-777")
+            effects = tool.preview()["effects"]["resources"]
+            tool.apply()
+        found = {effect["provider_config_key"]: effect["actions"] for effect in effects}
+        removed = r'module.child.provider["terraform.io/builtin/terraform"].many["x\"].y[0]"]'
+        self.assertEqual(found, {"module.child:terraform.many": ["no-op"], removed: ["delete"]})
+
+    def test_a_plan_is_refused_when_opentofu_reads_the_variable_as_one_it_may_keep(self):
+        # OpenTofu ends a heredoc at a marker with a space after it; the parser of the earlier check reads on.
+        hidden = 'variable "cloudflare_api_token_777" {\n  ephemeral = false\n}\n'
+        override = f"locals {{\n  a = <<E\nE \n}}\n{hidden}locals {{\n  b = <<E\nE\n}}\n"
+        main = ALIASED + 'locals {\n  a = ""\n  b = ""\n}\nresource "terraform_data" "own" {}\n'
+        (self.module / "main.tf").write_text(main)
+        (self.module / "x_override.tf").write_text(override)
+        self.assertEqual(tenants(self.module, "cloudflare_api_token_"), ["777"])
+        tool = self.tool("plan", "token-of-tenant-777")
+        with self.assertRaisesRegex(Rejected, "must be ephemeral and sensitive"):
+            tool.preview()
+        self.assertFalse(tool.plan.exists())
+
+    def test_a_review_sees_the_alias_of_each_change_also_of_a_removed_block(self):
+        recorded = 'provider["terraform.io/builtin/terraform"]'
+        planned = {
+            "terraform_data.own": "terraform",
+            "terraform_data.theirs[0]": "terraform.partner",
+            'terraform_data.each["a"]': "terraform.many",
+            'terraform_data.each["b"]': "terraform.many",
+            'module.child["x.y[0]"].terraform_data.x': "terraform.partner",
+        }
+        removed = {
+            "terraform_data.own": recorded,
+            "terraform_data.theirs[0]": recorded + ".partner",
+            'terraform_data.each["a"]': recorded + '.many["a"]',
+            'terraform_data.each["b"]': recorded + '.many["b"]',
+            'module.child["x.y[0]"].terraform_data.x': recorded + ".partner",
+        }
+        # One instance of a block goes, and only the state still says which provider instance it used.
+        one = RESOURCES.replace('for_each = toset(["a", "b"])\n  provider', 'for_each = toset(["b"])\n  provider')
+        fewer = planned | {'terraform_data.each["a"]': removed['terraform_data.each["a"]']}
+        steps = [(RESOURCES, planned), (one, fewer), ("", removed)]
+        del removed['terraform_data.each["a"]']
+        for index, (resources, expected) in enumerate(steps):
+            (self.module / "main.tf").write_text(ALIASED + resources)
+            tool = self.tool(str(index), "token-of-tenant-777")
+            effects = tool.preview()["effects"]["resources"]
+            self.assertEqual({effect["address"]: effect["provider_config_key"] for effect in effects}, expected)
+            tool.apply()
+        # Neither source nor state knows it: said, not left out.
+        change = {"address": "a.b", "mode": "managed", "type": "a", "name": "b", "change": {"actions": ["delete"]}}
+        self.assertIsNone(reviewable_changes({"resource_changes": [change]})["resources"][0]["provider_config_key"])
+
+    def test_apply_runs_the_saved_plan_with_its_own_jobs_token_and_neither_is_kept(self):
+        planner = self.tool("plan", "token-of-the-preview")
+        review = json.dumps(planner.preview())
+        described = planner.run("show", "-json", str(planner.plan)).stdout.decode()
+        executor = self.tool("apply", "token-of-the-apply")
+        executor.plan.write_bytes(planner.plan.read_bytes())
+        executor.apply()
+        self.assertEqual((self.module / "used").read_text(), "token-of-the-apply")
+        kept = [review, described, executor.state_file.read_text(), json.dumps(executor.resources())]
+        for token in ("token-of-the-preview", "token-of-the-apply"):
+            self.assertFalse([text for text in kept if token in text])

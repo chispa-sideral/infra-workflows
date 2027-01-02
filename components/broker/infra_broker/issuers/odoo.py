@@ -23,34 +23,27 @@ def matches(value, patterns):
 
 
 def valid_user(value):
-    """The numeric ID of an Odoo user. An integer spelled in another base has another type here."""
+    """The numeric ID of an Odoo user."""
     return type(value) is int and 0 < value < 1 << 31
-
-
-def valid_fields(fields):
-    """The user the stack runs as and, by name, the user of each runtime key."""
-    keys = fields.get("runtime_keys")
-    return (
-        {"odoo_user"} <= set(fields) <= {"odoo_user", "runtime_keys"}
-        and valid_user(fields["odoo_user"])
-        and ("runtime_keys" not in fields or (isinstance(keys, dict) and bool(keys)))
-        and all(valid_user(user) for user in (keys or {}).values())
-    )
 
 
 def valid_settings(settings):
     return (
-        set(settings) == {*SETTINGS, "action_id"}
+        {*SETTINGS, "action_id"} <= set(settings) <= {*SETTINGS, "action_id", "job_user"}
         and matches(settings, SETTINGS)
         and int(settings["url"].partition(":")[2].partition(":")[2] or 443) < 1 << 16
         and type(settings["action_id"]) is int
         and settings["action_id"] > 0
+        and ("job_user" not in settings or valid_user(settings["job_user"]))
     )
 
 
-def issue(settings, secret, job, stacks, **_):
-    # Odoo keys have no read-only form and no address limit.
-    keys = mint(settings, secret, "mint", job, [stack["odoo_user"] for stack in stacks])
+def issue(settings, secret, job, stacks):
+    # A scope of schemas 1 to 3 names a user on the stack; it counts only for a tenant that sets none.
+    users = [settings.get("job_user", stack.get("odoo_user")) for stack in stacks]
+    if None in users:
+        raise Denied(403, "issuer_settings")
+    keys = mint(settings, secret, "mint", job, users)
     target = {"url": settings["url"], "database": settings["database"]}
     return [target | {"login": key["login"], "api_key": key["api_key"]} for key in keys]
 

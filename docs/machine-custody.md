@@ -24,9 +24,9 @@ per job, and receives only what its verified identity allows:
 - for `plans-preview` and `apply` of a consumer with a stack that uses
   `integrations/github`, a token of the Org Provider App for that one
   repository;
-- for `plans-preview` and `apply`, for each stack that an
-  [issuer](broker.md#responsibilities-and-boundaries) serves, a login issued for that
-  stack and job execution;
+- for `plans-preview` and `apply`, the logins that an
+  [issuer](broker.md#responsibilities-and-boundaries) gives the reviewed stacks for that
+  job execution;
 - for `apply` only, the [runtime keys](broker.md#runtime-keys) that are due. `apply`
   asks for them itself and holds them in memory until they are encrypted for
   their recipients.
@@ -120,13 +120,14 @@ operating-system boundary between processes of the same user.
 **Issued logins.** A target's long-lived login is an issuer's secret: wrapped by
 the tenant's KMS key in the broker's configuration, for one issuer, and
 unwrapped only inside the broker. A job receives credentials for the stacks of
-its own signed scope and can have only those revoked, and each stack's process
+its own signed scope, and for a provider only in a phase its tenant opted in to. It
+can have only those revoked, and each stack's process
 receives only its own. For Odoo the password is sent only to the host it was
 wrapped for, the action in Odoo refuses every caller but the service account and
 never mints for that account, so a job's key cannot be used to mint another.
 For Cloudflare the minter token is used only for the account it was wrapped for.
-A job's token has the permission groups the signed scope lists for its phase, never
-one that manages API tokens, and works only from the tenant's
+A job's token covers the whole account, reads in a preview and writes in an apply,
+never manages API tokens, and works only from the tenant's
 [runner addresses](bootstrap.md#runner-addresses).
 A [runtime key](broker.md#runtime-keys) is no job credential: it lasts, and whoever
 holds an identity among its export's recipients can use it as the user it names.
@@ -136,13 +137,17 @@ these logins do not protect against is listed under
 [the Odoo issuer](broker.md#the-odoo-issuer) and
 [the Cloudflare issuer](broker.md#the-cloudflare-issuer).
 
-**Stacks of another tenant.** The broker issues a login of another tenant's issuer
-only when a signer in that tenant's own `config/allowed_signers` signed the exact
-scope the job runs under. Each tenant's secret stays wrapped by its own KMS key,
-and the stack receives no login of the calling tenant. Whoever signs for
-another tenant's repository trusts that tenant's gates, runners and addresses, and
-the signature stays valid until the signer is removed; see
-[stacks of another tenant](broker.md#stacks-of-another-tenant).
+**Logins of another tenant.** The broker issues a login of another tenant's issuer
+only when that tenant opted in for the job's phase and a signer in its own
+`config/allowed_signers` endorsed the exact scope the job runs under, by a signature
+that names the tenant. Each tenant's secret stays wrapped by its own KMS key. The
+login reaches only the stack whose reviewed source declares an ephemeral, sensitive
+variable for it, in that variable, so OpenTofu writes it to no plan or state. That one
+process then holds logins of several tenants, and its source decides which one each
+resource uses: the scope gate reviews the provider configuration of every change.
+Whoever endorses another tenant's repository trusts that tenant's gates, runners and
+addresses, and the endorsement stays valid until the signer is removed; see
+[logins of another tenant](broker.md#logins-of-another-tenant).
 
 **Several stacks in one job.** Each [stack](adapters.md)'s process receives the
 logins of its own providers, its own project inputs and, for `opentofu`, a plan

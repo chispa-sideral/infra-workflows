@@ -9,8 +9,8 @@ what each request must look like is asserted in the components' own tests, not a
 The `github-token` action is a client too: its own code runs in `node` and its requests reach the
 same broker through a loopback relay. The Odoo action the broker calls ships as a stateman module:
 its own Python runs here against a small stand-in for Odoo's `env`. Three more things both sides must
-agree on are held here: the verdict on a signed scope document, the broker locations a release
-trusts, and the GitHub provider permissions a tenant can opt in to.
+agree on are held here: the verdict on a signed scope document and its closed set of fields, the broker
+locations a release trusts, and what a tenant can opt in to in its settings.
 """
 
 import base64
@@ -43,7 +43,7 @@ import yaml
 
 from infra_broker import auth, cloud, grants, service
 from infra_broker.issuers import cloudflare, odoo
-from infra_workflow import broker_client, config, issued as issued_logins, providers, runtime, signed_scope
+from infra_workflow import broker_client, config, issued as issued_logins, providers, runtime, signed_scope, source
 from infra_workflow.contracts import Rejected
 
 prepare = import_module("jobs.github-provider.scripts.prepare")
@@ -71,21 +71,18 @@ TARGET_COMMIT, TARGET_INFRA = "a" * 40, "b" * 40
 CALLER_WORKFLOW = REPOSITORY + "/.github/workflows/release.yml@refs/heads/main"
 ROOT = Path(__file__).resolve().parents[2]
 ACTION = ROOT / ".github/actions/github-token"
-# The caller's own Odoo: the broker's service user, two users its signed scope names, an archived one,
+# The caller's own Odoo: the broker's service user, two users a scope before schema 4 names, an archived one,
 # and an active user 1, whom a boolean `true` would otherwise select.
 ODOO_URL, ODOO_ACTION = "https://odoo.example.invalid", 89
 ODOO_USERS = {1: "first", 6: "broker", 7: "erp", 8: "crm", 9: "archived"}
 ODOO_STACK = {"id": "erp", "adapter": "odoo", "path": "infra/erp", "odoo_user": 7}
 # One Cloudflare account per tenant, and the addresses the caller's jobs come from.
 ACCOUNTS = {OWNER: "a" * 32, TARGET_OWNER: "b" * 32}
-ZONE, ADDRESSES = "c" * 32, ["93.184.216.34/32", "2606:2800:220:1::/64"]
-CLOUDFLARE = {
-    "preview": {"account": ["Account Settings Read"], "zone": ["DNS Read"]},
-    "apply": {"zone": ["DNS Read", "DNS Write"]},
-    "zones": [ZONE],
-}
-ACCOUNT_READ = {"account": ["Account Settings Read"]}
-CLOUDFLARE_STACK = {"id": "edge", "adapter": "opentofu", "path": "infra/edge", "cloudflare": CLOUDFLARE}
+ADDRESSES = ["93.184.216.34/32", "2606:2800:220:1::/64"]
+CLOUDFLARE, THEIRS = "cloudflare/cloudflare", f"{TARGET_OWNER}/cloudflare/cloudflare"
+OPTED_IN = {"preview": [CLOUDFLARE], "apply": [CLOUDFLARE]}
+# What the schemas before 4 require besides.
+LEGACY = {"environment": "default", "infrastructure_path": "infra"}
 MERGE, HEAD, HEAD_INFRA = "1" * 40, "2" * 40, "3" * 40
 # Read before any test replaces it: the broker locations this release really trusts.
 RELEASE_TRUST = frozenset().union(*broker_client.TRUSTED_BROKERS.values())
@@ -306,8 +303,7 @@ def scope_document(**changes):
         "repository_id": TARGET_ID,
         "owner_id": TARGET_OWNER,
         "ref": "refs/heads/main",
-        "environment": "default",
-        "infrastructure_path": "infra",
+        **LEGACY,
         "grants": [grant],
     } | changes
     header = {name: value for name, value in header.items() if value is not None}
@@ -347,6 +343,8 @@ class World:
         self.registry = json.dumps(registry).encode()
         self.leases, self.tokens, self.job, self.revoked = {}, {}, {}, []
         self.files, self.odoo, self.cloudflare = {}, None, CloudflareAccounts()
+        self.settings = {"request_ip": ADDRESSES, "issued_logins": OPTED_IN}
+        self.target_settings = {"issued_logins": OPTED_IN}
         tenant = {
             "state_repository": STATE_REPOSITORY,
             "kms_key": KMS_KEY,
@@ -547,7 +545,7 @@ class World:
         signed = [tree_entry("scope.md", scope), tree_entry("scope.md.sig", signature)]
         if endorsement:
             signed.append(tree_entry(f"scope.md.{TARGET_OWNER}.sig", endorsement))
-        settings = json.dumps({"request_ip": ADDRESSES}).encode()
+        settings = json.dumps(self.settings).encode()
         config = [
             tree_entry("allowed_signers", signers),
             tree_entry("keys.json", self.registry),
@@ -565,15 +563,18 @@ class World:
             state + "blobs/" + blob_id(settings): blob(settings),
         }
         if endorsement:
-            target = f"repos/{TARGET_STATE}/git/"
+            target, theirs = f"repos/{TARGET_STATE}/git/", json.dumps(self.target_settings).encode()
             self.files |= {
                 git + "blobs/" + blob_id(endorsement): blob(endorsement),
                 target + "ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": COMMIT}},
                 target + "trees/" + COMMIT: tree(
                     {"path": "config", "mode": "040000", "type": "tree", "sha": CONFIG_TREE}
                 ),
-                target + "trees/" + CONFIG_TREE: tree(tree_entry("allowed_signers", target_signers)),
+                target + "trees/" + CONFIG_TREE: tree(
+                    tree_entry("allowed_signers", target_signers), tree_entry("settings.json", theirs)
+                ),
                 target + "blobs/" + blob_id(target_signers): blob(target_signers),
+                target + "blobs/" + blob_id(theirs): blob(theirs),
             }
 
 
@@ -719,7 +720,7 @@ class JobSteps(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
 class CloudflareTokenTests(JobSteps):
-    """One job's Cloudflare tokens, from stacks of two tenants through the broker and back."""
+    """One job's Cloudflare tokens for the accounts of two tenants, from the reviewed source to the cleanup."""
 
     def setUp(self):
         self.world = World()
@@ -727,59 +728,102 @@ class CloudflareTokenTests(JobSteps):
         for name in ("own", "target"):
             (self.outputs.parent / name).mkdir()
         self.signers, self.sign = signer(self.outputs.parent / "own")
-        self.target_signers, self.endorse = signer(self.outputs.parent / "target")
+        self.target_signers, self.countersign = signer(self.outputs.parent / "target")
         # This tenant has no Odoo.
         del self.world.broker.config["tenants"][OWNER]["issuers"]["odoo"]
-        foreign = CLOUDFLARE_STACK | {"id": "theirs", "path": "infra/theirs", "tenant": TARGET_OWNER}
-        self.stacks = [CLOUDFLARE_STACK, foreign]
         self.propose()
         connect(self, self.world)
 
     def propose(self, endorsement=None):
-        """Sign the scope for both tenants, or with another `endorsement` for the other one."""
+        """Sign a scope of schema 4, which names neither a provider's permissions nor the other tenant."""
         own = {"repository": REPOSITORY, "repository_id": REPOSITORY_ID, "owner_id": OWNER}
-        raw = scope_document(**own, grants=None, stacks=self.stacks)
-        self.world.propose(raw, self.sign(raw), self.signers, endorsement or self.endorse(raw), self.target_signers)
+        signed = [{"id": "edge", "adapter": "opentofu", "path": "infra"}]
+        raw = scope_document(**own, schema_version=4, **dict.fromkeys(LEGACY), grants=None, stacks=signed)
+        endorsement = endorsement or self.countersign(f"infra-workflows endorsement {TARGET_OWNER}\n".encode() + raw)
+        self.world.propose(raw, self.sign(raw), self.signers, endorsement, self.target_signers)
+        self.stacks = self.reviewed(signed)
+
+    def reviewed(self, signed):
+        """The stacks as the trust gate finds them in a root with an alias for the other tenant's account."""
+        root = self.outputs.parent / "consumer"
+        (root / "infra").mkdir(parents=True, exist_ok=True)
+        (root / "infra/.terraform.lock.hcl").write_text(f'provider "registry.opentofu.org/{CLOUDFLARE}" {{}}\n')
+        (root / "infra/main.tf").write_text(
+            f"""
+            variable "cloudflare_api_token_{TARGET_OWNER}" {{
+              type      = string
+              ephemeral = true
+              sensitive = true
+            }}
+            provider "cloudflare" {{}}
+            provider "cloudflare" {{
+              alias     = "partner"
+              api_token = var.cloudflare_api_token_{TARGET_OWNER}
+            }}
+            """
+        )
+        return source.discover(root, signed, OWNER)["stacks"]
+
+    def run_step(self, operation, phase="preview", **env):
+        """A step of the job for `phase`, with the logins the trust gate lists for it."""
+        opted_in = config.parse_settings(json.dumps(self.world.settings)).issued_logins
+        names = issued_logins.login_names(self.stacks, opted_in.get(phase, ()))
+        push = {"event_name": "push", "environment": "machines-executor", "ref": "refs/heads/main", "sha": HEAD}
+        job = push if phase == "apply" else None
+        return self.step(operation, providers=[CLOUDFLARE], job=job, INFRA_LOGINS=json.dumps(names), **env)
 
     def held(self):
         return [[token["name"] for token in tokens] for tokens in self.world.cloudflare.tokens.values()]
 
-    def test_each_tenants_account_issues_for_its_own_stack_and_the_cleanup_ends_both(self):
-        outputs = self.step(prepare.prepare_bootstrap)
-        login = issued_logins.ISSUED["cloudflare"].environment
-        self.assertEqual(
-            {name: login(issued) for name, issued in json.loads(outputs["issued"]).items()},
-            {
-                "edge": {"CLOUDFLARE_API_TOKEN": "cloudflare-token-a-1"},
-                "theirs": {"CLOUDFLARE_API_TOKEN": "cloudflare-token-b-1"},
-            },
-        )
-        self.assertEqual(self.held(), [["infra-workflows job 9001 edge"], ["infra-workflows job 9001 theirs"]])
-        for (token,) in self.world.cloudflare.tokens.values():
-            # A pull request previews: read-only groups, and only from the caller's addresses.
-            groups = [group["id"] for policy in token["policies"] for group in policy["permission_groups"]]
-            self.assertEqual(groups, ["Account-Settings-Read", "DNS-Read"])
-            self.assertEqual(token["condition"], {"request.ip": {"in": ADDRESSES}})
-        self.step(prepare.revoke_tokens, check="900", INFRA_STATE_TOKEN="")
-        self.assertEqual([len(names) for names in self.held()], [1, 1])
-        # The branch and its scope may be gone by now.
-        self.world.files = {}
-        self.step(prepare.revoke_tokens, INFRA_STATE_TOKEN=outputs["state-token"])
-        self.assertEqual(self.held(), [[], []])
+    def test_each_tenants_account_issues_one_token_and_the_cleanup_ends_both(self):
+        for phase, groups in {
+            "preview": ["Account-Settings-Read", "DNS-Read"],
+            "apply": ["Account-Settings-Read", "DNS-Read", "DNS-Write"],
+        }.items():
+            with self.subTest(phase=phase):
+                check = {"preview": "9001", "apply": "9002"}[phase]
+                outputs = self.run_step(prepare.prepare_bootstrap, phase, check=check)
+                issued = json.loads(outputs["issued"])
+                self.assertEqual(
+                    issued,
+                    {CLOUDFLARE: {"api_token": "cloudflare-token-a-1"}, THEIRS: {"api_token": "cloudflare-token-b-1"}},
+                )
+                module = issued_logins.LOGINS[CLOUDFLARE]
+                self.assertEqual(
+                    module.environment(issued[CLOUDFLARE]), {"CLOUDFLARE_API_TOKEN": "cloudflare-token-a-1"}
+                )
+                self.assertEqual(module.tenant_value(issued[THEIRS]), "cloudflare-token-b-1")
+                self.assertEqual(self.held(), [[f"infra-workflows job {check} {phase}"]] * 2)
+                for (token,) in self.world.cloudflare.tokens.values():
+                    # Of the phase, for all the account's zones, and only from the caller's addresses.
+                    found = [group["id"] for policy in token["policies"] for group in policy["permission_groups"]]
+                    self.assertEqual(found, groups)
+                    self.assertEqual(token["condition"], {"request.ip": {"in": ADDRESSES}})
+                self.run_step(prepare.revoke_tokens, phase, check="900", INFRA_STATE_TOKEN="")
+                self.assertEqual([len(names) for names in self.held()], [1, 1])
+                # The branch and its scope may be gone by now.
+                files, self.world.files = self.world.files, {}
+                self.run_step(prepare.revoke_tokens, phase, check=check, INFRA_STATE_TOKEN=outputs["state-token"])
+                self.assertEqual(self.held(), [[], []])
+                self.world.files = files
 
-    def test_apply_receives_the_apply_groups(self):
-        run = {"event_name": "push", "environment": "machines-executor", "ref": "refs/heads/main", "sha": HEAD}
-        self.step(prepare.prepare_bootstrap, job=run)
-        for (token,) in self.world.cloudflare.tokens.values():
-            (policy,) = token["policies"]
-            self.assertEqual([group["id"] for group in policy["permission_groups"]], ["DNS-Read", "DNS-Write"])
+    def test_a_phase_the_tenant_did_not_opt_in_to_asks_for_no_token_of_its_own(self):
+        self.world.settings["issued_logins"] = {"preview": [CLOUDFLARE]}
+        self.propose()
+        outputs = self.run_step(prepare.prepare_bootstrap, "apply")
+        self.assertEqual(list(json.loads(outputs["issued"])), [THEIRS])
 
     def test_a_refusal_by_the_other_tenant_is_named_and_leaves_a_clean_cleanup(self):
-        self.propose(self.endorse(scope_document()))
+        self.propose(self.countersign(scope_document()))
         with self.assertRaisesRegex(Rejected, r"HTTP 403: target_signature"):
-            self.step(prepare.prepare_bootstrap)
+            self.run_step(prepare.prepare_bootstrap)
         self.assertEqual(self.held(), [[], []])
-        self.step(prepare.revoke_tokens, INFRA_STATE_TOKEN="")
+        self.run_step(prepare.revoke_tokens, INFRA_STATE_TOKEN="")
+        self.world.target_settings = {"issued_logins": {"preview": [CLOUDFLARE]}}
+        self.propose()
+        with self.assertRaisesRegex(Rejected, r"HTTP 403: issued_logins"):
+            self.run_step(prepare.prepare_bootstrap, "apply", check="9002")
+        self.assertEqual(self.held(), [[], []])
 
 
 @unittest.skipUnless(shutil.which("age-keygen"), "age required")
@@ -806,7 +850,7 @@ class OdooKeyTests(JobSteps):
 
     def test_each_stack_receives_a_key_of_its_signed_user_and_the_cleanup_ends_the_jobs_keys_alone(self):
         issued = json.loads(self.step(prepare.prepare_bootstrap)["issued"])
-        environments = {name: issued_logins.ISSUED["odoo"].environment(login) for name, login in issued.items()}
+        environments = {name: issued_logins.STACKS["odoo"].environment(login) for name, login in issued.items()}
         self.assertEqual(
             environments,
             {
@@ -830,6 +874,17 @@ class OdooKeyTests(JobSteps):
         self.assertEqual(self.odoo.cleared, 1)
         # A second cleanup finds nothing and is no failure.
         self.step(prepare.revoke_tokens)
+
+    def test_a_scope_of_schema_4_runs_as_the_user_its_tenant_sets(self):
+        stack = {name: value for name, value in ODOO_STACK.items() if name != "odoo_user"}
+        self.propose(stack, schema_version=4, **dict.fromkeys(LEGACY))
+        with self.assertRaisesRegex(Rejected, "HTTP 403: issuer_settings"):
+            self.step(prepare.prepare_bootstrap)
+        self.world.broker.config["tenants"][OWNER]["issuers"]["odoo"]["job_user"] = 8
+        self.assertEqual(
+            json.loads(self.step(prepare.prepare_bootstrap, check="9002")["issued"])["erp"]["login"], "crm"
+        )
+        self.assertEqual([key["user_id"] for key in self.odoo.keys], [8])
 
     def test_sixteen_stacks_of_one_user_get_a_key_each_in_two_calls_and_one_bad_id_leaves_none(self):
         stacks = [ODOO_STACK | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(16)]
@@ -1007,6 +1062,24 @@ class SharedRuleTests(unittest.TestCase):
     def test_the_broker_and_the_workflow_accept_the_same_optional_provider_permissions(self):
         self.assertEqual(service.OPTIONAL_PROVIDER_PERMISSIONS.keys(), config.OPTIONAL_GITHUB_PROVIDER_PERMISSIONS)
 
+    def test_the_broker_and_the_workflow_have_the_same_logins_issued(self):
+        self.assertEqual(service.login_issuers().keys(), issued_logins.LOGINS.keys())
+        accepted = [{}, OPTED_IN, {"preview": [CLOUDFLARE]}, {"preview": [CLOUDFLARE], "apply": []}]
+        refused = [
+            *(None, [], CLOUDFLARE, [CLOUDFLARE], {"plan": [CLOUDFLARE]}, OPTED_IN | {"other": []}),
+            *(
+                {"apply": value}
+                for value in (None, CLOUDFLARE, [CLOUDFLARE] * 2, ["example/dns"], [THEIRS], [[]], [7], {})
+            ),
+        ]
+        for value, expected in [*((value, True) for value in accepted), *((value, False) for value in refused)]:
+            with self.subTest(value=value):
+                try:
+                    workflow = bool(config.parse_settings(json.dumps({"issued_logins": value})))
+                except Rejected:
+                    workflow = False
+                self.assertEqual((service.valid_logins(value), workflow), (expected, expected))
+
     def test_the_broker_and_the_workflow_accept_the_same_request_addresses(self):
         accepted = [*ADDRESSES, "93.184.0.0/16", "2606:2800::/32", "93.184.216.0/24"]
         refused = [
@@ -1066,19 +1139,80 @@ class SharedRuleTests(unittest.TestCase):
                 verdicts.append("refused")
         return verdicts
 
+    def verdicts(self, raw, context=None):
+        """What each side accepts of a document, `refused` when it does not accept it."""
+        context = context or {"repository": TARGET, "repository_id": TARGET_ID, "owner_id": TARGET_OWNER}
+        found = []
+        for validate in (lambda: signed_scope.document(raw, context)[0], lambda: grants.document(raw, context)):
+            # Acceptance is what is compared: each side refuses in its own way (the workflow may raise
+            # something other than `Rejected`), and a refusal on either side grants nothing.
+            try:
+                header = validate()
+                found.append((header.get("grants"), header.get("stacks")))
+            except Exception:
+                found.append("refused")
+        return found
+
+    def test_the_frontmatter_is_closed(self):
+        """docs/intent.md#the-signed-scope-is-closed. A provider, adapter or issuer never adds a field: change these
+        sets only with the owner's decision to change the scope's own schema."""
+        fields = {"schema_version", "repository", "repository_id", "owner_id", "ref", "stacks", "exports", "grants"}
+        stack_fields = {"id", "adapter", "path", "providers"}
+        for side in (grants, signed_scope):
+            self.assertEqual(side.FIELDS | side.OPTIONAL_FIELDS, fields)
+            self.assertEqual(side.STACK_FIELDS | side.OPTIONAL_STACK_FIELDS, stack_fields)
+
+        recipient = "age1" + "q" * 58
+        stacks = [
+            {"id": "default", "adapter": "opentofu", "path": "infra", "providers": [CLOUDFLARE]},
+            {"id": "erp", "adapter": "odoo", "path": "infra/erp"},
+        ]
+        closed = {"schema_version": 4, "stacks": stacks, "exports": {"out": [recipient]}} | dict.fromkeys(LEGACY)
+        self.assertEqual(set(yaml.safe_load(scope_document(**closed).split(b"---\n")[1])), fields)
+        accepted = [{}, {"exports": None}, {"grants": None}, {"stacks": None}]
+        refused = [
+            *({name: value} for name, value in LEGACY.items()),
+            LEGACY,
+            {"reviewer": {"adapter": "codex", "model": "model-1"}},
+            {"reviewers": ["claude/sonnet:medium"]},
+            *({name: "x"} for name in ("tenant", "tenants", "cloudflare", "issuers", "verification")),
+            *(
+                {"stacks": [stack | field, other]}
+                for stack, other in (stacks, stacks[::-1])
+                for field in (
+                    {"odoo_user": 7},
+                    {"odoo_user": 7, "runtime_keys": {"out": 57}},
+                    {"runtime_keys": {"out": 57}},
+                    {
+                        "cloudflare": {
+                            "preview": {"zone": ["DNS Read"]},
+                            "apply": {"zone": ["DNS Write"]},
+                            "zones": ["*"],
+                        }
+                    },
+                    {"tenant": OWNER},
+                    {"tenant": TARGET_OWNER},
+                    {"reviewer": "codex"},
+                    {"tenant_logins": [THEIRS]},
+                )
+            ),
+            *({name: None} for name in ("repository", "repository_id", "owner_id", "ref")),
+        ]
+        for changes, expected in [*((value, True) for value in accepted), *((value, False) for value in refused)]:
+            with self.subTest(changes=changes):
+                workflow, broker = self.verdicts(scope_document(**closed | changes))
+                self.assertEqual(workflow, broker)
+                self.assertEqual(workflow != "refused", expected)
+
     def test_the_broker_and_the_workflow_reach_the_same_verdict_on_a_scope_document(self):
-        self.assertEqual(grants.FIELDS, signed_scope.FIELDS)
-        self.assertEqual(grants.OPTIONAL_FIELDS, signed_scope.OPTIONAL_FIELDS)
+        for name in ("FIELDS", "OPTIONAL_FIELDS", "LEGACY_SCHEMAS", "LEGACY_FIELDS", "LEGACY_OPTIONAL_FIELDS"):
+            self.assertEqual(getattr(grants, name), getattr(signed_scope, name))
         self.assertEqual(grants.NAMESPACE, signed_scope.NAMESPACE)
         self.assertEqual(grants.PERMISSIONS, signed_scope.GRANT_PERMISSIONS)
         identity = {"repository": TARGET, "repository_id": TARGET_ID, "owner_id": TARGET_OWNER}
         grant = yaml.safe_load(scope_document().split(b"---\n")[1])["grants"][0]
         recipient = "age1" + "q" * 58
         stack = {"id": "default", "adapter": "opentofu", "path": "infra"}
-
-        def edge(zones=CLOUDFLARE["zones"], preview=CLOUDFLARE["preview"], apply=CLOUDFLARE["apply"], **changes):
-            own = {"preview": preview, "apply": apply, "zones": zones}
-            return CLOUDFLARE_STACK | {"cloudflare": {k: v for k, v in own.items() if v is not None}} | changes
 
         accepted = {
             "one grant": {},
@@ -1111,34 +1245,7 @@ class SharedRuleTests(unittest.TestCase):
                     ODOO_STACK | {"id": "crm", "path": "infra/crm", "odoo_user": 2147483647},
                 ]
             },
-            "cloudflare permissions": {
-                "stacks": [
-                    CLOUDFLARE_STACK | {"providers": ["cloudflare/cloudflare", "integrations/github"]},
-                    edge(id="b", path="infra/b", zones=["*"]),
-                    edge(
-                        id="c",
-                        path="infra/c",
-                        preview=ACCOUNT_READ,
-                        apply={"account": ["Zero Trust Write"]},
-                        zones=None,
-                    ),
-                    edge(id="d", path="infra/d", preview=ACCOUNT_READ),
-                    edge(id="e", path="infra/e", apply={"account": ["Account API Tokens Read"]}),
-                ]
-            },
-            "stacks of other tenants": {
-                "stacks": [
-                    CLOUDFLARE_STACK | {"tenant": OWNER, "providers": ["cloudflare/cloudflare"]},
-                    ODOO_STACK | {"tenant": OWNER},
-                ]
-            },
-            "stacks that name their own tenant": {
-                "stacks": [
-                    stack | {"tenant": TARGET_OWNER, "providers": ["integrations/github"]},
-                    ODOO_STACK | {"tenant": TARGET_OWNER, "runtime_keys": {"app": 57}},
-                ],
-                "exports": {"app": []},
-            },
+            "schema 4": {"schema_version": 4, **dict.fromkeys(LEGACY), "stacks": [stack], "exports": {"out": []}},
             "sixteen stacks": {"stacks": [stack | {"id": f"s{n}", "path": f"infra/s{n}"} for n in range(16)]},
             "runtime keys of two stacks": {
                 "stacks": [
@@ -1153,7 +1260,8 @@ class SharedRuleTests(unittest.TestCase):
             },
         }
         refused = {
-            "unknown schema": {"schema_version": 4},
+            "unknown schema": {"schema_version": 5},
+            "schema 4 with the fields of an earlier one": {"schema_version": 4},
             "text schema": {"schema_version": "3"},
             "unknown field": {"issuer": "https://issuer.example"},
             "missing field": {"environment": None},
@@ -1214,60 +1322,16 @@ class SharedRuleTests(unittest.TestCase):
                 for value in [None, {}, [], ["app"], "app", 57]
                 + [{"app": user} for user in [0, -7, 1 << 31, 7.0, "57", True, None, [57], {"user": 57}]]
             },
-            "cloudflare permissions of another adapter": {"stacks": [CLOUDFLARE_STACK | {"adapter": "odoo"}]},
-            "cloudflare permissions beside an unknown field": {"stacks": [CLOUDFLARE_STACK | {"account": "x"}]},
-            "an adapter named like the cloudflare issuer": {"stacks": [CLOUDFLARE_STACK | {"adapter": "cloudflare"}]},
             **{
-                f"cloudflare {value!r}": {"stacks": [stack | {"cloudflare": value}]}
-                for value in [None, {}, [], "DNS Read", {"zones": ["*"]}, CLOUDFLARE | {"account_id": "a" * 32}]
-            },
-            **{
-                f"cloudflare {name}": {"stacks": [edge(**changes)]}
-                for name, changes in {
-                    "without preview": {"preview": None},
-                    "without apply": {"apply": None},
-                    "with an empty phase": {"apply": {}},
-                    "with an empty level": {"apply": {"zone": []}},
-                    "with another level": {"apply": {"zone": ["DNS Write"], "user": ["Memberships Read"]}},
-                    "with one name for a list": {"apply": {"zone": "DNS Write"}},
-                    "with a repeated name": {"apply": {"zone": ["DNS Write", "DNS Write"]}},
-                    "with too many names": {"apply": {"zone": [f"Group {n} Write" for n in range(33)]}},
-                    "with a name of another type": {"apply": {"zone": [7]}},
-                    "with a padded name": {"apply": {"zone": ["DNS Write "]}},
-                    "with a name of two lines": {"apply": {"zone": ["DNS\nWrite"]}},
-                    "with a long name": {"apply": {"zone": ["x" * 129]}},
-                    "writing in a preview": {"preview": {"zone": ["DNS Write"]}},
-                    "purging in a preview": {"preview": {"zone": ["Cache Purge"]}},
-                    "creating tokens": {"apply": {"account": ["Account API Tokens Write"], "zone": ["DNS Write"]}},
-                    "creating user tokens": {"apply": {"account": ["API Tokens Write"], "zone": ["DNS Write"]}},
-                    "editing tokens": {"apply": {"account": ["account api tokens edit"], "zone": ["DNS Write"]}},
-                    "without zones": {"zones": None},
-                    "with zones it has no use for": {
-                        "preview": ACCOUNT_READ,
-                        "apply": {"account": ["Zero Trust Write"]},
-                    },
-                    "with no zone": {"zones": []},
-                    "with every zone and one": {"zones": ["*", ZONE]},
-                    "with a repeated zone": {"zones": [ZONE, ZONE]},
-                    "with a zone's name": {"zones": ["example.com"]},
-                    "with every zone as text": {"zones": "*"},
+                f"{name} on an {base['adapter']} stack": {"stacks": [base | {name: value}]}
+                # Both as the schemas before 4 once had them.
+                for name, value in {
+                    "cloudflare": {"preview": {"zone": ["DNS Read"]}, "apply": {"zone": ["DNS Write"]}, "zones": ["*"]},
+                    "tenant": OWNER,
                 }.items()
+                for base in (stack, ODOO_STACK)
             },
-            **{
-                f"tenant {value!r}": {"stacks": [CLOUDFLARE_STACK | {"tenant": value}]}
-                for value in [int(OWNER), int(TARGET_OWNER), "", "0", "0456", "other", "4" * 21, None, [OWNER]]
-            },
-            "another tenant without an issued login": {"stacks": [stack | {"tenant": OWNER}]},
-            "another tenant for an adapter without an issuer": {
-                "stacks": [stack | {"adapter": "vendor.tool-x", "tenant": OWNER}]
-            },
-            "another tenant beside the caller's GitHub login": {
-                "stacks": [CLOUDFLARE_STACK | {"tenant": OWNER, "providers": ["integrations/github"]}]
-            },
-            "another tenant with runtime keys": {
-                "stacks": [ODOO_STACK | {"tenant": OWNER, "runtime_keys": {"app": 57}}],
-                "exports": {"app": []},
-            },
+            "its own tenant on a stack": {"stacks": [stack | {"tenant": TARGET_OWNER}]},
             "runtime key without exports": {"stacks": [ODOO_STACK | {"runtime_keys": {"app": 57}}]},
             "runtime key without its export": {
                 "stacks": [ODOO_STACK | {"runtime_keys": {"app": 57, "web": 57}}],
@@ -1353,15 +1417,7 @@ class SharedRuleTests(unittest.TestCase):
         }
         for name, (raw, expected) in documents.items():
             for context in (identity, identity | {"ref": "refs/heads/main"}, identity | {"repository_id": "790"}):
-                # Acceptance is what is compared: each side refuses in its own way (the workflow
-                # may raise something other than `Rejected`), and a refusal on either side grants nothing.
-                verdicts = []
-                for validate in (lambda: signed_scope.document(raw, context)[0], lambda: grants.document(raw, context)):
-                    try:
-                        header = validate()
-                        verdicts.append((header.get("grants"), header.get("stacks")))
-                    except Exception:
-                        verdicts.append("refused")
+                verdicts = self.verdicts(raw, context)
                 with self.subTest(name, context=context):
                     self.assertEqual(verdicts[0], verdicts[1])
                     if context.get("repository_id") == TARGET_ID:

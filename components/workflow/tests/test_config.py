@@ -359,3 +359,22 @@ class RequestIpSettingsTests(unittest.TestCase):
         for value in (None, [], "93.184.216.34/32", ["93.184.216.34"], ["0.0.0.0/0"], ["93.184.216.34/32"] * 2):
             with self.subTest(value=value), self.assertRaisesRegex(Rejected, "invalid request_ip"):
                 parse_settings(json.dumps({"request_ip": value}).encode())
+
+
+class IssuedLoginSettingsTests(unittest.TestCase):
+    def test_a_tenant_opts_in_by_phase_to_providers_an_issuer_serves(self):
+        # The contract suite compares the rule itself with the broker's.
+        provider = "cloudflare/cloudflare"
+        parsed = parse_settings(json.dumps({"issued_logins": {"preview": [provider], "apply": []}}).encode())
+        self.assertEqual(parsed.issued_logins, {"preview": (provider,), "apply": ()})
+        self.assertEqual(parse_settings(None).issued_logins, {})
+        for value in (None, [provider], {"plan": [provider]}, {"apply": provider}, {"apply": ["example/dns"]}):
+            with self.subTest(value=value), self.assertRaisesRegex(Rejected, "invalid issued_logins"):
+                parse_settings(json.dumps({"issued_logins": value}).encode())
+        # The last of two would leave the shared login in use where the broker refuses the file.
+        for raw in (
+            '{"issued_logins": {"apply": ["%s"]}, "issued_logins": {}}',
+            '{"a": {"apply": ["%s"], "apply": []}}',
+        ):
+            with self.subTest(raw=raw), self.assertRaisesRegex(Rejected, "without repeated names"):
+                parse_settings((raw % provider).encode())

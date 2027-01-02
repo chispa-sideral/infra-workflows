@@ -1,5 +1,5 @@
 """The core's side of issued credentials: which job gets them, for which stacks of which commit's signed
-scope, and what an issuer module is given. A stub module stands in for every real one.
+scope or for which provider, and what an issuer module is given. Stub modules stand in for every real one.
 """
 
 from io import BytesIO, StringIO
@@ -26,28 +26,27 @@ SECRET, CREDENTIAL, LASTING = "target-secret", "issued-credential", "lasting-key
 # Another tenant, and the addresses the caller's own settings name.
 OTHER, ADDRESSES = "777", ["93.184.216.34/32"]
 SETTINGS = {"host": "target.example.invalid"}
-ISSUERS_CONFIG = {"stub": SETTINGS | {"secret": "wrappedStub"}}
+ISSUERS_CONFIG = {"stub": SETTINGS | {"secret": "wrappedStub"}, "edge": SETTINGS | {"secret": "wrappedEdge"}}
 ASK = {"issue": True}
+EDGE, THEIRS = "example/edge", "777/example/edge"
+OPTED_IN = {"preview": [EDGE], "apply": [EDGE]}
 PACKAGE = Path(service.__file__).parent
 
 
 class Stub:
-    """An issuer module; `calls` is all it was given."""
+    """An issuer module for the stacks of the adapter it is registered under; `calls` is all it was given."""
 
     def __init__(self):
         self.calls, self.failure = [], None
 
-    def valid_fields(self, fields):
-        return {"stub_role"} <= set(fields) <= {"stub_role", "runtime_keys"}
-
     def valid_settings(self, settings):
         return settings == SETTINGS
 
-    def issue(self, settings, secret, job, stacks, write, request_ip):
-        self.calls.append(("issue", settings, secret, job, stacks, write, request_ip))
+    def issue(self, settings, secret, job, stacks):
+        self.calls.append(("issue", settings, secret, job, stacks))
         if self.failure:
             raise self.failure
-        return [{"key": f"{CREDENTIAL}-{stack['stub_role']}"} for stack in stacks]
+        return [{"key": f"{CREDENTIAL}-{stack['id']}"} for stack in stacks]
 
     def issue_runtime(self, settings, secret, job, users):
         self.calls.append(("issue_runtime", settings, secret, job, users))
@@ -59,19 +58,25 @@ class Stub:
             raise self.failure
 
 
-class FieldStub(Stub):
-    """An issuer module that serves the `opentofu` stacks with its own field."""
+class LoginStub:
+    """An issuer module for the login of one OpenTofu provider."""
 
-    ADAPTER, FIELD = "opentofu", "edge"
+    PROVIDER = "example/edge"
 
-    def valid_fields(self, fields):
-        return set(fields) == {"edge"} and fields["edge"] in ("read", "write")
+    def __init__(self):
+        self.calls, self.failure = [], None
 
-    def issue(self, settings, secret, job, stacks, write, request_ip):
-        super().issue(
-            settings, secret, job, [stack | {"stub_role": stack["edge"]} for stack in stacks], write, request_ip
-        )
-        return [{"token": f"{CREDENTIAL}-{stack['edge']}"} for stack in stacks]
+    def valid_settings(self, settings):
+        return settings == SETTINGS
+
+    def issue_login(self, settings, secret, job, *, write, request_ip):
+        self.calls.append(("issue_login", settings, secret, job, write, request_ip))
+        if self.failure:
+            raise self.failure
+        return {"token": f"{CREDENTIAL}-of-{secret['token']}"}
+
+    def revoke(self, settings, secret, job):
+        self.calls.append(("revoke", settings, secret, job))
 
 
 def app(client_id, version):
@@ -95,13 +100,13 @@ def configuration(**changes):
 
 
 def foreign_configuration(**changes):
-    """The caller's tenant, and another one that serves only as the target of its stacks."""
+    """The caller's tenant, and another one that serves only as the target of its jobs."""
     config = configuration()
     other = {
         "state_repository": "other/infra-state",
         "kms_key": KMS_KEY + "-other",
         "state_app": app("IvOther", 3),
-        "issuers": {"stub": SETTINGS | {"secret": "wrappedForeign"}},
+        "issuers": {"edge": SETTINGS | {"secret": "wrappedForeign"}},
     } | changes
     config["tenants"][OTHER] = {name: value for name, value in other.items() if value is not None}
     return config
@@ -132,18 +137,16 @@ PULL_REQUEST = {
 }
 
 
-def scope(role="reader", **changes):
+def scope(names="reader", **changes):
+    """A scope with one `opentofu` stack and one stack of the stub's adapter per name."""
     stacks: list[dict] = [{"id": "default", "adapter": "opentofu", "path": "infra"}]
-    for name in filter(None, role.split(",")):
-        stacks.append({"id": name, "adapter": "stub", "path": "infra/" + name, "stub_role": name})
+    stacks += [{"id": name, "adapter": "stub", "path": "infra/" + name} for name in filter(None, names.split(","))]
     header = {
-        "schema_version": 3,
+        "schema_version": 4,
         "repository": "tenant/project",
         "repository_id": "123",
         "owner_id": "456",
         "ref": "refs/heads/main",
-        "environment": "default",
-        "infrastructure_path": "infra",
         "stacks": stacks,
     } | changes
     return ("---\n" + yaml.safe_dump(header) + "---\nLimits.\n").encode()
@@ -154,14 +157,16 @@ class FakeCloud:
         age = "AGE-SECRET-KEY-1" + "Q" * 58
         self.calls, self.scopes, self.signers = [], {}, b""
         self.settings, self.signatures, self.other_signers, self.records = None, {}, None, {}
+        self.other_settings: dict | None = None
         self.wrapped = {
             "config": {"purpose": "config", "age_key": age},
             "state": {"purpose": "state", "repository_id": "123", "age_key": age},
             "own": {"purpose": "state", "repository_id": "900", "age_key": age},
             "wrappedStub": {"purpose": "issuer", "adapter": "stub", "token": SECRET},
             "wrappedOther": {"purpose": "issuer", "adapter": "other", "token": SECRET},
-            "wrappedForeign": {"purpose": "issuer", "adapter": "stub", "token": "foreign-" + SECRET},
-            "wrappedField": {"purpose": "issuer", "adapter": "edge-issuer", "token": SECRET},
+            "wrappedEdge": {"purpose": "issuer", "adapter": "edge", "token": SECRET},
+            "wrappedForeign": {"purpose": "issuer", "adapter": "edge", "token": "foreign-" + SECRET},
+            "wrappedLegacy": {"purpose": "issuer", "adapter": "odoo", "token": SECRET},
         }
 
     def lease(self, bucket, owner_id, check_run_id, content=b""):
@@ -183,8 +188,10 @@ class FakeCloud:
 
     def config_files(self, token, repository, names, refusal=None):
         if repository == "other/infra-state":
-            assert (token, names, refusal) == ("IvOther-token", ("allowed_signers",), "target_signers")
-            return CONFIG_COMMIT, {} if self.other_signers is None else {"allowed_signers": self.other_signers}
+            assert (token, names, refusal) == ("IvOther-token", ("allowed_signers", "settings.json"), "target_signers")
+            files = {"allowed_signers": self.other_signers}
+            files["settings.json"] = self.other_settings and json.dumps(self.other_settings).encode()
+            return CONFIG_COMMIT, {name: body for name, body in files.items() if body is not None}
         registry = {"config": "config", "repositories": {"123": "state", "900": "own"}}
         files = {"keys.json": json.dumps(registry).encode(), "allowed_signers": self.signers}
         if self.settings is not None:
@@ -229,8 +236,8 @@ class IssuedCredentialTests(unittest.TestCase):
         self.cloud.scopes = {PUSHED: self.sign(scope()), HEAD: self.sign(scope("proposed"))}
         self.broker = service.Broker(configuration(), self.cloud)
         self.claims = job()
-        self.stub = Stub()
-        self.enterContext(patch.dict(ISSUERS, {"stub": self.stub}, clear=True))
+        self.stub, self.edge = Stub(), LoginStub()
+        self.enterContext(patch.dict(ISSUERS, {"stub": self.stub, "edge": self.edge}, clear=True))
         self.enterContext(
             patch.object(service, "verify", side_effect=lambda *_: Principal(GITHUB_ACTIONS, "subject", self.claims))
         )
@@ -255,8 +262,8 @@ class IssuedCredentialTests(unittest.TestCase):
         self.assertEqual(
             grant["issued"], {"reader": {"key": CREDENTIAL + "-reader"}, "writer": {"key": CREDENTIAL + "-writer"}}
         )
-        fields = [{"id": "reader", "stub_role": "reader"}, {"id": "writer", "stub_role": "writer"}]
-        self.assertEqual(self.stub.calls, [("issue", SETTINGS, {"token": SECRET}, "9001", fields, True, [])])
+        stacks = [{"id": name, "adapter": "stub", "path": "infra/" + name} for name in ("reader", "writer")]
+        self.assertEqual(self.stub.calls, [("issue", SETTINGS, {"token": SECRET}, "9001", stacks)])
         self.assertIn(("mint", "IvProvider", "tenant/project", {"contents": "read"}, "123"), self.cloud.calls)
         self.assertIn(("scope", "IvProvider-token", "tenant/project", PUSHED), self.cloud.calls)
         self.assertEqual(self.cloud.calls[-1], ("unwrap", KMS_KEY, "wrappedStub", "456:tenant/infra-state"))
@@ -274,14 +281,22 @@ class IssuedCredentialTests(unittest.TestCase):
         self.assertNotIn("IvProvider", str(self.cloud.calls))
 
     def test_nothing_is_issued_without_a_request_from_a_planner_or_executor(self):
-        for body, claims in [({"github_provider": False}, {}), ({"issue": False}, {}), (ASK, {"environment": None})]:
+        gate = {"environment": None}
+        for body, claims in [
+            ({"github_provider": False}, {}),
+            ({"issue": False}, {}),
+            (ASK | {"logins": [EDGE]}, gate),
+        ]:
             with self.subTest(body=body, claims=claims):
                 # An earlier workflow release accepts an answer of plain strings only.
                 self.assertEqual({type(value) for value in self.bootstrap(body, **claims).values()}, {str})
-        for body in ({"issue": "true"}, {"issue": 1}, {"issue": True, "stub_role": "admin"}, {"issue": ["stub"]}):
+        for body in (
+            *({"issue": "true"}, {"issue": 1}, {"issue": True, "stub_role": "admin"}, {"issue": ["stub"]}),
+            *({"logins": value} for value in (EDGE, [], [EDGE, EDGE], ["edge"], ["0777/example/edge"], ["a/b/c"], [7])),
+        ):
             with self.subTest(body=body):
                 self.refused("body", 400, body=body)
-        self.assertEqual(self.stub.calls, [])
+        self.assertEqual((self.stub.calls, self.edge.calls), ([], []))
 
     def test_no_scope_that_is_not_this_jobs_reaches_an_issuer(self):
         valid = scope()
@@ -290,13 +305,8 @@ class IssuedCredentialTests(unittest.TestCase):
             "stranger's signature": (self.sign(valid, "stranger"), "signature", {}),
             "another repository's scope": (self.sign(scope(repository_id="124")), "context", {}),
             "no stack with an issuer": (self.sign(scope("")), "scope", {}),
-            "a field its module refuses": (
-                self.sign(scope(stacks=[{"id": "a", "adapter": "stub", "path": "infra", "stub_rule": "x"}])),
-                "scope",
-                {},
-            ),
-            "a field no module claims": (
-                self.sign(scope(stacks=[{"id": "a", "adapter": "opentofu", "path": "infra", "stub_role": "x"}])),
+            "a field for the issuer": (
+                self.sign(scope(stacks=[{"id": "a", "adapter": "stub", "path": "infra", "stub_role": "x"}])),
                 "scope",
                 {},
             ),
@@ -312,13 +322,18 @@ class IssuedCredentialTests(unittest.TestCase):
         self.refused("claims", **PULL_REQUEST | {"base_ref": None})
 
     def runtime_scope(self):
-        """Two stacks that declare three runtime keys, signed onto the pushed commit."""
+        """Two stacks with three runtime keys, as only the schemas before 4 have them, signed onto the pushed commit."""
         stacks = [
-            {"id": name, "adapter": "stub", "path": "infra/" + name, "stub_role": name, "runtime_keys": keys}
+            {"id": name, "adapter": "odoo", "path": "infra/" + name, "odoo_user": 7, "runtime_keys": keys}
             for name, keys in {"reader": {"app": 57, "web": 58}, "writer": {"batch": 57}}.items()
         ]
         exports: dict[str, list] = {"app": [], "web": [], "batch": []}
-        self.cloud.scopes[PUSHED] = self.sign(scope(stacks=stacks, exports=exports))
+        legacy = {"schema_version": 3, "environment": "default", "infrastructure_path": "infra"}
+        self.cloud.scopes[PUSHED] = self.sign(scope(stacks=stacks, exports=exports, **legacy))
+        self.broker = service.Broker(
+            configuration(issuers={"odoo": SETTINGS | {"secret": "wrappedLegacy"}}), self.cloud
+        )
+        self.enterContext(patch.dict(ISSUERS, {"odoo": self.stub}))
 
     def runtime_keys(self, *names, body=None, **claims):
         self.claims = job(**claims)
@@ -383,7 +398,7 @@ class IssuedCredentialTests(unittest.TestCase):
     def test_a_job_revokes_what_its_own_execution_was_issued_and_nothing_it_names(self):
         for claims in ({}, PULL_REQUEST, {"check_run_id": 9002}):
             with self.subTest(claims=claims):
-                self.assertEqual(self.revoke(**claims), {"revoked": ["stub"]})
+                self.assertEqual(self.revoke(**claims), {"revoked": ["edge", "stub"]})
                 check = str(claims.get("check_run_id", "9001"))
                 self.assertEqual(self.stub.calls[-1], ("revoke", SETTINGS, {"token": SECRET}, check))
         # Neither a consumed lease nor a missing scope keeps a job from cleaning up.
@@ -395,7 +410,7 @@ class IssuedCredentialTests(unittest.TestCase):
 
     def test_every_issuer_is_asked_to_revoke_whatever_another_one_does(self):
         failing = Stub()
-        both = {"another": SETTINGS | {"secret": "wrappedOther"}} | ISSUERS_CONFIG
+        both = {"another": SETTINGS | {"secret": "wrappedOther"}, "stub": ISSUERS_CONFIG["stub"]}
         self.broker = service.Broker(configuration(issuers=both), self.cloud)
         with patch.dict(ISSUERS, {"another": failing}):
             # `another` comes first: its secret names a different issuer, so unwrapping it already fails.
@@ -411,154 +426,173 @@ class IssuedCredentialTests(unittest.TestCase):
             failing.failure = None
             self.assertEqual(self.revoke(), {"revoked": ["another", "stub"]})
 
-    def test_only_apply_may_write_and_the_callers_settings_name_its_addresses(self):
-        self.cloud.settings = {"request_ip": ADDRESSES}
-        for claims, write in ((PULL_REQUEST, False), ({"environment": service.PLANNER}, False), ({}, True)):
+    def logins(self, *names, **claims):
+        return self.bootstrap({"logins": list(names)}, **claims)
+
+    def test_a_provider_login_is_issued_once_for_the_phase_the_token_proves_and_the_tenant_opted_in_to(self):
+        for opted_in, claims, write in (
+            ({"preview": [EDGE]}, PULL_REQUEST, False),
+            ({"preview": [EDGE], "apply": []}, {"environment": service.PLANNER}, False),
+            ({"apply": [EDGE]}, {}, True),
+        ):
+            self.cloud.settings = {"request_ip": ADDRESSES, "issued_logins": opted_in}
             with self.subTest(claims=claims):
-                self.bootstrap(**claims)
-                self.assertEqual(self.stub.calls[-1][-2:], (write, ADDRESSES))
-        self.stub.calls.clear()
+                self.assertEqual(self.logins(EDGE, **claims)["issued"], {EDGE: {"token": f"{CREDENTIAL}-of-{SECRET}"}})
+                call = ("issue_login", SETTINGS, {"token": SECRET}, "9001", write, ADDRESSES)
+                self.assertEqual(self.edge.calls, [call])
+                self.edge.calls.clear()
+                # The other phase, which the same settings leave to the shared login.
+                other = {} if claims else PULL_REQUEST
+                self.refused("issued_logins", body={"logins": [EDGE]}, **other)
+        for settings in (None, {}, {"issued_logins": {}}):
+            self.cloud.settings = settings
+            with self.subTest(settings=settings):
+                self.refused("issued_logins", body={"logins": [EDGE]})
+        for opted_in in (None, [], [EDGE], {"apply": EDGE}, {"apply": [EDGE, EDGE]}, {"apply": ["a/b"]}, {"plan": []}):
+            self.cloud.settings = {"issued_logins": opted_in}
+            with self.subTest(opted_in=opted_in):
+                self.refused("settings", body={"logins": [EDGE]})
         for value in (None, [], ADDRESSES[0], ADDRESSES * 2, ["0.0.0.0/0"]):
-            self.cloud.settings = {"request_ip": value}
+            self.cloud.settings = {"issued_logins": OPTED_IN, "request_ip": value}
             with self.subTest(value=value):
-                self.refused("settings")
-        self.assertEqual(self.stub.calls, [])
+                self.refused("settings", body={"logins": [EDGE]})
+        self.assertEqual(self.edge.calls, [])
 
-    def test_an_issuer_can_serve_the_stacks_that_declare_its_field(self):
-        edge = FieldStub()
-        config = configuration(issuers=ISSUERS_CONFIG | {"edge-issuer": SETTINGS | {"secret": "wrappedField"}})
-        self.broker = service.Broker(config, self.cloud)
-        plain = {"id": "plain", "adapter": "opentofu", "path": "infra"}
-        declared = plain | {"id": "edge", "path": "infra/edge", "edge": "read"}
-        erp = {"id": "erp", "adapter": "stub", "path": "infra/erp", "stub_role": "reader"}
-        with patch.dict(ISSUERS, {"edge-issuer": edge}):
-            self.cloud.scopes[PUSHED] = self.sign(scope(stacks=[plain, declared, erp]))
-            self.assertEqual(
-                self.bootstrap()["issued"],
-                {"edge": {"token": CREDENTIAL + "-read"}, "erp": {"key": CREDENTIAL + "-reader"}},
-            )
-            # What one issuer has already given is taken back when the next one fails, whatever that says.
-            self.stub.failure, edge.failure = Denied(502, "target"), None
-            edge.calls.clear()
-            self.refused("target", 502)
-            self.assertEqual([call[0] for call in edge.calls], ["issue", "revoke"])
-            with patch.object(FieldStub, "revoke", side_effect=RuntimeError(SECRET)):
-                self.refused("target", 502)
-            self.stub.failure = None
-            for name, stack in {
-                "a value its module refuses": declared | {"edge": "admin"},
-                "a field beside it": declared | {"stub_role": "reader"},
-                "another adapter's stack": erp | {"edge": "read"},
-                "an adapter with the issuer's name": plain | {"adapter": "edge-issuer", "edge": "read"},
-            }.items():
-                with self.subTest(name):
-                    self.cloud.scopes[PUSHED] = self.sign(scope(stacks=[stack]))
-                    self.refused("scope")
+    def test_a_login_needs_a_signed_stack_that_may_use_its_provider(self):
+        self.cloud.settings = {"issued_logins": OPTED_IN}
+        stack = {"id": "default", "adapter": "opentofu", "path": "infra"}
+        for name, stacks in {
+            "stacks of another adapter": [
+                stack | {"adapter": "stub"},
+                stack | {"id": "b", "path": "infra/b", "adapter": "x"},
+            ],
+            "a stack narrowed to other providers": [stack | {"providers": ["example/dns"]}],
+        }.items():
+            with self.subTest(name):
+                self.cloud.scopes[PUSHED] = self.sign(scope(stacks=stacks))
+                self.refused("scope", body={"logins": [EDGE]})
+        self.cloud.scopes[PUSHED] = self.sign(scope(stacks=[stack | {"providers": ["example/dns", EDGE]}]))
+        self.assertEqual(list(self.logins(EDGE)["issued"]), [EDGE])
+        # A provider no issuer serves, and a scope that is not this job's.
+        self.refused("body", 400, body={"logins": ["example/dns"]})
+        self.cloud.scopes[PUSHED] = self.sign(scope(), "stranger")
+        self.refused("signature", body={"logins": [EDGE]})
 
-    def foreign_scope(self, *more, signer="owner", **changes):
-        """A signed scope with one stack of the other tenant, whose signers a test sets up."""
-        stack = {"id": "theirs", "adapter": "stub", "path": "infra/theirs", "stub_role": "x", "tenant": OTHER} | changes
-        raw = scope(stacks=[*more, stack])
+    def test_what_one_issuer_gave_is_taken_back_when_the_next_one_fails(self):
+        self.cloud.settings = {"issued_logins": OPTED_IN}
+        both = {"issue": True, "logins": [EDGE]}
+        self.assertEqual(list(self.bootstrap(both)["issued"]), ["reader", EDGE])
+        self.edge.failure = Denied(502, "target")
+        self.stub.calls.clear()
+        self.refused("target", 502, body=both)
+        self.assertEqual([call[0] for call in self.stub.calls], ["issue", "revoke"])
+        with patch.object(Stub, "revoke", side_effect=RuntimeError(SECRET)):
+            self.refused("target", 502, body=both)
+
+    def endorse(self, raw, name="other", owner=OTHER):
+        return self.sign(f"infra-workflows endorsement {owner}\n".encode() + raw, name)[1]
+
+    def foreign_scope(self, signer="owner"):
+        """A signed scope and the other tenant's endorsement of it, both on the pushed commit."""
+        raw = scope()
         self.broker = service.Broker(foreign_configuration(), self.cloud)
         self.cloud.scopes[PUSHED] = self.sign(raw, signer)
-        self.cloud.other_signers = self.other_signers
-        self.cloud.signatures = {f"scope.md.{OTHER}.sig": self.sign(raw, "other")[1]}
+        self.cloud.other_signers, self.cloud.other_settings = self.other_signers, {"issued_logins": OPTED_IN}
+        self.cloud.signatures = {f"scope.md.{OTHER}.sig": self.endorse(raw)}
         return raw
 
-    def test_a_stack_of_another_tenant_uses_that_tenants_issuer_once_both_tenants_signed(self):
-        own = {"id": "ours", "adapter": "stub", "path": "infra/ours", "stub_role": "y"}
-        self.cloud.settings = {"request_ip": ADDRESSES}
-        self.foreign_scope(own)
-        grant = self.bootstrap()
-        self.assertEqual(grant["issued"], {"ours": {"key": CREDENTIAL + "-y"}, "theirs": {"key": CREDENTIAL + "-x"}})
+    def test_another_tenants_login_comes_from_its_own_issuer_once_it_endorsed_the_scope(self):
+        self.cloud.settings = {"request_ip": ADDRESSES, "issued_logins": OPTED_IN}
+        self.foreign_scope()
+        self.cloud.other_settings = {"issued_logins": OPTED_IN, "request_ip": ["93.184.216.99/32"]}
+        grant = self.logins(EDGE, THEIRS)
+        own, theirs = f"{CREDENTIAL}-of-{SECRET}", f"{CREDENTIAL}-of-foreign-{SECRET}"
+        self.assertEqual(grant["issued"], {EDGE: {"token": own}, THEIRS: {"token": theirs}})
         # The caller's state and addresses, the other tenant's secret under its own key and owner ID.
         self.assertEqual(grant["state_repository"], "tenant/infra-state")
-        self.assertEqual(
-            [(call[2], call[4][0]["id"], call[-1]) for call in self.stub.calls],
-            [({"token": SECRET}, "ours", ADDRESSES), ({"token": "foreign-" + SECRET}, "theirs", ADDRESSES)],
-        )
+        self.assertEqual([call[-1] for call in self.edge.calls], [ADDRESSES] * 2)
         self.assertIn(("unwrap", KMS_KEY + "-other", "wrappedForeign", "777:other/infra-state"), self.cloud.calls)
-        second = ("scope", "IvProvider-token", "tenant/project", PUSHED, "scope.md.777.sig")
-        self.assertIn(second, self.cloud.calls)
+        endorsement = ("scope", "IvProvider-token", "tenant/project", PUSHED, "scope.md.777.sig")
+        self.assertIn(endorsement, self.cloud.calls)
         # The record is the last thing before the first credential.
-        record = ("lease", "lease-bucket", "456", "9001-tenants", b'{"777": ["stub"]}')
-        self.assertEqual(self.cloud.calls[-1], record)
+        self.assertEqual(self.cloud.calls[-1], ("lease", "lease-bucket", "456", "9001-tenants", b'{"777": ["edge"]}'))
 
-    def test_a_signer_both_tenants_admit_needs_to_sign_once(self):
-        self.foreign_scope()
-        self.cloud.other_signers, self.cloud.signatures = self.other_signers + self.signers, {}
-        self.assertEqual(list(self.bootstrap()["issued"]), ["theirs"])
-
-    def test_nothing_is_issued_at_a_tenant_that_did_not_sign_this_exact_scope(self):
+    def test_only_an_endorsement_that_names_the_tenant_opens_it(self):
         raw = self.foreign_scope()
+        # Also where both tenants admit the same key, whose signature of the scope says nothing of the other one.
+        self.cloud.other_signers = self.other_signers + self.signers
         for name, signature in {
-            "no signature": None,
-            "one over another scope": self.sign(scope(), "other")[1],
-            "a stranger's": self.sign(raw, "stranger")[1],
+            "none": None,
+            "the scope's own signature, copied": self.cloud.scopes[PUSHED][1],
+            "another signature of the plain scope": self.sign(raw, "other")[1],
+            "an endorsement by another tenant": self.endorse(raw, owner="778"),
+            "an endorsement of another scope": self.endorse(scope("admin")),
+            "a stranger's": self.endorse(raw, "stranger"),
         }.items():
             with self.subTest(name):
                 self.cloud.signatures = {} if signature is None else {f"scope.md.{OTHER}.sig": signature}
-                self.refused("target_signature")
+                self.refused("target_signature", body={"logins": [THEIRS]})
+        for name in ("owner", "other"):
+            with self.subTest(signer=name):
+                self.cloud.signatures = {f"scope.md.{OTHER}.sig": self.endorse(raw, name)}
+                self.assertEqual(list(self.logins(THEIRS)["issued"]), [THEIRS])
+        # An endorsement is no signature of the scope, whoever made it.
+        self.cloud.scopes[PUSHED] = raw, self.endorse(raw, "owner")
+        self.refused("signature", body={"logins": [THEIRS]})
         for signers in (None, b"", b"* ssh-ed25519 AAAA\n"):
             with self.subTest(signers=signers):
+                self.foreign_scope()
                 self.cloud.other_signers = signers
-                self.refused("target_signers")
-        # The other tenant's signature does not stand in for the caller's own.
-        self.foreign_scope(signer="other")
-        self.refused("signature")
-        self.assertEqual(self.stub.calls, [])
-        self.assertNotIn("9001-tenants", self.cloud.records)
+                self.refused("target_signers", body={"logins": [THEIRS]})
 
-    def test_another_tenant_needs_an_entry_of_its_own_with_the_issuer(self):
+    def test_the_largest_scope_can_be_endorsed(self):
+        raw = scope()
+        raw += b"x" * (16384 - len(raw))
         self.foreign_scope()
-        self.broker = service.Broker(foreign_configuration(issuers=None), self.cloud)
-        self.refused("issuer_settings")
-        tenants = self.broker.config["tenants"]
-        # An entry for one repository of that owner is not the tenant a scope names.
-        tenants[f"{OTHER}/9"] = tenants.pop(OTHER)
-        self.refused("target")
-        self.assertEqual(self.stub.calls, [])
+        self.cloud.scopes[PUSHED] = self.sign(raw)
+        self.cloud.signatures = {f"scope.md.{OTHER}.sig": self.endorse(raw)}
+        self.assertEqual(list(self.logins(THEIRS)["issued"]), [THEIRS])
 
-    def test_a_stack_of_another_tenant_holds_no_credential_of_the_callers(self):
-        opentofu = {"id": "a", "adapter": "opentofu", "path": "infra", "tenant": OTHER}
-        for name, changes in {
-            "runtime keys": {"runtime_keys": {"app": 57}},
-            "the caller's GitHub login": {"providers": ["integrations/github"]},
-            "a number": {"tenant": 777},
-            "a name": {"tenant": "other"},
-        }.items():
-            with self.subTest(name):
-                raw = self.foreign_scope(**changes)
-                if "runtime_keys" in changes:
-                    header = yaml.safe_load(raw.split(b"---\n")[1]) | {"exports": {"app": []}}
-                    self.cloud.scopes[PUSHED] = self.sign(scope(**header))
-                self.refused("scope")
-        self.cloud.scopes[PUSHED] = self.sign(scope(stacks=[opentofu]))
-        self.refused("scope")
-        # The caller's own ID means its own tenant, with everything that allows.
-        self.foreign_scope(tenant="456", providers=["integrations/github"])
-        self.assertEqual(list(self.bootstrap()["issued"]), ["theirs"])
+    def test_another_tenant_opts_in_by_phase_itself_and_needs_an_entry_of_its_own_with_the_issuer(self):
+        self.foreign_scope()
+        # What the caller's tenant opted in to says nothing about the other one, and the other way round.
+        self.cloud.settings = {"issued_logins": OPTED_IN}
+        for settings in (None, {"issued_logins": {"preview": [EDGE]}}):
+            self.cloud.other_settings = settings
+            with self.subTest(settings=settings):
+                self.refused("issued_logins", body={"logins": [THEIRS]})
+        self.cloud.settings, self.cloud.other_settings = None, {"issued_logins": OPTED_IN}
+        self.refused("issued_logins", body={"logins": [EDGE]})
+        self.refused("body", 400, body={"logins": ["456/example/edge"]})
+        self.broker = service.Broker(foreign_configuration(issuers=None), self.cloud)
+        self.refused("issuer_settings", body={"logins": [THEIRS]})
+        tenants = self.broker.config["tenants"]
+        # An entry for one repository of that owner is not the tenant a login names.
+        tenants[f"{OTHER}/9"] = tenants.pop(OTHER)
+        self.refused("target", body={"logins": [THEIRS]})
+        self.assertEqual(self.edge.calls, [])
         self.assertNotIn("9001-tenants", self.cloud.records)
 
     def test_a_job_revokes_at_other_tenants_what_its_bootstrap_recorded_and_nothing_else(self):
         self.foreign_scope()
-        self.assertEqual(self.revoke(), {"revoked": ["stub"]})
-        self.bootstrap()
+        own = ["edge", "stub"]
+        self.assertEqual(self.revoke(), {"revoked": own})
+        self.logins(THEIRS)
         # Neither the scope nor its signers are needed any more.
         self.cloud.scopes, self.cloud.signatures, self.cloud.other_signers = {}, {}, None
         self.cloud.calls.clear()
-        self.stub.calls.clear()
-        self.assertEqual(self.revoke(), {"revoked": ["stub", "777/stub"]})
-        self.assertEqual([call[2] for call in self.stub.calls], [{"token": SECRET}, {"token": "foreign-" + SECRET}])
+        self.edge.calls.clear()
+        self.assertEqual(self.revoke(), {"revoked": [*own, "777/edge"]})
+        self.assertEqual([call[2] for call in self.edge.calls], [{"token": SECRET}, {"token": "foreign-" + SECRET}])
         self.assertEqual({call[0] for call in self.cloud.calls}, {"unwrap", "leased"})
-        self.assertEqual(self.revoke(check_run_id="9002"), {"revoked": ["stub"]})
+        self.assertEqual(self.revoke(check_run_id="9002"), {"revoked": own})
         # A tenant without issuers of its own can still have left something at another one.
         del self.broker.config["tenants"]["456"]["issuers"]
-        self.assertEqual(self.revoke(), {"revoked": ["777/stub"]})
+        self.assertEqual(self.revoke(), {"revoked": ["777/edge"]})
 
     def test_a_revoke_that_cannot_reach_what_was_recorded_fails_after_asking_everyone_else(self):
         self.foreign_scope()
-        self.bootstrap()
+        self.logins(THEIRS)
         del self.broker.config["tenants"][OTHER]["issuers"]
         self.stub.calls.clear()
         self.refused("issuer_settings", call=self.revoke)
@@ -638,7 +672,12 @@ class CoreBoundaryTests(unittest.TestCase):
 
     def test_no_core_file_names_or_imports_a_specific_issuer(self):
         modules = {path.stem for path in (PACKAGE / "issuers").glob("*.py")} - {"__init__"}
-        core = [path for path in PACKAGE.rglob("*.py") if "issuers" not in path.relative_to(PACKAGE).parts]
+        # `legacy_scope.py` holds what the schemas before 4 had for one adapter, and goes with them.
+        core = [
+            path
+            for path in PACKAGE.rglob("*.py")
+            if "issuers" not in path.relative_to(PACKAGE).parts and path.name != "legacy_scope.py"
+        ]
         self.assertTrue(ISSUERS and modules)
         self.assertIn(PACKAGE / "service.py", core)
         for path in core:

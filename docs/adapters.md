@@ -16,7 +16,7 @@ applied, so a stack that needs another's new outputs gets them on the next run.
 | --- | --- |
 | Structure | The files a stack directory must and must not contain. The trust gate checks them before anything is reviewed or run. |
 | Tool | One pinned tool and its fixed preview, apply and output commands, installed only when a declared stack uses it. |
-| Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. A stack that an issuer at the broker serves also receives [its issued login](#issued-logins). |
+| Providers | The logins the stack receives from the tenant's `config/providers-{preview,apply}.sops.json`, plus its own [project inputs](#project-exclusive-secret-inputs). They reach that stack's process only. The broker [issues some logins](#issued-logins) instead. |
 | State | Optional encrypted state on the state repository's `state` branch. |
 | Outputs | Redacted effects for the scope gate and the report, an encrypted saved plan or, for a tool without one, the encrypted preview record, nonsensitive outputs and, for `opentofu`, [exports](usage.md#exported-sensitive-outputs). |
 
@@ -260,7 +260,8 @@ that can write.
 
 Apply does not evaluate the definitions again. It writes the values in the saved
 plan, and stateman refuses the plan when the database, the journal or anything it
-read has changed since. Both jobs log in as the user the signed scope names. The
+read has changed since. Both jobs log in as the tenant's `job_user`, or without one as the
+user a scope of schemas 1 to 3 [names](usage.md#the-odoo-user-of-a-stack). The
 records are saved one at a time, so an apply that fails keeps those it had already
 saved. Scheduled actions of the stack are paused while its records change, and a
 failed apply leaves them inactive until one succeeds.
@@ -315,19 +316,17 @@ stateman refuses it with `RECOVERY_TARGET` until the tenant administrator
 
 ## Issued logins
 
-For some stacks the [token broker](broker.md#issued-credentials) issues a login
-for each stack and job, and the tenant's `config/` stores none. Each kind has its
-own field in the signed scope and the variables its tool reads.
+The [token broker](broker.md#issued-credentials) issues some logins for each job, and
+the tenant's `config/` stores none of them. Nothing in the signed scope asks for them.
 
-| Adapter | Scope field | Variables |
+| Login | When | Variables |
 | --- | --- | --- |
-| `odoo` | [`odoo_user`](usage.md#the-odoo-user-of-a-stack) | `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_PASSWORD`; the password is the issued API key |
-| `opentofu`, optional | [`cloudflare`](usage.md#the-cloudflare-permissions-of-a-stack) | `CLOUDFLARE_API_TOKEN`; the tenant's own `cloudflare/cloudflare` profile is ignored for the stack |
+| [Odoo](usage.md#the-odoo-user-of-a-stack), one per `odoo` stack | Always | `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, `ODOO_PASSWORD`; the password is the issued API key |
+| [Cloudflare](usage.md#the-cloudflare-login-of-a-stack), one for all `opentofu` stacks that lock `cloudflare/cloudflare` | In the phases in which the tenant [opted in](bootstrap.md#issued-provider-logins) | `CLOUDFLARE_API_TOKEN`; the tenant's own `cloudflare/cloudflare` profile is ignored |
+| [Another tenant's Cloudflare account](usage.md#another-tenants-cloudflare-account) | The `opentofu` stack declares the variable, and that tenant endorsed the scope and opted in | `TF_VAR_cloudflare_api_token_<owner_id>` |
 
-A stack receives only the login issued for it. A profile of another provider
-of such a stack that sets one of these variables fails the job. So does a stack of
-[another tenant](usage.md#stacks-of-another-tenant) that would receive any login of
-its own tenant.
+A stack receives only the logins it uses. A profile of another provider
+of such a stack that sets one of these variables fails the job.
 
 An adapter must not write a login into its preview, outputs or resources: those
 become artifacts, and masking covers only logs and failure detail.
@@ -348,8 +347,9 @@ OpenTofu providers a consumer uses. Providers of an `opentofu` stack fall into t
   the gated job's GitHub OIDC token-request variables, so use it only for a
   provider that must request tokens itself. No profile may name the broker's
   audience or the federation audience used to reach it.
-  A stack that declares [`cloudflare`](#issued-logins) gets an issued token
-  instead of the `cloudflare/cloudflare` profile. The one special-cased provider is
+  For a provider and phase in which the tenant opted in to
+  [issued logins](#issued-logins), the issued one takes the profile's place. The one
+  special-cased provider is
   `integrations/github`: the broker mints a short-lived token of the tenant's
   Org Provider App for the calling repository alone (`Secrets`, `Environments`,
   `Administration`, plus any tenant opt-in permissions from
@@ -379,7 +379,8 @@ stack ID.
 A stack receives only its own object. For `opentofu` each entry becomes
 `TF_VAR_<name>`; an `ansible.microsoft.ad` stack reads them from
 `project_inputs`, and an `odoo` stack from `process.env.PROJECT_INPUT_<name>`. A key that is not a declared stack ID, or a value that is not
-an object, fails the job before any tool runs. Use `project-inputs` only for
+an object, fails the job before any tool runs, and so does a value for a variable that
+receives [another tenant's login](#issued-logins). Use `project-inputs` only for
 secrets exclusive to that project. In OpenTofu, declare login secrets as native
 ephemeral variables:
 
@@ -397,7 +398,8 @@ verification input.
 
 With one declared stack the script receives that stack's `env` or `oidc` login
 variables, and its [issued login](#issued-logins) if it has one. With several it receives no provider login, so it never holds a
-combined set of write credentials. It never receives project inputs. Evidence
+combined set of write credentials. It never receives project inputs or another
+tenant's login. Evidence
 that contains a login of any stack or a project input of 8 characters or more
 is refused, also when the value is not secret, such as a region name.
 

@@ -24,7 +24,7 @@ outputs:
     description: GitHub provider login for this job, empty when none was released
     value: ${{ steps.bootstrap.outputs.token }}
   issued:
-    description: Credentials the broker issued for this job as JSON by stack ID, empty when no reviewed stack has any
+    description: Credentials the broker issued for this job as JSON by stack ID or provider login, empty when it needs none
     value: ${{ steps.bootstrap.outputs.issued }}
   bootstrap:
     description: State repository, pinned config commit and age identities released to this job

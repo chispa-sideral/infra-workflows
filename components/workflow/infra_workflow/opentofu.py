@@ -13,7 +13,7 @@ import subprocess
 
 from infra_workflow import redaction
 from infra_workflow.adapter import Adapter
-from infra_workflow.contracts import classify_plan, require, sha256, source_path
+from infra_workflow.contracts import Rejected, classify_plan, require, sha256, source_path
 from infra_workflow.git_state import private_write
 
 PROVIDER = re.compile(
@@ -123,7 +123,62 @@ def redact(value, sensitive):
     return value
 
 
-def reviewable_changes(plan):
+INSTANCE_KEY = re.compile(r'\[(?:"(?:[^"\\]|\\.)*"|[0-9]+)\]')
+
+
+# The module and the alias in the provider configuration a state records for an instance, before its own key.
+RECORDED_INSTANCE = re.compile(r'(?:(module\.[^\[]+)\.)?provider\["[^"]*"\]\.([^\[]+)\[')
+
+
+def provider_keys(plan):
+    """The key of the provider configuration each resource block uses, by module path, mode, type and name.
+
+    OpenTofu resolves it to the root's own configuration, such as `cloudflare.partner`, also for a child module
+    that receives it.
+    """
+    keys = {}
+
+    def visit(module, path):
+        for block in module.get("resources", []):
+            keys[path, block.get("mode"), block.get("type"), block.get("name")] = block.get("provider_config_key")
+        for name, call in module.get("module_calls", {}).items():
+            visit(call.get("module", {}), ".".join(filter(None, [path, "module", name])))
+
+    visit(plan.get("configuration", {}).get("root_module", {}), "")
+    return keys
+
+
+def recorded_providers(state, item):
+    """The provider configurations the raw state records for an instance itself and for its resource.
+
+    An instance has its own when that configuration has several instances.
+    """
+    place = ("module", "mode", "type", "name")
+    for resource in state.get("resources", []):
+        if [resource.get(key) for key in place] != [item.get(key) for key in ("module_address", *place[1:])]:
+            continue
+        for instance in resource.get("instances", []):
+            if (instance.get("index_key"), instance.get("deposed")) == (item.get("index"), item.get("deposed")):
+                return instance.get("provider"), resource.get("provider")
+    return None, None
+
+
+def reviewable_changes(plan, state=None):
+    """What a review reads of a plan, which was made from the raw `state`."""
+    keys = provider_keys(plan)
+
+    def provider(item):
+        """The key its block names or, for what no block covers any more, the configuration the state recorded."""
+        module = INSTANCE_KEY.sub("", item.get("module_address", ""))
+        key = keys.get((module, item.get("mode"), item.get("type"), item.get("name")))
+        own, resource = recorded_providers(state or {}, item)
+        if key and own and item["change"]["actions"] == ["delete"]:
+            # The block that remains decides, but not which instance of its configuration a removed one used.
+            recorded = RECORDED_INSTANCE.match(own)
+            # A configuration of a child module's own has that module before its name: `module.child:cloudflare.many`.
+            module, _, name = key.rpartition(":")
+            return own if recorded and (recorded[1] or "", recorded[2]) == (module, name.partition(".")[2]) else key
+        return key or own or resource
 
     def change(item):
         detail = item["change"]
@@ -134,6 +189,8 @@ def reviewable_changes(plan):
             "address": item["address"],
             "type": item.get("type"),
             "provider_name": item.get("provider_name"),
+            # Null when neither the source nor the state says which one it is.
+            "provider_config_key": provider(item),
             "mode": item.get("mode"),
             "actions": detail["actions"],
             **({"importing": {"id": {"redacted": True}}} if detail.get("importing") is not None else {}),
@@ -294,6 +351,7 @@ class OpenTofu(Adapter):
         self.state_file = self.directory / "terraform.tfstate"
         # The state view `encrypt_state` read, with the digest of the state it describes.
         self.state_view = None
+        self.ephemeral = set()
         for key in list(self.env):
             require(not key.startswith("TF_CLI_ARGS"), "ambient OpenTofu CLI arguments rejected")
             require(not key.startswith("TF_VAR_"), "ambient OpenTofu variables rejected")
@@ -330,6 +388,10 @@ class OpenTofu(Adapter):
             }
         )
 
+    def set_ephemeral_inputs(self, values):
+        self.set_inputs(values)
+        self.ephemeral |= values.keys()
+
     def preview(self, exports=()):
         """Write the saved plan and describe it; with `plan_key` the file is ciphertext."""
         self.plan.unlink(missing_ok=True)
@@ -345,6 +407,13 @@ class OpenTofu(Adapter):
         )
         data = json.loads(self.run("show", "-json", str(self.plan)).stdout)
         status = classify_plan(result.returncode, data)
+        # By OpenTofu's own reading, whatever the source looked like. Without it the plan just saved may hold the value.
+        variables = data.get("configuration", {}).get("root_module", {}).get("variables", {})
+        for name in sorted(self.ephemeral):
+            declared = variables.get(name, {})
+            if not (declared.get("ephemeral") is True and declared.get("sensitive") is True):
+                self.plan.unlink()
+                raise Rejected(f"variable {name} must be ephemeral and sensitive, which OpenTofu does not read it as")
         config_outputs = data.get("configuration", {}).get("root_module", {}).get("outputs", {})
         planned_outputs = data.get("planned_values", {}).get("outputs", {})
         output_changes = data.get("output_changes", {})
@@ -355,7 +424,8 @@ class OpenTofu(Adapter):
                 require(planned_outputs[name].get("sensitive") is True, "exported output must be marked sensitive")
             if name in output_changes and output_changes[name].get("actions") != ["delete"]:
                 require(output_changes[name].get("after_sensitive") is True, "exported output must be marked sensitive")
-        effects = reviewable_changes(data)
+        state = json.loads(self.state_file.read_bytes()) if self.state_file and self.state_file.is_file() else None
+        effects = reviewable_changes(data, state)
 
         def unknown(value):
             if isinstance(value, dict):

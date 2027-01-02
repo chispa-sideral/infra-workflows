@@ -21,6 +21,12 @@ def require(condition, message):
         raise Rejected(message)
 
 
+def unique_object(pairs):
+    """A JSON object without a repeated name, of which Python would keep only the last."""
+    require(len({name for name, _ in pairs}) == len(pairs), "duplicate JSON name")
+    return dict(pairs)
+
+
 class UniqueLoader(yaml.SafeLoader):
     # YAML 1.2 booleans: GitHub's `on` key must remain a string.
     yaml_implicit_resolvers = {

@@ -24,22 +24,6 @@ IDENTIFIERS = {("ir.config_parameter", "key"), ("ir.ui.view", "key")}
 NO_BEFORE = "An update shows the new values of its fields; stateman does not report the ones it replaces."
 
 
-def valid_user(value):
-    """The numeric ID of an Odoo user. An integer spelled in another base has another type here."""
-    return type(value) is int and 0 < value < 1 << 31
-
-
-def valid_fields(fields):
-    """The user the stack runs as and, by name, the user of each runtime key."""
-    keys = fields.get("runtime_keys")
-    return (
-        {"odoo_user"} <= set(fields) <= {"odoo_user", "runtime_keys"}
-        and valid_user(fields["odoo_user"])
-        and ("runtime_keys" not in fields or (isinstance(keys, dict) and bool(keys)))
-        and all(valid_user(user) for user in (keys or {}).values())
-    )
-
-
 def environment(credentials):
     """The variables Odoo's client reads, from what the broker issued for the stack."""
     return {
@@ -243,7 +227,7 @@ class Odoo(Adapter):
         """Apply exactly the saved plan, without evaluating the definitions again.
 
         Stateman refuses the plan when the database, the journal or anything it read has changed since. The user is
-        not part of it: the signed scope names the one that both jobs log in as.
+        not part of it: the broker takes the same one for both jobs.
         """
         require(self.plan.is_file(), "apply requires a saved plan")
         # Registers what the review concealed: an error of Odoo may quote it.

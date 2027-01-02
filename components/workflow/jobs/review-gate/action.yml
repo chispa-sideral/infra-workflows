@@ -23,6 +23,12 @@ outputs:
   stacks:
     description: JSON list of the verified stacks, each with its adapter and resolved providers (source phase)
     value: ${{ steps.prepare.outputs.stacks }}
+  preview_logins:
+    description: JSON list of the provider logins plans-preview has issued by the broker (source phase)
+    value: ${{ steps.prepare.outputs.preview_logins }}
+  apply_logins:
+    description: JSON list of the provider logins apply has issued by the broker (source phase)
+    value: ${{ steps.prepare.outputs.apply_logins }}
   review_sha256:
     description: SHA-256 of the reviewed preview document, which names each saved plan by digest (effects phase)
     value: ${{ steps.decision.outputs.review_sha256 }}

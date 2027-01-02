@@ -1,4 +1,4 @@
-"""The Odoo issuer: its scope field, its settings, what it sends to Odoo and what it accepts back."""
+"""The Odoo issuer: its settings, whose key a stack gets, what it sends to Odoo and what it accepts back."""
 
 import json
 import unittest
@@ -64,6 +64,20 @@ class OdooIssuerTests(unittest.TestCase):
             {"context": {"infra_workflows": {"operation": "mint", "check_run_id": "9001", "user_ids": [34, 7]}}},
         )
 
+    def test_the_tenants_user_runs_every_stack_and_a_stacks_own_only_where_the_tenant_sets_none(self):
+        for settings, stacks, users in [
+            (SETTINGS | {"job_user": 40}, [{"id": "erp"}, {"id": "crm"}], [40, 40]),
+            (SETTINGS | {"job_user": 40}, [{"id": "erp", "odoo_user": 34}, {"id": "crm"}], [40, 40]),
+            (SETTINGS, [{"id": "erp", "odoo_user": 34}, {"id": "crm", "odoo_user": 7}], [34, 7]),
+        ]:
+            with self.subTest(settings=settings, stacks=stacks):
+                odoo.issue(settings, SECRET, "9001", stacks)
+                self.assertEqual(self.requests[-1][3]["args"][6]["context"]["infra_workflows"]["user_ids"], users)
+        self.requests.clear()
+        stacks = [{"id": "erp", "odoo_user": 34}, {"id": "crm"}]
+        self.refused(403, "issuer_settings", lambda: odoo.issue(SETTINGS, SECRET, "9001", stacks))
+        self.assertEqual(self.requests, [])
+
     def test_a_runtime_key_is_asked_for_apart_from_the_jobs_own_and_only_the_key_is_returned(self):
         self.answers["mint_runtime"] = self.answers["mint"]
         self.assertEqual(odoo.issue_runtime(SETTINGS, SECRET, "9001", [57, 58]), [KEY, KEY[::-1]])
@@ -115,7 +129,7 @@ class OdooIssuerTests(unittest.TestCase):
 
     def test_settings_name_an_https_origin_a_database_a_login_and_an_action(self):
         self.assertTrue(odoo.valid_settings(SETTINGS))
-        self.assertTrue(odoo.valid_settings(SETTINGS | {"url": "https://odoo.example.invalid:65535"}))
+        self.assertTrue(odoo.valid_settings(SETTINGS | {"url": "https://odoo.example.invalid:65535", "job_user": 40}))
         for change in [
             {"url": "http://odoo.example.invalid"},
             {"url": "https://odoo.example.invalid/"},
@@ -129,6 +143,7 @@ class OdooIssuerTests(unittest.TestCase):
             {"action_id": True},
             {"action_id": 0},
             {"extra": 1},
+            *({"job_user": user} for user in (0, -1, 1 << 31, 40.0, "40", True, None, [40])),
         ]:
             with self.subTest(change=change):
                 self.assertFalse(odoo.valid_settings(SETTINGS | change))

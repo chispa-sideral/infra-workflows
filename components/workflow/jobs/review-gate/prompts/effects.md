@@ -33,6 +33,18 @@ its value is never shown. The runtime_keys and exports of the signed scope decla
 user and the recipients, and that declaration is its authority: do not reject or
 escalate it as an exported credential, a new privilege or a new recipient. Limits in the
 scope's prose still apply to it.
+provider_config_key names the provider configuration of an OpenTofu effect, such as
+cloudflare.partner for the alias partner. For something its source no longer declares it
+is the one the state recorded, and null means neither says. Find that provider block in
+sources to see which account the effect reaches. Another tenant has endorsed this scope
+only for a cloudflare/cloudflare block whose api_token is the variable
+cloudflare_api_token_<owner ID> of the stack's own root directory, used there directly or
+passed on through module arguments you can follow, in a stack whose tenant_logins in
+specification.stacks lists <owner ID>/cloudflare/cloudflare. Such an effect acts on that
+tenant's account, and the scope must cover it there. Authority over this repository's own
+account is not authority there. No other variable or login shows an endorsement, nor does
+a module's own variable of that name with another value. In a stack with tenant_logins,
+escalate an effect when you cannot tell which account it reaches.
 preview.state_blobs holds the state blob of each stack that keeps state, by stack ID, and
 is empty for one that has none yet. For a stack whose adapter in specification.stacks is
 odoo, that blob is only stateman's recovery journal of the records it created, not an

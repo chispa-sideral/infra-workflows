@@ -1,9 +1,8 @@
 """Broker policy, its credential endpoints and a shallow health check.
 
 Authority comes only from the verified token's claims, the operator's configuration, the
-tenant's protected registry and signed scopes: the job's own for the credentials issued to its
-stacks, the target's for another repository's token. Nothing in the request body can widen what a
-job receives.
+tenant's protected `config/` and signed scopes: the job's own for the credentials issued to it, the
+target's for another repository's token. Nothing in the request body can widen what a job receives.
 
 This core knows no target system. What is particular to one lives in its module under `issuers`.
 """
@@ -50,6 +49,9 @@ REQUEST_IP_PREFIX = {4: 16, 6: 32}
 REQUEST_IP_LIMIT = 32
 # The suffix of the lease object that says at which other tenants a job was issued something.
 TENANTS = "-tenants"
+# A provider's login: the calling tenant's, or with an owner ID before it that tenant's.
+LOGIN = re.compile(r"(?:[1-9][0-9]{0,19}/)?" + grants.PROVIDER_KEY.pattern)
+PHASES = {"preview", "apply"}
 
 
 def allow(condition, category, status=403):
@@ -115,6 +117,29 @@ def valid_issuers(issuers):
             and ISSUERS[issuer].valid_settings({name: entry[name] for name in entry if name != "secret"})
             for issuer, entry in issuers.items()
         )
+    )
+
+
+def login_issuers():
+    """The issuer of each provider whose login one issues."""
+    return {module.PROVIDER: name for name, module in ISSUERS.items() if hasattr(module, "PROVIDER")}
+
+
+def valid_logins(logins):
+    """The providers by phase whose login a tenant has issued. The workflow holds the same rule."""
+    return (
+        isinstance(logins, dict)
+        and logins.keys() <= PHASES
+        and all(names == [] or grants.strings(names, login_issuers().__contains__) for names in logins.values())
+    )
+
+
+def valid_bootstrap(body):
+    flags = {name: value for name, value in body.items() if name != "logins"}
+    return (
+        set(flags) <= {"github_provider", "issue"}
+        and all(type(value) is bool for value in flags.values())
+        and ("logins" not in body or grants.strings(body["logins"], LOGIN.fullmatch))
     )
 
 
@@ -215,7 +240,7 @@ class Broker:
         return settings, secret
 
     def _issuing_tenant(self, owner):
-        """The entry of another tenant a signed scope names: its owner's, never one for a single repository."""
+        """The entry of another tenant whose login a job uses: its owner's, never one for a single repository."""
         tenant = self.config["tenants"].get(owner)
         allow(tenant is not None, "target")
         return tenant
@@ -237,13 +262,14 @@ class Broker:
         return claims, tenant, environment, check
 
     def bootstrap(self, token, body, context):
-        allow(set(body) <= {"github_provider", "issue"} and all(type(v) is bool for v in body.values()), "body", 400)
+        allow(valid_bootstrap(body), "body", 400)
         claims, tenant, environment, check = self._managed(token, context)
         owner, repository_id = claims["repository_owner_id"], claims["repository_id"]
         # Nothing is signed, unwrapped or minted before this job execution's one lease is taken.
         self.cloud.lease(self.config["lease_bucket"], owner, check)
         state_repository = tenant["state_repository"]
-        issue = bool(body.get("issue") and environment)
+        logins = body.get("logins", []) if environment else []
+        issue = bool((body.get("issue") or logins) and environment)
         names = (*CONFIG_FILES, "allowed_signers") if issue else CONFIG_FILES
         reader, commit, registry, files = self._admitted(tenant, repository_id, names)
         write = environment == EXECUTOR
@@ -269,13 +295,19 @@ class Broker:
             grant["github_provider_token"] = self._own_token(claims, tenant, permissions)
         if issue:
             # Last, so that nothing else can fail and lose the answer once a credential exists.
-            grant |= self._issued(claims, tenant, check, reader, files, write)
+            grant |= self._issued(claims, tenant, check, reader, files, write, bool(body.get("issue")), logins)
         return grant
 
     def _settings(self, files):
         settings = json_object(files["settings.json"]) if "settings.json" in files else {}
         allow(settings is not None, "settings")
         return settings
+
+    def _opted_in(self, files, provider, write):
+        """Require that a tenant's own settings have the login of `provider` issued for the job's phase."""
+        logins = self._settings(files).get("issued_logins", {})
+        allow(valid_logins(logins), "settings")
+        allow(provider in logins.get("apply" if write else "preview", []), "issued_logins")
 
     def _request_ip(self, files):
         """The CIDRs the tenant says its jobs come from, none when it does not say."""
@@ -330,10 +362,10 @@ class Broker:
         return commit, grants.scope(signed, signers, identity), signed, reader
 
     def _endorse(self, target, claims, commit, signed, reader):
-        """Require that a signer of the tenant `target` signed exactly the scope this job runs under.
+        """Require the tenant `target`'s endorsement of the exact scope of this job; returns its `config/` files.
 
-        The caller's own signature is enough when `target` admits its signer. Otherwise the same
-        commit holds a second signature, in a file named after `target`.
+        The same commit holds it in a file named after `target`. The caller's own signature never stands in for
+        it: no field of the scope names `target`, so a signer of both tenants has not said so by signing the scope.
         """
         tenant = self._issuing_tenant(target)
         try:
@@ -342,47 +374,59 @@ class Broker:
             )
         except Denied as denied:
             raise (Denied(403, "state_app") if denied.status == 403 else denied) from None
-        names, refusal = ("allowed_signers",), "target_signers"
+        names, refusal = ("allowed_signers", "settings.json"), "target_signers"
         _, config = self.cloud.config_files(state_reader, tenant["state_repository"], names, refusal)
         try:
             signers = grants.signers(config.get("allowed_signers"))
         except Denied:
             raise Denied(403, refusal) from None
-        raw, signature = signed
-        try:
-            grants.signed(raw, signature, signers)
-            return
-        except Denied:
-            pass
         try:
             names = (f"scope.md.{target}.sig",)
-            (signature,) = self.cloud.committed_scope(reader, claims["repository"], commit, names)
-            grants.signed(raw, signature, signers)
+            (endorsement,) = self.cloud.committed_scope(reader, claims["repository"], commit, names)
+            grants.endorsed(signed[0], endorsement, signers, target)
         except Denied as denied:
             raise (Denied(403, "target_signature") if denied.status == 403 else denied) from None
+        return config
 
-    def _issued(self, claims, tenant, check, state_reader, files, write):
-        """Credentials for each stack of the job's own signed scope that an issuer serves."""
+    def _issued(self, claims, tenant, check, state_reader, files, write, issue, logins):
+        """Credentials for each stack whose adapter an issuer serves, and the logins asked for by provider.
+
+        That a stack uses a provider is the reviewed source's to say, so the request names the logins.
+        What a job may have is decided here: by its signed scope, its tenant's settings for the phase
+        and, for another tenant's login, that tenant's settings and endorsement.
+        """
         commit, scope, signed, reader = self._own_scope(claims, tenant, state_reader, files)
-        stacks, owner = grants.issuable(scope), claims["repository_owner_id"]
-        foreign = {target: [name for other, name in stacks if other == target] for target, _ in stacks if target}
-        for target in foreign:
-            self._endorse(target, claims, commit, signed, reader)
+        owner, issuers = claims["repository_owner_id"], login_issuers()
+        # Each entry is the tenant, None for the caller's own, the issuer, and the login or the stacks it is for.
+        wanted = [(None, issuer, stacks) for issuer, stacks in grants.issuable(scope).items()] if issue else []
+        settings, foreign = {None: files}, {}
+        for login in logins:
+            *tenants, namespace, name = login.split("/")
+            target, provider = tenants[0] if tenants else None, f"{namespace}/{name}"
+            allow(target != owner and provider in issuers, "body", 400)
+            allow(grants.can_use(scope, provider), "scope")
+            if target not in settings:
+                settings[target] = self._endorse(target, claims, commit, signed, reader)
+            self._opted_in(settings[target], provider, write)
+            wanted.append((target, issuers[provider], login))
+            if target:
+                foreign.setdefault(target, []).append(issuers[provider])
         request_ip = self._request_ip(files)
         # Every secret is unwrapped before the first credential exists.
-        unwrapped = [self._issuer(tenant, owner, issuer, target) for target, issuer in stacks]
+        unwrapped = [self._issuer(tenant, owner, issuer, target) for target, issuer, _ in wanted]
         if foreign:
             # Before anything is minted, so that cleaning up needs no scope and no answer that arrived.
             self.cloud.lease(self.config["lease_bucket"], owner, check + TENANTS, json.dumps(foreign).encode())
         issued, done = {}, []
         try:
-            for ((_, issuer), fields), (settings, secret) in zip(stacks.items(), unwrapped, strict=True):
-                entries = [{"id": stack_id} | own for stack_id, own in fields.items()]
-                credentials = ISSUERS[issuer].issue(
-                    settings, secret, check, entries, write=write, request_ip=request_ip
-                )
-                done.append((issuer, settings, secret))
-                issued |= dict(zip(fields, credentials, strict=True))
+            for (_, issuer, purpose), (own, secret) in zip(wanted, unwrapped, strict=True):
+                module = ISSUERS[issuer]
+                if isinstance(purpose, str):
+                    issued[purpose] = module.issue_login(own, secret, check, write=write, request_ip=request_ip)
+                else:
+                    credentials = module.issue(own, secret, check, purpose)
+                    issued |= dict(zip((stack["id"] for stack in purpose), credentials, strict=True))
+                done.append((issuer, own, secret))
         except Exception:
             self._take_back(done, check)
             raise

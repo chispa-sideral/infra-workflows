@@ -14,8 +14,8 @@ prepare = import_module("jobs.github-provider.scripts.prepare")
 
 
 SOURCE = "a" * 40
-ODOO_STACK = {"adapter": "odoo", "providers": [], "odoo_user": 34}
-CLOUDFLARE_STACK = {"adapter": "opentofu", "providers": ["cloudflare/cloudflare"], "cloudflare": {}}
+ODOO_STACK = {"adapter": "odoo", "providers": []}
+EDGE, THEIRS = "cloudflare/cloudflare", "777/cloudflare/cloudflare"
 
 
 class PrepareTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class PrepareTests(unittest.TestCase):
     }
     location = Broker("https://broker.example.invalid", "broker-audience", "projects/1/example", "invoker@example")
 
-    def bootstrap_outputs(self, grant, *, allow_provider, stacks=()):
+    def bootstrap_outputs(self, grant, *, allow_provider, stacks=(), logins=()):
         with tempfile.TemporaryDirectory() as area:
             outputs, job_env = Path(area) / "outputs", Path(area) / "env"
             job_env.touch()
@@ -41,6 +41,7 @@ class PrepareTests(unittest.TestCase):
                         for n, keys in enumerate(stacks)
                     ]
                 ),
+                "INFRA_LOGINS": json.dumps(logins) if logins else "",
                 "INFRA_SOURCE_SHA": SOURCE,
                 "INFRA_ALLOW_PROVIDER": allow_provider,
                 "GITHUB_OUTPUT": str(outputs),
@@ -114,14 +115,27 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(body, {"github_provider": False, "issue": True})
         self.assertEqual(json.loads(outputs["issued"]), issued)
         self.assertNotIn("key-value", outputs["bootstrap"])
-        # The stack's field asks for the login, its provider alone does not.
-        stacks = [["cloudflare/cloudflare"], CLOUDFLARE_STACK, CLOUDFLARE_STACK | {"tenant": "777"}]
-        _, outputs = self.bootstrap_outputs(released, allow_provider="true", stacks=stacks)
-        self.assertEqual(json.loads(outputs["issued"]), issued)
-        # A gate asks for nothing, and an older broker never sees the field of a job without such a stack.
-        for allow, others in [("false", [ODOO_STACK]), ("true", [[]])]:
-            body, outputs = self.bootstrap_outputs(self.grant, allow_provider=allow, stacks=others)
+        # A provider's login is asked for only when the trust gate lists it, not whenever a stack uses the provider.
+        body, outputs = self.bootstrap_outputs(self.grant, allow_provider="true", stacks=[[EDGE]])
+        self.assertEqual((body, outputs["issued"]), ({"github_provider": False}, ""))
+        tokens = {EDGE: {"api_token": "own-token-value"}, THEIRS: {"api_token": "their-token-value"}}
+        provided = released | {"issued": tokens}
+        body, outputs = self.bootstrap_outputs(
+            provided, allow_provider="true", stacks=[[EDGE], [EDGE]], logins=[THEIRS, EDGE]
+        )
+        self.assertEqual(body, {"github_provider": False, "logins": [THEIRS, EDGE]})
+        self.assertEqual(json.loads(outputs["issued"]), tokens)
+        # A gate asks for nothing, and an older broker never sees the fields of a job that needs neither.
+        for allow, others, logins in [("false", [ODOO_STACK], [EDGE]), ("true", [[]], [])]:
+            body, outputs = self.bootstrap_outputs(self.grant, allow_provider=allow, stacks=others, logins=logins)
             self.assertEqual((body, outputs["issued"]), ({"github_provider": False}, ""))
+        with self.assertRaisesRegex(Rejected, "than the reviewed ones"):
+            self.bootstrap_outputs(
+                released | {"issued": {EDGE: tokens[EDGE]}},
+                allow_provider="true",
+                stacks=[[EDGE]],
+                logins=[EDGE, THEIRS],
+            )
         for name, grant in {
             "another commit": released | {"source_sha": "b" * 40},
             "a stack without its login": released | {"issued": {"1": issued["1"]}},
@@ -135,7 +149,7 @@ class PrepareTests(unittest.TestCase):
         env = {"INFRA_STATE_TOKEN": "state", "INFRA_ALLOW_PROVIDER": "true", "INFRA_BROKER": "location"}
         reviewed = {"INFRA_STACKS": json.dumps([ODOO_STACK | {"id": "erp"}])}
         plain = {"INFRA_STACKS": json.dumps([{"id": "default", "adapter": "opentofu", "providers": []}])}
-        foreign = {"INFRA_STACKS": json.dumps([CLOUDFLARE_STACK | {"id": "theirs", "tenant": "777"}])}
+        foreign = plain | {"INFRA_LOGINS": json.dumps([EDGE, THEIRS])}
         for change, answer, failure in [
             (reviewed, {"revoked": ["odoo", "other"]}, None),
             # The bootstrap handed nothing on; it may still have left a key.
@@ -147,7 +161,8 @@ class PrepareTests(unittest.TestCase):
             (foreign, {"revoked": ["cloudflare", "777/cloudflare"]}, None),
             (foreign, {"revoked": ["cloudflare"]}, "issuer missing"),
             # Without a bootstrap that succeeded, the broker may never have got as far as the other tenant.
-            (foreign | {"INFRA_STATE_TOKEN": ""}, {"revoked": []}, None),
+            (foreign | {"INFRA_STATE_TOKEN": ""}, {"revoked": ["cloudflare"]}, None),
+            (foreign | {"INFRA_STATE_TOKEN": ""}, {"revoked": []}, "issuer missing"),
             (plain, None, None),
             ({"INFRA_ALLOW_PROVIDER": "false"}, None, None),
         ]:

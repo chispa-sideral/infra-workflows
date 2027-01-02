@@ -38,22 +38,20 @@ project-exclusive secret inputs and project-only provider logins; see the
 [Credentials and state encryption](../machine-custody.md) describes state
 custody.
 
-An `odoo` stack has no stored login at all. It names an
-[Odoo user](../usage.md#the-odoo-user-of-a-stack) by ID in the signed scope, and
-each preview and apply job gets an API key of that user for that stack, which is
-revoked when the job ends. Four limits remain: the reviewed resource definitions
-run beside the live key, a preview's key can write in Odoo, whoever may sign the
-scope chooses the user, and a user ID is valid for one database only. See
+An `odoo` stack has no stored login at all. Each preview and apply job gets an API
+key of the [tenant's job user](../usage.md#the-odoo-user-of-a-stack) for that stack,
+which is revoked when the job ends. Two limits remain: the reviewed resource
+definitions run beside the live key, and a preview's key can write in Odoo. See
 [the Odoo issuer](../broker.md#the-odoo-issuer). The key an application needs at
 run time is a separate one; see the
 [example](#example-an-odoo-api-key-for-an-application).
 
-An `opentofu` stack that declares its
-[Cloudflare permissions](../usage.md#the-cloudflare-permissions-of-a-stack) in the
-signed scope has no stored Cloudflare login either: each preview and apply job
-gets its own token, which is deleted when the job ends. An application that calls
-Cloudflare at run time needs another token, which the project's `infra/` cannot
-create with this one.
+A tenant can have the [Cloudflare login](../usage.md#the-cloudflare-login-of-a-stack)
+of `opentofu` stacks issued for each job too, so that none is stored. An application
+that calls Cloudflare at run time needs a token of its own. The project declares it
+in `infra/` as a `cloudflare_account_token`, which an issued login cannot create: the
+tenant then keeps
+[a shared login for `apply`](../bootstrap.md#cloudflare-job-tokens).
 
 For workload federation, declare the project's workload identity and its
 permissions with the native provider in `infra/`. They are
@@ -529,7 +527,8 @@ after verifying the new host key fingerprint on the host.
 ## Example: an Odoo API key for an application
 
 An application on a host calls Odoo as a user of its own. The project declares the
-key in its signed scope, `apply` has it minted, and only the host and, when the
+key in its signed scope, which stays on
+[schema 3](../usage.md#runtime-keys) for it, `apply` has it minted, and only the host and, when the
 tenant configures one, its recovery recipient can read it.
 Nobody creates or copies the key by hand.
 

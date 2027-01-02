@@ -19,31 +19,44 @@ ssh-keygen -Y sign -f /private/owner-signing-key -n infra-workflows-scope infra/
 ```
 
 ```yaml
-schema_version: 3
+schema_version: 4
 repository: example/project
 repository_id: '123'
 owner_id: '456'
 ref: refs/heads/main
-environment: default
-infrastructure_path: infra
 stacks:
   - id: default
     adapter: opentofu
     path: infra
-reviewer:
-  adapter: codex
-  model: gpt-5.4
 exports:
   dev_credentials:
     - age1<host recipient>
   project_secret: []
 ```
 
-Put the YAML between `---` delimiters and append the scope prose. The
-frontmatter also accepts `exports`, one of `reviewer` or `reviewers`, and
-[`grants`](#grants-to-other-repositories).
-`infrastructure_path` is always `infra`. `environment` is required for schema
-compatibility and otherwise unused; model environments inside a stack.
+Put the YAML between `---` delimiters and append the scope prose. `exports` and
+[`grants`](#grants-to-other-repositories) are optional. There are no other fields,
+and [no provider or adapter adds one](intent.md#the-signed-scope-is-closed). Every
+stack lies in `infra/`; model environments inside a stack.
+
+### Move a scope to schema 4
+
+Schemas 1 to 3 still work, and a later release drops them. To move, set
+`schema_version: 4`, remove the fields below and [sign](#signed-scope) the file
+again. Do it once `v2` and the broker
+[accept schema 4](releases.md#move-to-schema-4): an older one refuses the
+whole scope, its grants included.
+
+| Removed | Instead |
+| --- | --- |
+| `environment`, `infrastructure_path` | Nothing; neither had an effect. |
+| `reviewer`, `reviewers` | The tenant's [reviewer settings](bootstrap.md#6-reviewer-adapters). |
+| `odoo_user` on a stack | The tenant's [`job_user`](#the-odoo-user-of-a-stack), which the operator sets first. |
+| `runtime_keys` on a stack | No replacement yet. A scope that declares [runtime keys](#runtime-keys) stays on schema 3 for now. |
+
+`cloudflare` and `tenant` on a stack are refused in every schema. They were
+replaced by [issued logins](#the-cloudflare-login-of-a-stack) and
+[provider aliases](#another-tenants-cloudflare-account).
 
 ### Stacks
 
@@ -67,13 +80,10 @@ stacks:
 | `adapter` | The tool that runs the stack. This release has [`opentofu`](adapters.md#the-opentofu-adapter), [`ansible.microsoft.ad`](adapters.md#the-ansiblemicrosoftad-adapter) and [`odoo`](adapters.md#the-odoo-adapter). |
 | `path` | Distinct directory of the stack: `infra` or one below it. |
 | `providers` | Optional list of lowercase `namespace/name` login keys. An `opentofu` stack takes its providers from its lockfile, and the list narrows them. An `ansible.microsoft.ad` stack gets only the logins it lists, such as `microsoft/ad`. An `odoo` stack cannot list any. |
-| `odoo_user` | Belongs to the adapter `odoo`, which requires it: the numeric ID of the [Odoo user the stack runs as](#the-odoo-user-of-a-stack). |
-| `tenant` | Optional: the numeric GitHub owner ID, as a string, of [another tenant the stack acts on](#stacks-of-another-tenant). Without it, or with the scope's own `owner_id`, the stack acts on its own tenant. |
-| `runtime_keys` | Optional, belongs to the adapter `odoo`: [lasting API keys for the project's application](#runtime-keys), as a map from a name to the numeric ID of an Odoo user. |
-| `cloudflare` | Optional, belongs to the adapter `opentofu`: the [Cloudflare permissions](#the-cloudflare-permissions-of-a-stack) of the token issued for the stack. |
 
-The first four fields and `tenant` are common to every stack. Any other field
-belongs to one adapter and is refused on a stack of another.
+These are all the fields of a stack. In schemas 1 to 3 an `odoo` stack also has
+[`odoo_user`](#the-odoo-user-of-a-stack), which is required there, and optionally
+[`runtime_keys`](#runtime-keys).
 
 A scope lists 1 to 16 stacks. Only declared directories run: a subdirectory of
 an `opentofu` stack is a module, not a stack, until the scope lists it. See
@@ -92,8 +102,9 @@ only when its [`options.json`](adapters.md#the-odoo-adapter) says so.
 
 ### The Odoo user of a stack
 
-A stack with adapter `odoo` names the Odoo user it runs as by numeric ID. A
-comment can say who that is, but nothing checks the comment:
+Every stack with adapter `odoo` runs as the one Odoo user the tenant has chosen for
+its jobs, [`issuers.odoo.job_user`](broker.md#configuration) in the broker's
+configuration. The scope names no user:
 
 ```yaml
 stacks:
@@ -104,7 +115,6 @@ stacks:
   - id: erp
     adapter: odoo
     path: infra/erp
-    odoo_user: 34  # infra-runner@example.com
 ```
 
 [The `odoo` adapter](adapters.md#the-odoo-adapter) says what the stack's
@@ -115,125 +125,126 @@ directory holds.
   [token broker](broker.md#the-odoo-issuer) for that one job and revoked when the
   job ends. No Odoo login is stored in the repository or in the tenant's
   `config/`.
-- **The signature is the permission.** The broker reads the user from the signed
-  scope at the commit the job runs. Nothing else limits the choice: whoever may
-  sign a scope can name any active Odoo user except the broker's own account,
-  an administrator included.
-- **Value:** a positive whole number in plain decimal, as Odoo shows it in the
-  user's URL. Write it without quotes: a string is refused, and so are forms
-  such as `034` or `0x22`, which YAML reads as another number than a person does.
-- **One database:** an ID is valid for the tenant's one Odoo database. In
-  another database the same number can be someone else.
-- **Changing it** keeps the stack's [recovery journal](adapters.md#the-recovery-journal).
-- **One key per stack:** two `odoo` stacks may name different users, and neither
-  receives the other's key.
+- **Limits** on what a stack may change in Odoo go in the scope's prose, as for any
+  other provider.
+- **One key per stack:** no stack receives another's key.
 - **A preview's key can write.** Preview and apply use the same user, so that a
   saved plan applies under the identity that made it, and Odoo keys have no
-  read-only form. Name a user with no more rights than the stack needs.
+  read-only form.
+
+**In schemas 1 to 3** the stack names the user itself, and a tenant without a
+`job_user` runs it as that one:
+
+```yaml
+    odoo_user: 34  # infra-runner@example.com
+```
+
+Once the tenant sets `job_user`, **every** `odoo` stack of the tenant runs as that
+user, also one whose scope still names another. The value is a positive whole
+number in plain decimal, as Odoo shows it in the user's URL: a string is refused,
+and so are forms such as `034` or `0x22`, which YAML reads as another number than a
+person does. An ID is valid for the tenant's one Odoo database only. Changing the
+user keeps the stack's [recovery journal](adapters.md#the-recovery-journal).
 
 The tenant administrator first sets up
 [Odoo job keys](bootstrap.md#odoo-job-keys), which includes a dedicated
-infra-runner user that stacks can name.
+infra-runner user for this.
 
-### The Cloudflare permissions of a stack
+### The Cloudflare login of a stack
 
-An `opentofu` stack that uses the `cloudflare/cloudflare` provider can declare
-the permissions it needs. Each of its jobs then gets its own short-lived API
-token instead of the tenant's shared login:
+An `opentofu` stack whose lockfile has `cloudflare/cloudflare` needs nothing in the
+scope and nothing in its source: leave `api_token` out of the provider block, and
+the provider reads the login from `CLOUDFLARE_API_TOKEN`. Which login that is, the
+tenant decides [for each phase](bootstrap.md#issued-provider-logins):
 
-```yaml
-stacks:
-  - id: edge
-    adapter: opentofu
-    path: infra/edge
-    cloudflare:
-      preview:
-        account: [Cloudflare Tunnel Read]
-        zone: [Zone Read, DNS Read]
-      apply:
-        account: [Cloudflare Tunnel Write]
-        zone: [Zone Read, DNS Write]
-      zones: ['<zone ID>']
+- **Opted in:** the [token broker](broker.md#the-cloudflare-issuer) creates one token
+  for the job, which every such stack of the job uses, and deletes it when the job
+  ends. In `plans-preview` it can read the tenant's account and all its zones, in
+  `apply` it can also write. The tenant's shared login for that phase is ignored,
+  and a job that gets no token fails.
+- **Not opted in:** the tenant's [shared login](bootstrap.md#4-provider-logins-and-oidc)
+  for that phase, if it has one.
+
+The token covers the whole account, so what limits a consumer is, as for every
+provider, [the scope's prose and the two gates](intent.md#why-the-login-is-not-the-boundary).
+
+An issued token works only from the tenant's
+[`request_ip`](bootstrap.md#runner-addresses). On GitHub-hosted runners the
+caller therefore normally sets `tailscale-exit-node: true`. It cannot manage API
+tokens: a tenant whose stacks manage `cloudflare_account_token` resources
+[keeps a shared login for `apply`](bootstrap.md#cloudflare-job-tokens).
+
+### Another tenant's Cloudflare account
+
+One root can also act on the account of another tenant that the same broker
+serves. Give that tenant a provider alias, fed by a variable named after its
+numeric GitHub owner ID:
+
+```hcl
+variable "cloudflare_api_token_789" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+
+provider "cloudflare" {} # this tenant's account
+
+provider "cloudflare" {
+  alias     = "partner"
+  api_token = var.cloudflare_api_token_789
+}
+
+resource "cloudflare_dns_record" "partner" {
+  provider = cloudflare.partner
+  # ...
+}
 ```
 
-- **What it does:** the [token broker](broker.md#the-cloudflare-issuer) creates one
-  token per stack for `plans-preview` and another for `apply`, and deletes them
-  when the job ends. The provider reads it from `CLOUDFLARE_API_TOKEN`. Leave
-  `api_token` out of the provider block.
-- **`preview` and `apply`** are both required. Each lists
-  [permission groups](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
-  by the exact name Cloudflare's API uses, which ends in `Read` or `Write` where the
-  dashboard says `Edit`. `account` holds groups for the whole account and `zone`
-  groups for zones; each list has 1 to 32 names.
-- **Every `preview` group must end in ` Read`.** A few groups that only read have
-  another name, and a preview cannot have those.
-- **No group that manages API tokens** is accepted, except to read them.
-- **`zones`** is required as soon as either phase lists a `zone` group, and refused
-  otherwise. It holds 1 to 32 zone IDs, or `['*']` for every zone of the
-  account, also those added later.
-- **The signature is the permission.** Nothing else limits the choice, so list the
-  narrowest groups and zones that work. A changed list needs a new signature.
-- **The provider must be used:** the trust gate refuses the field on a stack
-  whose lockfile, or whose `providers` list, leaves out `cloudflare/cloudflare`.
-- **The shared login is ignored** for such a stack, and only for that provider.
-  A stack without `cloudflare` keeps the
-  [tenant's login](bootstrap.md#4-provider-logins-and-oidc).
-- **Addresses:** the token works only from the tenant's
-  [`request_ip`](bootstrap.md#runner-addresses). On GitHub-hosted runners the
-  caller therefore normally sets `tailscale-exit-node: true`.
+The workflow finds the variable in the reviewed source, has the broker issue a
+token in that tenant's account, and passes it to this stack alone.
 
-The tenant administrator first sets up
-[Cloudflare job tokens](bootstrap.md#cloudflare-job-tokens). A job that gets no
-token fails at bootstrap, and [the issuer's refusals](broker.md#the-cloudflare-issuer)
-say why.
+- **The declaration** must be in the stack's own directory, once, with `type`,
+  `ephemeral` and `sensitive` written exactly so. OpenTofu then keeps the value out
+  of saved plans and state. The trust gate refuses anything else, and also a
+  `terraform.tfvars` or `*.auto.tfvars` that mentions the variable. A value in
+  [`project-inputs`](adapters.md#project-exclusive-secret-inputs) fails
+  `plans-preview` before any stack runs, and a plan in which OpenTofu itself does not
+  report the variable as ephemeral and sensitive is discarded. Pass the alias to a
+  module through its `providers`.
+- **The name is reserved** in the root of every `opentofu` stack:
+  `cloudflare_api_token_` and a number means another tenant's login, never an input
+  of the project.
+- **The other tenant endorses the scope,** as below.
+- **The scope's prose covers it.** The scope gate sees which alias each change goes
+  through (`provider_config_key`) and needs the prose to allow the change in that
+  tenant's account. Name the tenant there.
+- **Both phases must be open there:** the other tenant also
+  [opts in](bootstrap.md#issued-provider-logins) to issued Cloudflare logins for each
+  phase. With `preview` alone, a pull request passes and the apply after the merge
+  is refused.
+- **What stays here:** the state, both gates, the reviewers and the addresses the
+  token is limited to are this tenant's.
 
-### Stacks of another tenant
-
-A stack can act on another tenant that the same broker serves, such as an
-organization whose Cloudflare account this repository also manages:
-
-```yaml
-stacks:
-  - id: edge
-    adapter: opentofu
-    path: infra/edge
-    cloudflare: {preview: {zone: [DNS Read]}, apply: {zone: [DNS Write]}, zones: ['<zone ID>']}
-  - id: partner-edge
-    adapter: opentofu
-    path: infra/partner-edge
-    providers: [cloudflare/cloudflare]
-    tenant: '789'  # the partner organization's numeric owner ID
-    cloudflare: {preview: {zone: [DNS Read]}, apply: {zone: [DNS Write]}, zones: ['<zone ID>']}
-```
-
-Put each tenant's resources in a stack of its own: a stack has one token, for
-one account, so it needs no provider alias and no extra variable.
-
-**Both tenants sign the same file.** A signer of this repository's tenant signs
-`infra/scope.md` as always. If that key is also in the other tenant's
-`config/allowed_signers`, one signature is enough. Otherwise a signer of the other
-tenant signs the same bytes, and the result goes beside it under that tenant's
-owner ID:
+A signer of the other tenant signs the scope together with that tenant's owner ID.
+The result goes beside the scope, in the same commit:
 
 ```sh
-cp infra/scope.md /tmp/scope.md
-ssh-keygen -Y sign -f /private/partner-signing-key -n infra-workflows-scope /tmp/scope.md
-cp /tmp/scope.md.sig infra/scope.md.789.sig
+{ printf 'infra-workflows endorsement 789\n'; cat infra/scope.md; } |
+  ssh-keygen -Y sign -f /private/partner-signing-key -n infra-workflows-scope \
+  > infra/scope.md.789.sig
 ```
 
-Any change to `infra/scope.md` needs every signature again, in the same commit.
-The trust gate checks only this tenant's signature; the broker checks the
-other one when `plans-preview` starts, and refuses with `target_signature`.
+It is needed also when one key is in both tenants' `config/allowed_signers`: a
+signature of the scope alone says nothing about another tenant. Any change to
+`infra/scope.md` needs every signature again. The trust gate checks only
+`infra/scope.md.sig`; the broker checks the endorsement when `plans-preview` starts,
+and refuses with `target_signature`.
 
-- **No credential of this tenant is mixed in.** Such a stack needs a login the
-  broker issues, as with `cloudflare`. It cannot use `integrations/github`, a login
-  from this tenant's provider files or `runtime_keys`. When its lockfile has a
-  provider this tenant has a login for, leave that provider out with `providers`.
-- **What stays here:** the stack's state, both gates, the reviewers and the
-  addresses a token is limited to are this tenant's.
-- **Before a tenant signs** for someone else's repository, its administrator reads
-  [what the second signature means](broker.md#stacks-of-another-tenant). It does not
-  expire, and is withdrawn by removing the signer.
+Before a tenant endorses someone else's repository, its administrator reads
+[what that means](broker.md#logins-of-another-tenant). An endorsement does not
+expire, and is withdrawn by removing the signer.
+
+### Prose and reviewers
 
 The prose after the frontmatter may be at most 6144 bytes. The trust gate
 refuses a longer one on PR and push runs, and the report gives its size. Only
@@ -241,8 +252,10 @@ the submitted commit's scope is measured, so a PR can shorten a scope that is
 over the limit on the admitted branch. The frontmatter does not count, but the
 whole file may be at most 16384 bytes.
 
-For automatic fallback, replace the single `reviewer` mapping with an
-ordered list and sign the updated scope.
+A scope of schema 4 names no reviewer, and its runs use the
+[tenant or shared defaults](bootstrap.md#ordered-reviewers). In schemas 1 to 3 a scope
+can choose one with `reviewer`, or an ordered list for automatic fallback with
+`reviewers`:
 
 ```yaml
 reviewers:
@@ -468,8 +481,8 @@ The tenant's default reviewer adapter (`claude` or `codex`), optional model,
 optional consumer allowlist (`allowed`), and optional custom HTTPS endpoints
 with explicit keyless access (`base_url` and `"auth": "none"`, top-level or
 per-adapter under `adapters`) are configured in `<state-repo>`
-`config/settings.json`, not in consumer workflow inputs. Consumers may override
-the reviewer selection and effort via signed `infra/scope.md` frontmatter.
+`config/settings.json`, not in consumer workflow inputs. A signed scope of schemas
+1 to 3 may override the reviewer selection and effort.
 
 On a PR the base branch must match the signed ref, and the run stops after the
 scope gate. A PR plan is never applied. A push to the admitted branch starts a
@@ -556,8 +569,11 @@ the `state` branch at `outputs/<repository-id>/<output>.sops.json`.
 ### Runtime keys
 
 An application that calls Odoo needs a login that outlives the job that deployed
-it. An `odoo` stack can declare one API key per name, for any Odoo user, and
-`apply` delivers it as an [export](#exported-sensitive-outputs) of the same name:
+it. In a scope of schemas 1 to 3, an `odoo` stack can declare one API key per name,
+for any Odoo user, and `apply` delivers it as an
+[export](#exported-sensitive-outputs) of the same name. Schema 4 has no such field:
+a repository that uses runtime keys stays on schema 3 until they have a place of
+their own.
 
 ```yaml
 stacks:
@@ -578,8 +594,8 @@ follows such a key from the declaration to the application.
   be the name of an OpenTofu output, not even of one the same run removes. A
   scope can declare 16 keys.
 - **The user:** the numeric ID follows the rules of
-  [`odoo_user`](#the-odoo-user-of-a-stack), and the signature is the permission
-  here too. The two users need not be the same.
+  [`odoo_user`](#the-odoo-user-of-a-stack). The signature is the permission: a
+  tenant's `job_user` does not change whose key this is.
 - **When a key is minted:** only by `apply`, and only when the export file does
   not exist yet or its recipients changed. The preview lists the key as
   `runtime_keys.<name>` with its user and everyone who can decrypt it, for the
