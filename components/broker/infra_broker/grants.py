@@ -13,11 +13,17 @@ import tempfile
 import yaml
 
 from .issuers import ISSUERS
+from .legacy_scope import valid_legacy_fields
 from .transport import Denied
 
 NAMESPACE = "infra-workflows-scope"
-FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
-OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers", "grants", "stacks"}
+# Schema 4 is closed: these fields and those of a stack below, whatever provider or adapter a stack uses.
+FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref"}
+OPTIONAL_FIELDS = {"stacks", "exports", "grants"}
+# What schemas 1 to 3 have besides. Signed scopes still carry these until every repository has moved.
+LEGACY_SCHEMAS = {1, 2, 3}
+LEGACY_FIELDS = {"environment", "infrastructure_path"}
+LEGACY_OPTIONAL_FIELDS = {"reviewer", "reviewers"}
 IDENTITY = {"repository", "repository_id", "owner_id"}
 ID = re.compile(r"[1-9][0-9]{0,19}")
 # Bytes, not text: ssh-keygen treats fewer characters as whitespace than Python does.
@@ -31,17 +37,16 @@ REVIEWER_ADAPTERS = {"claude", "codex"}
 MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 REVIEWER_PREFERENCE = re.compile(r"(claude|codex)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(low|medium|high)")
 # Which infrastructure stacks the repository declares. The broker only holds the document to the
-# workflow's rules; whether a stack's adapter exists is the workflow's to decide. A field beyond the
-# common ones belongs to the adapter's issuer module, and without one it is refused.
+# workflow's rules; whether a stack's adapter exists is the workflow's to decide.
 STACK_FIELDS = {"id", "adapter", "path"}
-OPTIONAL_STACK_FIELDS = {"providers", "tenant"}
+OPTIONAL_STACK_FIELDS = {"providers"}
 STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
 RUNTIME_KEY_LIMIT = 16
-# The provider whose login is a token for the calling repository, never for another tenant.
-CALLER_PROVIDER = "integrations/github"
+# The adapter whose stacks get logins by provider.
+PROVIDER_ADAPTER = "opentofu"
 
 GRANT_FIELDS = {
     "caller_owner_id",
@@ -115,6 +120,20 @@ def signers(data):
 def signed(raw, signature, allowed_signers):
     """Require an admitted signer's signature over exactly `raw`, before anything parses it."""
     need(isinstance(raw, bytes) and 0 < len(raw) <= 16384, "scope")
+    authenticate(raw, signature, allowed_signers)
+
+
+def endorsed(raw, signature, allowed_signers, owner_id):
+    """Require an admitted signer's signature over the scope `raw` as an endorsement by the tenant `owner_id`.
+
+    No field of a scope names another tenant, so what is signed does. A scope's own signature, or an
+    endorsement by someone else, is therefore never one, also when both tenants admit the same key.
+    """
+    need(isinstance(raw, bytes) and 0 < len(raw) <= 16384, "scope")
+    authenticate(f"infra-workflows endorsement {owner_id}\n".encode() + raw, signature, allowed_signers)
+
+
+def authenticate(message, signature, allowed_signers):
     need(isinstance(signature, bytes) and 0 < len(signature) <= 16384, "signature")
     with tempfile.TemporaryDirectory(prefix="infra-scope-") as area:
         admitted, detached = Path(area) / "allowed_signers", Path(area) / "scope.sig"
@@ -133,7 +152,7 @@ def signed(raw, signature, allowed_signers):
                 subprocess.run(
                     ["ssh-keygen", "-Y", "verify", "-f", str(admitted), "-I", principal]
                     + ["-n", NAMESPACE, "-s", str(detached)],
-                    input=raw,
+                    input=message,
                     capture_output=True,
                     timeout=15,
                 ).returncode
@@ -188,21 +207,7 @@ def valid_grant(grant):
     )
 
 
-def own_fields(stack):
-    """The fields that belong to the stack's issuer, not to every stack."""
-    return {name: value for name, value in stack.items() if name not in STACK_FIELDS | OPTIONAL_STACK_FIELDS}
-
-
-def issuer(stack):
-    """The name of the one issuer that serves a stack: its adapter's, or the one whose field it declares."""
-    for name, module in ISSUERS.items():
-        adapter, field = getattr(module, "ADAPTER", name), getattr(module, "FIELD", None)
-        if stack["adapter"] == adapter and (field is None or field in stack):
-            return name
-    return None
-
-
-def valid_stack(stack):
+def valid_stack(stack, legacy):
     if not (
         isinstance(stack, dict)
         and STACK_FIELDS <= set(stack)
@@ -211,26 +216,17 @@ def valid_stack(stack):
             for name, pattern in (("id", STACK_ID), ("adapter", STACK_ADAPTER), ("path", STACK_PATH))
         )
         and ("providers" not in stack or strings(stack["providers"], PROVIDER_KEY.fullmatch))
-        and ("tenant" not in stack or (isinstance(stack["tenant"], str) and bool(ID.fullmatch(stack["tenant"]))))
     ):
         return False
-    name, own = issuer(stack), own_fields(stack)
-    return ISSUERS[name].valid_fields(own) if name else not own
+    other = {name: value for name, value in stack.items() if name not in STACK_FIELDS | OPTIONAL_STACK_FIELDS}
+    return valid_legacy_fields(stack["adapter"], other) if legacy else not other
 
 
-def valid_foreign(stack):
-    """A stack of another tenant runs on that tenant's issued login alone, beside no credential of the caller's."""
-    return (
-        issuer(stack) is not None and "runtime_keys" not in stack and CALLER_PROVIDER not in stack.get("providers", [])
-    )
-
-
-def valid_stacks(stacks, owner_id):
+def valid_stacks(stacks, legacy):
     return (
         isinstance(stacks, list)
         and 1 <= len(stacks) <= 16
-        and all(valid_stack(stack) for stack in stacks)
-        and all(stack.get("tenant", owner_id) == owner_id or valid_foreign(stack) for stack in stacks)
+        and all(valid_stack(stack, legacy) for stack in stacks)
         and all(len({stack[name] for stack in stacks}) == len(stacks) for name in ("id", "path"))
     )
 
@@ -281,13 +277,12 @@ def frontmatter(raw):
 def document(raw, expected):
     """The frontmatter of a scope document the workflow would accept for `expected`."""
     header, prose = frontmatter(raw)
-    need(
-        isinstance(header.get("schema_version"), int)
-        and type(header["schema_version"]) is not bool
-        and header["schema_version"] in {1, 2, 3}
-        and FIELDS <= set(header) <= FIELDS | OPTIONAL_FIELDS,
-        "scope",
-    )
+    version = header.get("schema_version")
+    need(isinstance(version, int) and type(version) is not bool and version in LEGACY_SCHEMAS | {4}, "scope")
+    legacy = version in LEGACY_SCHEMAS
+    required = FIELDS | LEGACY_FIELDS if legacy else FIELDS
+    optional = OPTIONAL_FIELDS | LEGACY_OPTIONAL_FIELDS if legacy else OPTIONAL_FIELDS
+    need(required <= set(header) <= required | optional, "scope")
     need(
         IDENTITY <= set(expected) <= IDENTITY | {"ref"}
         and all(isinstance(value, str) and value and value == header.get(name) for name, value in expected.items()),
@@ -302,10 +297,10 @@ def document(raw, expected):
         and bool(re.fullmatch(r"refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*", ref))
         and all(part not in {"", ".", ".."} for part in ref.split("/"))
         and not ref.endswith(".lock")
-        and isinstance(header["environment"], str)
-        and header["infrastructure_path"] == "infra"
+        and isinstance(header.get("environment", ""), str)
+        and header.get("infrastructure_path", "infra") == "infra"
         and ("exports" not in header or valid_exports(header["exports"]))
-        and ("stacks" not in header or valid_stacks(header["stacks"], header["owner_id"]))
+        and ("stacks" not in header or valid_stacks(header["stacks"], legacy))
         and valid_runtime_keys(header)
         and ("reviewer" not in header or valid_reviewer(header["reviewer"]))
         and ("reviewers" not in header or "reviewer" not in header)
@@ -319,10 +314,6 @@ def document(raw, expected):
         or (isinstance(declared, list) and 1 <= len(declared) <= 32 and all(valid_grant(grant) for grant in declared)),
         "invalid_grants",
     )
-    for stack in header.get("stacks", []):
-        # From here on, a stack that names a tenant names another one.
-        if stack.get("tenant") == header["owner_id"]:
-            del stack["tenant"]
     return header
 
 
@@ -334,13 +325,21 @@ def scope(files, allowed_signers, expected):
 
 
 def issuable(header):
-    """The own fields of each stack an issuer serves, by tenant, None for the caller's own, issuer and stack ID."""
-    stacks: dict[tuple[str | None, str], dict] = {}
+    """The stacks whose adapter an issuer serves, by that adapter."""
+    stacks: dict[str, list] = {}
     for stack in header.get("stacks", []):
-        if name := issuer(stack):
-            stacks.setdefault((stack.get("tenant"), name), {})[stack["id"]] = own_fields(stack)
+        if hasattr(ISSUERS.get(stack["adapter"]), "issue"):
+            stacks.setdefault(stack["adapter"], []).append(stack)
     need(stacks, "scope")
     return stacks
+
+
+def can_use(header, provider):
+    """Whether a stack of this scope may log in to `provider`; only its source says whether it does."""
+    return any(
+        stack["adapter"] == PROVIDER_ADAPTER and provider in stack.get("providers", [provider])
+        for stack in header.get("stacks", [])
+    )
 
 
 def runtime_users(header):

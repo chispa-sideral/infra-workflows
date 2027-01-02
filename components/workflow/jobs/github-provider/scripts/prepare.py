@@ -14,7 +14,7 @@ from infra_workflow import broker_client, runtime
 from infra_workflow.config import load_config
 from infra_workflow.contracts import require
 from infra_workflow.git_state import GitState
-from infra_workflow.issued import issuer
+from infra_workflow.issued import STACKS, expected
 from infra_workflow.job import guarded, output, pinned_config_commit
 from infra_workflow.providers import GITHUB_PROVIDER, names_one_repository
 
@@ -24,13 +24,10 @@ def reviewed_stacks():
     return json.loads(os.environ["INFRA_STACKS"]) if os.environ.get("INFRA_ALLOW_PROVIDER") == "true" else []
 
 
-def issuers(stacks):
-    """The issuer of each stack whose login the broker issues, by stack ID, as `/v1/revoke` names it."""
-    return {
-        stack["id"]: f"{stack['tenant']}/{name}" if "tenant" in stack else name
-        for stack in stacks
-        if (name := issuer(stack))
-    }
+def reviewed_logins():
+    """The provider logins the trust gate found this job needs issued, in a job that may hold them."""
+    allowed = os.environ.get("INFRA_ALLOW_PROVIDER") == "true"
+    return json.loads(os.environ.get("INFRA_LOGINS") or "[]") if allowed else []
 
 
 def prepare_bootstrap():
@@ -38,19 +35,21 @@ def prepare_bootstrap():
 
     The values go to this step's outputs only, never to `GITHUB_ENV`, so only the steps the
     workflow names receive them. The broker decides access from the job's verified identity;
-    the two hints only say that a stack the trust gate reviewed would use a provider token or a
-    login the broker issues. `issue` is left out when unused: an older broker refuses the field.
+    the hints only say that the stacks the trust gate reviewed would use a provider token or a login
+    the broker issues. `issue` and `logins` are left out when unused: an older broker refuses the field.
     """
     env = os.environ
     location = broker_client.managed(env.get("INFRA_BROKER", ""), env.get("INFRA_WORKFLOW_REF", ""))
-    stacks = reviewed_stacks()
-    expected = issuers(stacks)
+    stacks, logins = reviewed_stacks(), reviewed_logins()
+    awaited = expected(stacks, logins)
     body = {"github_provider": any(GITHUB_PROVIDER in stack["providers"] for stack in stacks)}
-    grant = broker_client.call("/v1/bootstrap", location, env, body | ({"issue": True} if expected else {}))
+    body |= {"issue": True} if any(stack["adapter"] in STACKS for stack in stacks) else {}
+    body |= {"logins": logins} if logins else {}
+    grant = broker_client.call("/v1/bootstrap", location, env, body)
     issued = grant.get("issued", {})
     # The broker reads the signed scope itself; this holds what it issued to the reviewed commit and stacks.
     require(
-        issued.keys() == expected.keys() and (not expected or grant.get("source_sha") == env["INFRA_SOURCE_SHA"]),
+        issued.keys() == awaited.keys() and (not awaited or grant.get("source_sha") == env["INFRA_SOURCE_SHA"]),
         "the broker issued logins for another commit or other stacks than the reviewed ones; re-run all jobs",
     )
     handed = {name: grant[name] for name in ("state_repository", "config_commit", "config_age_key")}
@@ -109,7 +108,7 @@ def prepare_tailscale():
 def revoke_tokens():
     """Last step of a job: end the installation tokens it was handed, and what the broker issued for its stacks.
 
-    The broker is asked whenever a reviewed stack has an issued login, also when this job received
+    The broker is asked whenever the reviewed stacks have an issued login, also when this job received
     none: a bootstrap that failed or was cancelled may still have left one behind. Without a
     bootstrap that succeeded, only the broker knows whether it got as far as another tenant; it
     fails the request itself when it cannot end what it recorded there.
@@ -118,7 +117,7 @@ def revoke_tokens():
     for name in ("INFRA_STATE_TOKEN", "INFRA_GITHUB_PROVIDER_TOKEN"):
         if os.environ.get(name):
             broker_client.revoke(os.environ[name])
-    names = set(issuers(reviewed_stacks()).values())
+    names = set(expected(reviewed_stacks(), reviewed_logins()).values())
     if names:
         location = broker_client.managed(os.environ.get("INFRA_BROKER", ""), os.environ.get("INFRA_WORKFLOW_REF", ""))
         broker_client.revoke_issued(location, os.environ, {n for n in names if bootstrapped or "/" not in n})

@@ -1,6 +1,7 @@
-"""Cloudflare API tokens: one per stack and job, limited to the signed permissions and the caller's addresses.
+"""Cloudflare API tokens: one per job, for the tenant's whole account and the caller's addresses.
 
-They are account-owned tokens of the tenant's one account. Their names say which job they belong to.
+They are account-owned tokens of the tenant's one account: they read in a preview and write in an apply.
+Their names say which job they belong to.
 """
 
 from datetime import UTC, datetime
@@ -10,8 +11,8 @@ import time
 
 from ..transport import Denied, fetch, json_object
 
-# It serves the stacks of this adapter that declare this field.
-ADAPTER, FIELD = "opentofu", "cloudflare"
+# The OpenTofu provider whose login this is.
+PROVIDER = "cloudflare/cloudflare"
 
 ACCOUNTS = "https://api.cloudflare.com/client/v4/accounts/"
 IDENTIFIER = re.compile(r"[0-9a-f]{32}")
@@ -20,7 +21,7 @@ SECRET = re.compile(r"[\x21-\x7e]{16,512}")
 GROUP_NAME = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?")
 # The resource each level of a phase names, as Cloudflare spells it in a permission group's `scopes`.
 LEVELS = {"account": "com.cloudflare.api.account", "zone": "com.cloudflare.api.account.zone"}
-LIST_LIMIT = 32
+LIST_LIMIT = 256
 
 PREFIX = "infra-workflows job "
 JOB_NAME = re.compile(re.escape(PREFIX) + r"[1-9][0-9]{0,19} [a-z0-9-]{1,32}")
@@ -42,45 +43,53 @@ def distinct(value, valid):
     )
 
 
-def valid_group(name):
-    """Any group but one that manages API tokens: with that, a job could mint itself a lasting one."""
-    return bool(GROUP_NAME.fullmatch(name)) and (name.endswith(" Read") or "api token" not in name.lower())
+def manages_tokens(name):
+    """Whether a group can manage API tokens: with that, a job could mint itself a lasting one.
+
+    Cloudflare refuses such a group to a token that another token creates.
+    """
+    return "api token" in name.lower() and not reads(name)
 
 
-def valid_phase(groups, valid):
+def reads(name):
+    return name.endswith(" Read")
+
+
+def valid_phase(groups, phase):
+    """Group names by level, in place of the phase's default; a preview's are read-only."""
     return (
         isinstance(groups, dict)
         and bool(groups)
         and groups.keys() <= LEVELS.keys()
-        and all(distinct(names, valid) for names in groups.values())
+        and all(distinct(names, GROUP_NAME.fullmatch) for names in groups.values())
+        and all(allowed(name, phase) for names in groups.values() for name in names)
     )
 
 
-def valid_fields(fields):
-    """The permission groups of each phase by level, a preview's read-only, and the zones of zone groups."""
-    own = fields.get(FIELD)
+def allowed(name, phase):
+    return reads(name) if phase == "preview" else not manages_tokens(name)
+
+
+def valid_permissions(permissions):
     return (
-        set(fields) == {FIELD}
-        and isinstance(own, dict)
-        and {"preview", "apply"} <= set(own) <= {"preview", "apply", "zones"}
-        and valid_phase(own["preview"], lambda name: valid_group(name) and name.endswith(" Read"))
-        and valid_phase(own["apply"], valid_group)
-        # Named whenever they matter and only then: no default could reach every zone.
-        and ("zones" in own) == ("zone" in own["preview"] or "zone" in own["apply"])
-        and ("zones" not in own or own["zones"] == ["*"] or distinct(own["zones"], IDENTIFIER.fullmatch))
+        isinstance(permissions, dict)
+        and bool(permissions)
+        and permissions.keys() <= {"preview", "apply"}
+        and all(valid_phase(groups, phase) for phase, groups in permissions.items())
     )
 
 
 def valid_settings(settings):
     ttl, prune = settings.get("ttl_minutes", 50), settings.get("prune_expired", "own")
     return (
-        {"account_id"} <= set(settings) <= {"account_id", "ttl_minutes", "prune_expired"}
+        {"account_id"} <= set(settings) <= {"account_id", "ttl_minutes", "prune_expired", "permissions"}
         and isinstance(settings["account_id"], str)
         and bool(IDENTIFIER.fullmatch(settings["account_id"]))
         # At least as long as the longest managed job.
         and type(ttl) is int
         and 45 <= ttl <= 60
         and (type(prune) is bool or (isinstance(prune, str) and prune in PRUNE_MODES))
+        and ("permissions" not in settings or valid_permissions(settings["permissions"]))
     )
 
 
@@ -89,25 +98,20 @@ def need(condition, category="cloudflare", status=502):
         raise Denied(status, category)
 
 
-def issue(settings, secret, job, stacks, *, write, request_ip):
+def issue_login(settings, secret, job, *, write, request_ip):
     # Without addresses a token would work from anywhere.
     need(request_ip, "request_ip", 403)
-    account = Account(settings, secret)
-    groups = account.pages("tokens/permission_groups")
+    account, phase = Account(settings, secret), "apply" if write else "preview"
     expires = int(time.time()) + settings.get("ttl_minutes", 50) * 60
-    # Every stack's request is complete before the first token exists.
-    requests = [
-        {
-            "name": f"{PREFIX}{job} {stack['id']}",
-            "policies": policies(settings["account_id"], stack[FIELD], "apply" if write else "preview", groups),
-            "expires_on": datetime.fromtimestamp(expires, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "condition": {"request.ip": {"in": list(request_ip)}},
-        }
-        for stack in stacks
-    ]
+    request = {
+        "name": f"{PREFIX}{job} {phase}",
+        "policies": policies(settings, phase, account.pages("tokens/permission_groups")),
+        "expires_on": datetime.fromtimestamp(expires, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "condition": {"request.ip": {"in": list(request_ip)}},
+    }
     created = []
     try:
-        return [{"api_token": account.create(request, expires, created)} for request in requests]
+        return {"api_token": account.create(request, expires, created)}
     except Exception:
         # Also a token whose answer was lost or refused. What this cannot remove expires soon.
         for clean in (lambda: account.delete(created), lambda: account.delete(account.issued_to(job))):
@@ -158,36 +162,46 @@ def networks(addresses):
         return None
 
 
-def policies(account_id, own, phase, groups):
+def policies(settings, phase, groups):
     """One policy per level, because an account and its zones are different resources."""
-    zones = own.get("zones")
-    resources = {
-        "account": {f"{LEVELS['account']}.{account_id}": "*"},
-        "zone": (
-            {f"{LEVELS['account']}.{account_id}": {LEVELS["zone"] + ".*": "*"}}
-            if zones == ["*"]
-            else {f"{LEVELS['zone']}.{zone}": "*" for zone in zones or []}
-        ),
+    account = f"{LEVELS['account']}.{settings['account_id']}"
+    # Every zone of the account. Cloudflare checks a token for one zone against the minter's own permissions.
+    resources = {"account": {account: "*"}, "zone": {account: {LEVELS["zone"] + ".*": "*"}}}
+    named = settings.get("permissions", {}).get(phase)
+    selected = {
+        level: every_group(groups, level, phase)
+        if named is None
+        else [group_id(groups, level, name) for name in named.get(level, [])]
+        for level in LEVELS
     }
+    need(any(selected.values()), "cloudflare_permission", 403)
     return [
-        {
-            "effect": "allow",
-            "resources": resources[level],
-            "permission_groups": [{"id": group_id(groups, level, name)} for name in names],
-        }
-        for level, names in own[phase].items()
+        {"effect": "allow", "resources": resources[level], "permission_groups": [{"id": group} for group in found]}
+        for level, found in selected.items()
+        if found
     ]
+
+
+def selectable(groups, level):
+    """The groups of this level that Cloudflare lets the minter grant."""
+    return [
+        group
+        for group in groups
+        if isinstance(group.get("scopes"), list)
+        and LEVELS[level] in group["scopes"]
+        and group.get("is_selectable", True) is True
+    ]
+
+
+def every_group(groups, level, phase):
+    return [group["id"] for group in selectable(groups, level) if allowed(group["name"], phase)]
 
 
 def group_id(groups, level, name):
     """The one selectable group of this name at this level; the same name can exist at both."""
-    found = [
-        group
-        for group in groups
-        if group.get("name") == name and isinstance(group.get("scopes"), list) and LEVELS[level] in group["scopes"]
-    ]
-    need(len(found) == 1 and found[0].get("is_selectable", True) is True, "cloudflare_permission", 403)
-    return found[0]["id"]
+    found = [group["id"] for group in selectable(groups, level) if group["name"] == name]
+    need(len(found) == 1, "cloudflare_permission", 403)
+    return found[0]
 
 
 def restricted(token, request, expires):

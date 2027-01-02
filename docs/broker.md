@@ -32,23 +32,24 @@ issuer module knows one target system and nothing about jobs beyond an ID.
 
 | The core owns | An issuer module owns |
 | --- | --- |
-| Job identity, tenant admission and the one-time lease | Its own stack fields in the signed scope |
+| Job identity, tenant admission and the one-time lease | Nothing in the signed scope |
 | State tokens, age identities and GitHub App tokens | Its tenant settings |
-| Verifying the signed scope at the job's commit, for [every tenant it names](#stacks-of-another-tenant) | Issuing and revoking through its target's API |
-| Unwrapping secrets, calling issuers and returning credentials per stack | |
+| Verifying the signed scope at the job's commit, and [other tenants' endorsements](#logins-of-another-tenant) of it | Issuing and revoking through its target's API |
+| Each tenant's opt-in, unwrapping secrets, calling issuers and returning credentials | |
 | Who may ask for a [runtime key](#runtime-keys), once per job | Minting a runtime key that its own revocation and cleanup leave alone |
 
-A module receives its own settings and unwrapped secret, the job execution ID,
-its stacks' IDs and own fields, whether the job may write (`apply` only) and the
-[addresses](bootstrap.md#runner-addresses) the calling tenant's jobs come from;
-or the users of the runtime keys to mint. It receives no token, repository name, state
-identity or other stack. The common stack fields (`id`, `adapter`, `path`,
-`providers`, `tenant`) are the core's; any other field must be claimed by the
-one module that serves the stack, or the whole scope is refused.
+A module receives its own settings and unwrapped secret and the job execution ID,
+and by its kind:
 
-A module serves either every stack of one adapter, as Odoo's does, or the stacks
-of an adapter that declare its field, as Cloudflare's does for `opentofu` stacks
-with `cloudflare`.
+- **For the stacks of one adapter,** as Odoo's: those stacks, as the scope has them.
+- **For the login of one OpenTofu provider,** as Cloudflare's: whether the job may
+  write (`apply` only) and the [addresses](bootstrap.md#runner-addresses) the calling
+  tenant's jobs come from. Its one login serves every stack of the job.
+
+For a runtime key it receives the users to mint for. It receives no token, repository
+name or state identity. No module adds a field to the signed scope, which is
+[closed](intent.md#the-signed-scope-is-closed): what an issuer needs to know is in its
+tenant settings.
 
 The broker never runs consumer code or adapters, reviews or approves changes,
 stores a credential it issued, or acts as a general secret store.
@@ -62,25 +63,24 @@ login stays in the tenant's `providers-*.sops.json`.
 
 1. Write one module in
    [`infra_broker/issuers/`](../components/broker/infra_broker/issuers/__init__.py)
-   with the functions its package describes: `valid_fields`,
-   `valid_settings`, `issue`, `revoke` and, when its fields include
-   `runtime_keys`, `issue_runtime`. `revoke` must be repeatable and must
+   with the functions its package describes: `valid_settings`, `revoke`, and
+   either `issue` for the stacks of an adapter or `issue_login` and `PROVIDER`
+   for the login of a provider. `revoke` must be repeatable and must
    find everything issued to a job from the job execution ID alone, because the
    broker remembers nothing it issued. Each secret value that `issue` returns has
    at least 8 characters, surrounding spaces not counted, and a name that
    contains `key`, `token`, `password`, `secret` or `private` and does not end in
    `_id`, because the workflow masks only such values in the job log.
-2. Register it in `ISSUERS` under the adapter it serves, or under its own name
-   with `ADAPTER` and `FIELD` naming the stacks it serves.
-3. Give the workflow the same field rule and the variables the tool reads,
-   registered in
-   [`issued.py`](../components/workflow/infra_workflow/issued.py). A module there
-   that issues one provider's login names it in `PROVIDER`.
-4. Add the module's own tests, cases for its fields in the contract suite's
-   scope corpus, and a section like [the Odoo issuer](#the-odoo-issuer) here.
+2. Register it in `ISSUERS`, under the adapter it serves or, for a provider's
+   login, under its own name.
+3. Give the workflow the variables the tool reads, registered in
+   [`issued.py`](../components/workflow/infra_workflow/issued.py).
+4. Add the module's own tests and a section like
+   [the Odoo issuer](#the-odoo-issuer) here.
 
 A test fails when a core file names a registered issuer or imports anything but
-the registry.
+the registry. The one exception is `legacy_scope.py`, which holds the fields that
+schemas 1 to 3 have for `odoo` stacks and goes with those schemas.
 
 **Isolation.** Modules run in the broker's process, so this is a boundary in the
 code and not a security boundary: a module's code could read what the core can.
@@ -102,10 +102,10 @@ against GitHub's published keys, issuer, the broker's own audience, and the
 
 | Endpoint | Caller | Also required | Returns |
 | --- | --- | --- | --- |
-| `POST /v1/bootstrap` | A job of `infra.yml` | `job_workflow_ref` exactly the configured `workflow_ref`; `runner_environment` `github-hosted` unless the tenant opts in to self-hosted runners; `event_name` `push`, `workflow_dispatch`, `schedule` or `pull_request`; no environment, `machines-planner` or `machines-executor`; an unused `check_run_id` | `state_repository`, `config_commit`, `state_token`, `config_age_key`, and for the planner and executor `state_age_key`; [issued credentials](#issued-credentials) per stack when asked |
+| `POST /v1/bootstrap` | A job of `infra.yml` | `job_workflow_ref` exactly the configured `workflow_ref`; `runner_environment` `github-hosted` unless the tenant opts in to self-hosted runners; `event_name` `push`, `workflow_dispatch`, `schedule` or `pull_request`; no environment, `machines-planner` or `machines-executor`; an unused `check_run_id` | `state_repository`, `config_commit`, `state_token`, `config_age_key`, and for the planner and executor `state_age_key`; [issued credentials](#issued-credentials) when asked |
 | `POST /v1/state-reader` | [`read-state`](../.github/actions/read-state/action.yml) in a consumer's own job | The job is not one of `infra.yml` | `state_repository` and a `state_token` with `contents: read`; no age identity |
 | `POST /v1/github-token` | [`github-token`](../.github/actions/github-token/action.yml) in a consumer's own job | The job is not one of `infra.yml`; the target repository's signed scope [grants](#tokens-for-another-repository) this job the requested permissions | `token`, an installation token for the one target repository with exactly the requested permissions |
-| `POST /v1/revoke` | The cleanup step of `plans-preview` and `apply` | Everything `/v1/bootstrap` requires of the job except an unused `check_run_id`, and environment `machines-planner` or `machines-executor`; it may be called again | `revoked`, the issuers that ended what they had [issued](#issued-credentials) to this job execution, those of [another tenant](#stacks-of-another-tenant) as `<owner_id>/<issuer>` |
+| `POST /v1/revoke` | The cleanup step of `plans-preview` and `apply` | Everything `/v1/bootstrap` requires of the job except an unused `check_run_id`, and environment `machines-planner` or `machines-executor`; it may be called again | `revoked`, the issuers that ended what they had [issued](#issued-credentials) to this job execution, those of [another tenant](#logins-of-another-tenant) as `<owner_id>/<issuer>` |
 | `POST /v1/runtime-keys` | `apply`, before it runs a stack | Everything `/v1/bootstrap` requires of the job, environment `machines-executor`, and the first such request of this `check_run_id` | `runtime_keys`, a [lasting key](#runtime-keys) for each name asked for |
 
 `/v1/bootstrap`, `/v1/runtime-keys` and `/v1/state-reader` release nothing unless the tenant's
@@ -121,12 +121,18 @@ What `/v1/bootstrap` releases depends on the job's verified environment:
 | `plans-preview` (`machines-planner`) | `contents: read` | yes | yes | read, when asked |
 | `apply` (`machines-executor`, never a pull request) | `contents: write` | yes | yes | write, when asked |
 
-The request body holds at most `"github_provider": true|false` and
-`"issue": true|false`, and nothing else. The first says the job's reviewed
-lockfile uses `integrations/github`, the second that an
-[issuer](#responsibilities-and-boundaries) serves a reviewed stack; the workflow leaves `issue`
-out otherwise, so jobs without such a stack also work with an older broker.
-Neither can widen anything. The GitHub provider token is for
+The request body holds at most these fields, all about the job's reviewed source:
+
+- `"github_provider": true|false`: a stack uses `integrations/github`.
+- `"issue": true|false`: an [issuer](#responsibilities-and-boundaries) serves the
+  adapter of a stack.
+- `"logins": [...]`: the providers whose login the stacks need issued, as
+  `<namespace>/<name>` for the calling tenant and `<owner_id>/<namespace>/<name>` for
+  [another one](#logins-of-another-tenant).
+
+The workflow leaves the last two out when it needs neither, so such jobs also work
+with an older broker. None can widen anything: a login that the tenant did not opt
+in to for the job's phase is refused. The GitHub provider token is for
 the calling repository alone, never for the state repository, and carries
 `Secrets`, `Environments` and `Administration`, plus the
 [optional permissions](bootstrap.md#github-provider-optional-permissions) the
@@ -141,7 +147,7 @@ anywhere, gets `409`. A lease is never released, so a bootstrap that fails
 after taking it needs the workflow run re-run. Two more objects can stand beside
 it, each created once in the same way: `<check_run_id>-runtime-keys` for
 [runtime keys](#runtime-keys), and `<check_run_id>-tenants`, which records the
-[other tenants](#stacks-of-another-tenant) where the job may hold a credential.
+[other tenants](#logins-of-another-tenant) where the job may hold a credential.
 
 ### Health check
 
@@ -291,10 +297,11 @@ within the hour.
 
 ## Issued credentials
 
-A stack that an [issuer](#responsibilities-and-boundaries) serves gets a
-login that exists for one job. `plans-preview` and `apply` each receive their
-own, one per stack, and the job's cleanup step has them revoked. The permanent
-login that issues them never leaves the broker.
+An [issuer](#responsibilities-and-boundaries) gives a job logins that exist for that
+job alone: one for each stack of the adapter it serves, or one for all stacks that
+use its provider. `plans-preview` and `apply` each receive their own, and the job's
+cleanup step has them revoked. The permanent login that issues them never leaves the
+broker.
 
 **Issue.** This happens inside `/v1/bootstrap`, so it takes the same one-time
 lease, and code that runs later in the job cannot obtain more. The broker:
@@ -309,24 +316,30 @@ lease, and code that runs later in the job cannot obtain more. The broker:
    applies the workflow's rules for a scope document. `repository`,
    `repository_id`, `owner_id` and `ref` must be the job's own; for a
    `pull_request`, `ref` is the base branch.
-4. For each other tenant a stack names, verifies
-   [that tenant's signature](#stacks-of-another-tenant) over the same scope.
-5. Unwraps the secret of every issuer involved, and only then hands each one the
-   own fields of its stacks in that scope. The request itself names no stack,
-   user, host, tenant or commit.
+4. For each provider login asked for, requires:
+   - a signed `opentofu` stack that may use the provider: one without a `providers`
+     list, or with the provider in it. Whether the lockfile has it, only the
+     reviewed source says, which the broker does not read;
+   - the provider in [`issued_logins`](bootstrap.md#issued-provider-logins) of the
+     tenant's `config/settings.json`, for the phase that the verified environment
+     proves. For another tenant that is the other tenant's file, and the scope needs
+     [its endorsement](#logins-of-another-tenant).
+5. Unwraps the secret of every issuer involved, and only then asks the first one. The
+   request names no stack, user, host, phase, permission or commit.
 
-The answer gains `issued`, an object of credentials per stack ID, and
-`source_sha`, the commit it read. The workflow refuses an answer for another
-commit or other stacks than the reviewed ones. If any stack's credentials cannot
-be issued, the whole bootstrap fails, and the broker revokes what it had already
-issued to the job, as a best effort.
+The answer gains `issued`, an object of credentials by stack ID or by the login's
+name as it was asked for, and `source_sha`, the commit it read. The workflow refuses
+an answer for another commit, or with other names than the reviewed source needs. If
+any credential cannot be issued, the whole bootstrap fails, and the broker revokes
+what it had already issued to the job, as a best effort. The workflow never falls
+back to a shared login.
 
 **Revoke.** The job's last step calls `/v1/revoke` with the body `{}`. Every
 issuer of the tenant is asked to end what it issued to the verified
 `check_run_id`, and so is each issuer of another tenant that the bootstrap
 recorded. A job can therefore end only its own credentials, and one issuer's
-failure does not keep another from being asked. The step runs whenever an issuer
-serves a reviewed stack, also after a failed or cancelled bootstrap,
+failure does not keep another from being asked. The step runs whenever the reviewed
+stacks need something issued, also after a failed or cancelled bootstrap,
 because the broker may have issued something whose answer never arrived. The
 step fails, with an error in the job log, unless every issuer the stacks need
 answered. That does not change the job's result, so it raises no failure
@@ -337,68 +350,81 @@ and finishes issuing after the cleanup leaves credentials behind until they
 expire.
 
 **Refusals.** Besides the categories of any bootstrap: `issuer_settings` means
-the tenant has no settings for a stack's issuer, `provider` that it has no Org
+the tenant has no settings for an issuer the job needs, or not all of them,
+`issued_logins` that the tenant did not opt in to this provider for this phase,
+`provider` that it has no Org
 Provider App, `scope`, `context`, `signature` and `invalid_grants` that the
-signed scope is not one this job can use, `settings` that the tenant's
+signed scope is not one this job can use, `settings` that a tenant's
 `config/settings.json` is malformed, and `key` that the wrapped secret is
-not for this tenant, issuer or target. [Another tenant](#stacks-of-another-tenant)
+not for this tenant, issuer or target. [Another tenant](#logins-of-another-tenant)
 and each issuer add their own.
 
-### Stacks of another tenant
+### Logins of another tenant
 
-A stack can [name another tenant](usage.md#stacks-of-another-tenant) of the same
-broker and then runs on a credential of that tenant's issuer, for example a
-token for its Cloudflare account. Both tenants have to sign the scope.
+A job can also receive a provider login of another tenant of the same broker, for
+example a token for its Cloudflare account, when its root
+[declares a variable for it](usage.md#another-tenants-cloudflare-account). That tenant
+has to endorse the scope and to have opted in itself.
 
 The calling tenant stays responsible for the run: its signers, gates, state,
 repository and `request_ip` apply. The other tenant contributes its issuer
-alone. For each tenant a scope names, the broker:
+alone. For each such tenant, the broker:
 
 1. Takes the entry under that bare owner ID in its configuration. An
    `OWNER_ID/REPOSITORY_ID` entry never serves here.
-2. Reads `config/allowed_signers` on the protected `main` of that tenant's state
-   repository, with that tenant's State App.
-3. Requires a signature of one of those signers over the exact bytes of the
-   `infra/scope.md` the job runs under. `infra/scope.md.sig` is enough when its
-   signer is on both lists. Otherwise the same commit must hold
-   `infra/scope.md.<owner_id>.sig`, where `<owner_id>` is the other tenant's.
-4. Unwraps the issuer's secret with that tenant's own `kms_key` and owner ID.
-5. Before anything is issued, records the tenant and its issuers in
+2. Reads `config/allowed_signers` and `config/settings.json` on the protected `main`
+   of that tenant's state repository, with that tenant's State App.
+3. Requires `infra/scope.md.<owner_id>.sig` in the job's commit, where `<owner_id>` is
+   the other tenant's: a signature by one of those signers, in the
+   `infra-workflows-scope` namespace, over the line
+   `infra-workflows endorsement <owner_id>` and then the exact bytes of the
+   `infra/scope.md` the job runs under.
+4. Requires the provider in that tenant's `issued_logins` for the job's phase.
+5. Unwraps the issuer's secret with that tenant's own `kms_key` and owner ID.
+6. Before anything is issued, records the tenant and its issuers in
    `leases/<calling owner_id>/<check_run_id>-tenants`. This is a second object
    beside the job's lease, because adding to the lease itself would need a
    permission to delete leases. `/v1/revoke` reads only this record, so a deleted
    branch or a removed signer does not keep a job from cleaning up, and a job
    without a record causes no request to another tenant.
 
-**What the second signature means:**
+The signed line is there because no field of a scope names another tenant. Without
+it, a signer admitted by both tenants would open the other one with every scope
+signed for the first, and a copy of `infra/scope.md.sig` would pass as the
+endorsement.
 
-- It covers the whole scope: which repository and branch may act, with which
-  permissions, and also every other stack and limit in the document. Any change
-  to the file needs both signatures again.
-- **It has no expiry and can be replayed.** A scope signed once stays valid while
+**What an endorsement means:**
+
+- **It opens the whole account** to that repository, for each phase the tenant has
+  opted in to. What the repository then does there is limited by the scope's
+  prose and the calling tenant's gates, so read the prose before signing.
+- It covers the whole scope: which repository and branch may act, and every stack
+  and limit in the document. Any change to the file needs a new endorsement.
+- **It has no expiry and can be replayed.** A scope endorsed once stays valid while
   its signer is listed, so whoever can push a branch of the calling repository
-  can propose an older one again. A pull request gets `preview` permissions that
+  can propose an older one again. A pull request gets a `preview` login that
   way, and `apply` needs the admitted branch and its gates.
-- **It is withdrawn by removing the signer** from the target tenant's
+- **It is withdrawn by removing the signer** from the endorsing tenant's
   `config/allowed_signers`, which withdraws everything that key ever signed. Use
   a dedicated signing key per cross-tenant relation when one must be
-  withdrawable without the others.
-- **A signer on both lists authorizes both at once.** Every scope that person
-  signs and that names the other tenant counts for both.
-- **The target trusts the caller's addresses and runners.** A token is limited to
-  the `request_ip` of the **calling** tenant, which the target cannot see or
-  change from its side, and the calling tenant's runners hold it.
+  withdrawable without the others. Removing the phase from `issued_logins` closes
+  the account to every other tenant at once, and returns the tenant's own jobs to
+  its shared login.
+- **The endorsing tenant trusts the caller's addresses and runners.** A token is
+  limited to the `request_ip` of the **calling** tenant, which the other one cannot
+  see or change from its side, and the calling tenant's runners hold it.
 
 Refusals: `target` means the broker serves no tenant under that owner ID,
-`target_signature` that no signer it admits signed exactly this scope,
-`target_signers` that its `config/allowed_signers` is missing or invalid,
-`state_app` that its State App cannot read its state repository, and
-`issuer_settings` that it, or the calling tenant, has no settings for the issuer.
+`target_signature` that the commit holds no endorsement of exactly this scope by a
+signer that tenant admits, `target_signers` that its `config/allowed_signers` is
+missing or invalid, `state_app` that its State App cannot read its state repository,
+`issued_logins` that it, or the calling tenant, did not opt in for this phase, and
+`issuer_settings` that it has no settings for the issuer.
 
 ### Runtime keys
 
-A signed scope can declare [runtime keys](usage.md#runtime-keys) on a stack whose
-adapter has an issuer. They are the one exception to credentials that end with
+A signed scope of schemas 1 to 3 can declare [runtime keys](usage.md#runtime-keys) on
+a stack whose adapter has an issuer. They are the one exception to credentials that end with
 the job: a runtime key belongs to the project's application and has no expiry
 date. The broker mints it and, as with every credential, keeps no copy.
 
@@ -425,10 +451,11 @@ It serves stacks with adapter `odoo` and issues Odoo 18 API keys. The broker
 logs in to the tenant's Odoo with a service account and runs one server action
 there, which the tenant [deploys once](bootstrap.md#odoo-job-keys).
 
-- **Whose key:** the user whose numeric ID the stack names in
-  [`odoo_user`](usage.md#the-odoo-user-of-a-stack), for each stack its own key.
-  All keys of a job are minted in one Odoo transaction: one ID that cannot be
-  used leaves none behind.
+- **Whose key:** the tenant's `job_user`, for each stack its own key. A tenant that
+  sets none has each stack run as the [`odoo_user`](usage.md#the-odoo-user-of-a-stack)
+  that a scope of schemas 1 to 3 names, and a stack without either is refused as
+  `issuer_settings`. All keys of a job are minted in one Odoo transaction: one ID
+  that cannot be used leaves none behind.
 - **Credentials:** `url`, `database`, `login` and `api_key`.
 - **Name and lifetime:** a key is named after the `check_run_id` and expires
   after 50 minutes. Revoking deletes every key with that name.
@@ -448,8 +475,8 @@ there, which the tenant [deploys once](bootstrap.md#odoo-job-keys).
   learns that the cache was cleared. The key is refused at once only where every
   host name that reaches the workers selects this one database.
 - **Refusals:** `odoo_login` means Odoo refused the service account. `odoo`
-  means the action failed or answered something else, for example because a
-  named user does not exist, is archived or is the service account itself.
+  means the action failed or answered something else, for example because the
+  user does not exist, is archived or is the service account itself.
   Odoo's own error text is never logged or returned; read it in Odoo's log.
 
 What a key allows:
@@ -461,9 +488,10 @@ What a key allows:
   source review runs first and the workflow's
   [connection](adapters.md#preview-and-apply) refuses writes during a preview, but
   Odoo does not enforce it.
-- Whoever may sign a scope chooses the Odoo user, an administrator included. An
-  older signed scope stays valid while its signer is listed, so whoever can
-  push a branch can propose one again; the source review sees the ID it names.
+- Every `odoo` stack of the tenant has the rights of `job_user`. Where the tenant sets
+  none, and for runtime keys, whoever may sign a scope chooses the user, an
+  administrator included, and an older signed scope can be proposed again while its
+  signer is listed.
 - A runtime key works until someone deletes it in Odoo, also after the scope that
   declared it is gone.
 - A user ID is valid for one database only. The same number can be another user
@@ -471,22 +499,27 @@ What a key allows:
 
 ### The Cloudflare issuer
 
-It serves `opentofu` stacks that declare
-[`cloudflare`](usage.md#the-cloudflare-permissions-of-a-stack) and creates an
-account-owned API token per stack and job in the tenant's one Cloudflare account.
-An `opentofu` stack without that field keeps using the tenant's
-[provider login](bootstrap.md#4-provider-logins-and-oidc), if there is one. The
-tenant [sets it up once](bootstrap.md#cloudflare-job-tokens).
+It issues the login of the OpenTofu provider `cloudflare/cloudflare`: one account-owned
+API token per job in the tenant's one Cloudflare account, for
+[all stacks of the job](usage.md#the-cloudflare-login-of-a-stack) that use the
+provider. It does so in the phases the tenant
+[opted in to](bootstrap.md#issued-provider-logins); in any other the shared
+[provider login](bootstrap.md#4-provider-logins-and-oidc) applies. The tenant
+[sets it up once](bootstrap.md#cloudflare-job-tokens).
 
-- **Permissions:** exactly the permission groups the signed scope lists for the
-  job's phase, `preview` in `plans-preview` and `apply` in `apply`. The environment
-  in the job's verified token decides the phase. Every `preview` group must be a
-  ` Read` group. Groups that manage API tokens are refused in both phases, since a
-  job could otherwise give itself a token that lasts. The broker looks each name
-  up in the account's own list, at its level, and refuses one that is unknown,
-  ambiguous or that Cloudflare says the minter cannot grant.
-- **Resources:** account groups apply to the tenant's account, zone groups to the
-  zones the scope lists. `["*"]` means every zone of that account.
+- **Permissions in `preview`:** every permission group in the account's own list, for
+  the account or for zones, whose name ends in ` Read`.
+- **Permissions in `apply`:** every group in that list, except those that manage API
+  tokens. Cloudflare reports error `1001` when a token creates another that could
+  manage tokens, and with one a job could give itself a token that lasts.
+- **Named groups instead:** `permissions` in the issuer's
+  [settings](#configuration) replaces either phase's default, for an account where
+  Cloudflare refuses the full set or a tenant that wants less. The same two limits
+  hold, and a name that is unknown, ambiguous or that Cloudflare says the minter
+  cannot grant is refused.
+- **Resources:** account groups apply to the tenant's account, zone groups to every
+  zone of that account, also those added later. Cloudflare can refuse a token for a
+  single zone when the minter has no permission on it.
 - **Addresses:** every token works only from the calling tenant's
   [`request_ip`](bootstrap.md#runner-addresses). Without that setting nothing is
   issued.
@@ -498,7 +531,7 @@ tenant [sets it up once](bootstrap.md#cloudflare-job-tokens).
   yet, and a repeated condition does not prove that Cloudflare enforces it:
   [staging](#staging) has to show both.
 - **Credentials:** `api_token` alone.
-- **Name and lifetime:** `infra-workflows job <check_run_id> <stack_id>`, expiring
+- **Name and lifetime:** `infra-workflows job <check_run_id> <phase>`, expiring
   after `ttl_minutes` (50 unless set). Revoking lists the account's tokens and
   deletes every one whose name starts with the job's ID. A token left behind
   works until it expires.
@@ -506,7 +539,8 @@ tenant [sets it up once](bootstrap.md#cloudflare-job-tokens).
   minute ago, as `prune_expired` says. It never touches a token without an expiry
   date, and a failure to prune does not fail the revoke.
 - **Refusals:** `request_ip` means the calling tenant declares no addresses.
-  `cloudflare_permission` means a permission group could not be resolved.
+  `cloudflare_permission` means a named permission group could not be resolved, or
+  the account has none for this phase.
   `cloudflare_login` means Cloudflare refused the minter token: it is wrong, has
   expired, lacks a permission or is used from an address it does not admit.
   `cloudflare` means anything else Cloudflare refused or answered. Its own
@@ -515,11 +549,14 @@ tenant [sets it up once](bootstrap.md#cloudflare-job-tokens).
 What a token allows:
 
 - The consumer's reviewed OpenTofu source and its providers run beside the live
-  token. It can do what its groups allow on every resource they cover, and the
-  scope's prose and the gates are what limits it within them.
-- Some write groups give lasting access by other means, such as creating an
-  Access service token or deploying a Worker. Only API token management is
-  refused by name. Whoever signs a scope decides on the rest.
+  token. It covers the tenant's whole account, like the shared login it replaces,
+  and the scope's prose and the gates are what limits a consumer within it.
+- **A preview's token reads everything** the account lets a token read, in every pull
+  request run that passes the trust gate, stored data included.
+- **Some write groups give access that outlasts the job** by other means, such as
+  adding an account member, creating an Access service token or deploying a Worker.
+  Only API token management is left out by itself. The scope gate requires the
+  scope to cover new privileges, and `permissions.apply` leaves groups out for good.
 
 ## Configuration
 
@@ -550,7 +587,8 @@ and no secret in the clear, and the service does not start when it is invalid.
           "url": "https://ODOO_HOST",
           "database": "ODOO_DATABASE",
           "login": "SERVICE_ACCOUNT_LOGIN",
-          "action_id": 123
+          "action_id": 123,
+          "job_user": 34
         },
         "cloudflare": {
           "secret": "BASE64_KMS_CIPHERTEXT",
@@ -569,15 +607,15 @@ and no secret in the clear, and the service does not start when it is invalid.
 | `audience` | The `aud` a job requests for the broker. Use a value no other relying party accepts. |
 | `workflow_ref` | The one workflow ref that may bootstrap: exactly `<owner>/<repo>/.github/workflows/infra.yml@refs/tags/<tag>`. A single tag, never a pattern or a list. Production uses `@refs/tags/v2`; a [staging broker](#staging) uses `@refs/tags/v2-rc`. |
 | `lease_bucket` | The private bucket for leases. |
-| `tenants` | Keyed by GitHub owner ID. A key `OWNER_ID/REPOSITORY_ID` overrides the owner's entry for that one repository, for an owner with several state repositories. [Stacks of another tenant](#stacks-of-another-tenant) use the owner's entry only. |
+| `tenants` | Keyed by GitHub owner ID. A key `OWNER_ID/REPOSITORY_ID` overrides the owner's entry for that one repository, for an owner with several state repositories. [Logins of another tenant](#logins-of-another-tenant) use the owner's entry only. |
 | `state_repository` | The tenant's state repository. |
 | `kms_key` | The tenant's symmetric `ENCRYPT_DECRYPT` key that wraps its age identities. |
 | `state_app` | The State App: installed only on the state repository, `Contents: Read & Write`. |
 | `provider_app` | Optional. The Org Provider App: installed on consumer repositories and on repositories that [grant tokens](#tokens-for-another-repository), never on the state repository. |
 | `self_hosted_runners` | Optional, default `false`. See [custom runners](bootstrap.md#5-optional-custom-runners). |
 | `issuers` | Optional. The tenant's [issuers](#issued-credentials) by name. Each has its [wrapped `secret`](#wrap-an-issuers-secret); its module validates the other settings when the service starts. |
-| `issuers.odoo` | `url` is an `https` origin without a path, `login` the service account's, and `action_id` the record ID of the deployed server action. |
-| `issuers.cloudflare` | `account_id` is the one Cloudflare account tokens are created in. `ttl_minutes` is optional, from 45, the longest managed job, to 60; default 50. `prune_expired` is optional: `"own"` (default) deletes expired tokens of this issuer, `"all"` or `true` any expired token, `"none"` or `false` none. |
+| `issuers.odoo` | `url` is an `https` origin without a path, `login` the service account's, and `action_id` the record ID of the deployed server action. `job_user` is the numeric ID of the Odoo user that `odoo` stacks run as: required for scopes of schema 4, and it wins over the `odoo_user` of an earlier one. |
+| `issuers.cloudflare` | `account_id` is the one Cloudflare account tokens are created in. `ttl_minutes` is optional, from 45, the longest managed job, to 60; default 50. `prune_expired` is optional: `"own"` (default) deletes expired tokens of this issuer, `"all"` or `true` any expired token, `"none"` or `false` none. `permissions` is optional: permission groups by phase (`preview`, `apply`) and level (`account`, `zone`), such as `{"apply": {"zone": ["DNS Read", "DNS Write"]}}`, in place of that phase's default. Names are the API's own, at most 256 in a list; those of `preview` end in ` Read`, and none manages API tokens. |
 
 `prune_expired: "all"` deletes tokens that other people and systems created in the
 account, once they have expired. Their owners then can no longer look up what
@@ -586,7 +624,14 @@ needs expired tokens.
 
 Change an issuer's target, such as `url`, `database` or `account_id`, only while no run of the
 tenant is in progress, its cleanup included: a running job could otherwise not
-revoke what it was issued, and a user ID could name someone else.
+revoke what it was issued, and a user ID could name someone else. The same goes for
+`job_user`: a saved plan does not say who made it, so an apply would run under another
+user than its preview.
+
+**Before setting `job_user`,** look at the `odoo_user` of every scope of the tenant. The
+setting moves all of its `odoo` stacks to one user at once, whatever their signed
+scopes say. Where they name different users, a stack could gain or lose rights
+without a new signature: settle on one user with each consumer first.
 
 ### Wrap an issuer's secret
 
@@ -907,19 +952,30 @@ the tests cannot:
   works after the job and the next cron run, and is not minted again by the next
   push run. The apply publishes the stack's `.sops.json` journal on the
   `state` branch, and the next preview reports no changes;
-- for a tenant with a `cloudflare` issuer and a test repository with a
-  [`cloudflare`](usage.md#the-cloudflare-permissions-of-a-stack) stack: a pull
-  request run and a push run each get a token, which shows that Cloudflare
-  repeats the address condition the broker sends. **Then show that it is
+- for a tenant with a `cloudflare` issuer that
+  [opted in](bootstrap.md#issued-provider-logins) to both phases, and a test repository
+  with an `opentofu` stack that uses the provider: a pull request run and a push run
+  each get a token, which shows that Cloudflare repeats the address condition the
+  broker sends, and that it **accepts every Read group in one token and every Read and
+  Write group in the other**. If it refuses a set (the bootstrap fails with
+  `cloudflare`), find the groups it does not accept with the minter token, and list the
+  others in `permissions` before production opts in. **Then show that the condition is
   enforced:** let the test stack read something with its token from an address in
   `request_ip`, which must work, and from one outside it, which Cloudflare must
   refuse. For the second, set the tenant's `request_ip` to an address the runner
   does not have. Without this, a token is only known to say that it is
   restricted. In Cloudflare, also check that the preview's token has read groups
   only and that no `infra-workflows job` token is left after the run;
-- for a stack of another test tenant: a run with both signatures gets a token in
-  that tenant's account and leaves none behind, and one without the second
-  signature is answered `403 target_signature`.
+- whether Cloudflare answers **error `1001`** when the minter token creates a token
+  with `Account API Tokens Write`. Ask its API directly, from the address the minter is
+  limited to, and delete the token if one is created. The broker never issues that
+  group either way; the error confirms that a tenant whose stacks manage
+  `cloudflare_account_token` needs an apply login
+  [made in the dashboard](bootstrap.md#cloudflare-job-tokens);
+- for a root with an alias for [another test tenant](#logins-of-another-tenant): a run
+  with the endorsement gets a token in that tenant's account and leaves none behind,
+  one without it is answered `403 target_signature`, and the saved plan applies in
+  `apply` with that job's own token.
 
 Then commit the production digest under `refs/tags/v2` and move `v2`.
 
@@ -931,11 +987,12 @@ Then commit the production digest under `refs/tags/v2` and move `v2`.
   provider's attribute condition and the grant on the invoker account, and
   commit `config/keys.json` with the wrapped config identity.
 - **Tenant that only lets others act on it:** an owner whose issuer serves
-  [stacks of another tenant](#stacks-of-another-tenant), and whose own
+  [jobs of another tenant](#logins-of-another-tenant), and whose own
   repositories run nothing, needs less: an entry under its owner ID with
-  `state_repository`, `state_app`, `kms_key` and `issuers`, and
-  `config/allowed_signers` on `main` of that state repository. It needs no
-  `config/keys.json`, no Org Provider App, no settings and no federation grant.
+  `state_repository`, `state_app`, `kms_key` and `issuers`, and on `main` of that state
+  repository `config/allowed_signers` and a `config/settings.json` with
+  `issued_logins`. It needs no `config/keys.json`, no Org Provider App and no
+  federation grant.
 - **Repository:** the tenant administrator adds the repository's ID with a
   newly wrapped state identity under `repositories` in `config/keys.json`. This
   applies to the state repository itself when it carries its own `infra/`.

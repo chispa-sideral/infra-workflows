@@ -32,7 +32,11 @@ IDENTITY = dict(
     operation="preview",
     operation_id="fixture",
 )
-STACKS = [{"id": "default", "adapter": "opentofu", "path": "infra", "providers": []}]
+EDGE = {"id": "edge", "adapter": "opentofu", "path": "infra/edge", "providers": ["cloudflare/cloudflare"]}
+STACKS = [
+    {"id": "default", "adapter": "opentofu", "path": "infra", "providers": []},
+    EDGE | {"tenant_logins": ["777/cloudflare/cloudflare"]},
+]
 
 
 def make_boot():
@@ -53,6 +57,7 @@ def make_config(adapter, model="", files=None, *, base_url="", auth="", allowed=
         reviewer_auth=auth,
         reviewer_allowed=allowed,
         reviewer_adapters=adapters or {},
+        issued_logins={"preview": ("cloudflare/cloudflare",)},
     )
 
 
@@ -451,6 +456,8 @@ class OrderedReviewerTests(unittest.TestCase):
                 if phase == "source":
                     output.assert_any_call("binding", prepared["binding"])
                     output.assert_any_call("stacks", encoded(STACKS).decode())
+                    output.assert_any_call("preview_logins", '["777/cloudflare/cloudflare","cloudflare/cloudflare"]')
+                    output.assert_any_call("apply_logins", '["777/cloudflare/cloudflare"]')
                 else:
                     output.assert_any_call("review_sha256", "a" * 64)
                     output.assert_any_call("source_sha", IDENTITY["source_sha"])

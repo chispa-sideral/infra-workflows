@@ -1,5 +1,6 @@
 """The adapter contract: several stacks of stub tools through the real preview, approval and apply."""
 
+from dataclasses import replace
 from importlib import import_module
 import json
 from pathlib import Path
@@ -281,7 +282,7 @@ class StackTests(unittest.TestCase):
         prepared = self.prepared(("one", "odoo"), ("two", "journal"), ("erp", "odoo"))
         self.assertEqual(prepared["specification"]["stacks"][2]["odoo_user"], 34)
         self.env["INFRA_ISSUED"] = json.dumps({"erp": ISSUED["erp"]})
-        with self.assertRaisesRegex(Rejected, "issued no login for this stack"):
+        with self.assertRaisesRegex(Rejected, "issued no login for one"):
             self.preview(prepared)
         self.env["INFRA_ISSUED"] = json.dumps(ISSUED)
         Journal.runs.clear()
@@ -306,33 +307,79 @@ class StackTests(unittest.TestCase):
             self.preview(self.prepared(("one", "odoo"), ("two", "journal")))
 
     def opentofu(self, **changes):
-        """The approved packet of one `opentofu` stack, run by a stub, with a Cloudflare token issued for it."""
-        self.env |= {"INFRA_ISSUED": json.dumps({"edge": {"api_token": "issued-cloudflare-token"}})}
+        """The approved packet of one `opentofu` stack, run by a stub, with a Cloudflare token issued for the job."""
+        self.env["INFRA_ISSUED"] = json.dumps({"cloudflare/cloudflare": {"api_token": "issued-cloudflare-token"}})
         self.env["INFRA_PROJECT_INPUTS"] = ""
         prepared = self.prepared(("edge", "journal"))
-        providers = ["cloudflare/cloudflare", "example/keyless"]
-        declared = {"adapter": "opentofu", "providers": providers, "cloudflare": {}} | changes
-        prepared["specification"]["stacks"][0] |= declared
+        providers = ["cloudflare/cloudflare", "example/dns", "example/keyless"]
+        prepared["specification"]["stacks"][0] |= {"adapter": "opentofu", "providers": providers} | changes
         return prepared
 
-    def test_an_issued_cloudflare_token_replaces_the_shared_login_of_that_provider_alone(self):
+    def opted_in(self, **phases):
+        self.config = replace(self.config, issued_logins={name: ("cloudflare/cloudflare",) for name in phases})
+
+    def test_an_issued_token_replaces_the_shared_login_of_its_provider_in_the_phases_the_tenant_opted_in_to(self):
         shared = {
             "cloudflare/cloudflare": {"env": {"CLOUDFLARE_API_TOKEN": "static-cloudflare-token"}},
             "example/dns": {"env": {"DNS_TOKEN": "shared-dns-token"}},
         }
         payload = patch.object(TenantConfig, "provider_payload", return_value=json.dumps(shared).encode())
-        token = {"PATH": "/usr/bin", "CLOUDFLARE_API_TOKEN": "issued-cloudflare-token"}
+        login = {"PATH": "/usr/bin", "DNS_TOKEN": "shared-dns-token"}
+        issued, static = ({"CLOUDFLARE_API_TOKEN": f"{kind}-cloudflare-token"} for kind in ("issued", "static"))
         with patch.dict(ADAPTERS, {"opentofu": Journal}), payload:
-            self.preview(self.opentofu())
-            self.assertEqual(Journal.runs[-1][2], token)
-            self.preview(self.opentofu(providers=["cloudflare/cloudflare", "example/dns"]))
-            self.assertEqual(Journal.runs[-1][2], token | {"DNS_TOKEN": "shared-dns-token"})
-            # For another tenant the same stack may not hold a login of the caller's.
-            self.preview(self.opentofu(tenant="777"))
-            self.assertEqual(Journal.runs[-1][2], token)
-            for provider in ("example/dns", "integrations/github"):
-                with self.subTest(provider=provider), self.assertRaisesRegex(Rejected, "login for " + provider):
-                    self.preview(self.opentofu(tenant="777", providers=["cloudflare/cloudflare", provider]))
+            prepared = self.opentofu()
+            for phases, previewed, applied in (
+                ({}, static, static),
+                ({"preview": True}, issued, static),
+                ({"preview": True, "apply": True}, issued, issued),
+            ):
+                self.opted_in(**phases)
+                Journal.runs.clear()
+                with self.subTest(phases=phases):
+                    self.apply(prepared, *self.preview(prepared))
+                    self.assertEqual([run[2] for run in Journal.runs], [login | previewed, login | applied])
+            # Nothing stands in for a token that did not come, the shared login least of all.
+            self.env["INFRA_ISSUED"] = ""
+            Journal.runs.clear()
+            with self.assertRaisesRegex(Rejected, "issued no login for cloudflare/cloudflare"):
+                self.preview(prepared)
+            self.assertEqual(Journal.runs, [])
+            # A tool of another adapter that lists the same key keeps the shared login.
+            self.opted_in(preview=True)
+            prepared["specification"]["stacks"][0]["adapter"] = "journal"
+            self.preview(prepared)
+            self.assertEqual(Journal.runs[-1][2], login | static)
+
+    def test_another_tenants_token_is_an_input_of_the_stack_that_declares_it_and_of_nothing_else(self):
+        theirs = {"tenant_logins": ["777/cloudflare/cloudflare"], "providers": ["cloudflare/cloudflare"]}
+        with patch.dict(ADAPTERS, {"opentofu": Journal}):
+            prepared = self.opentofu(**theirs)
+            prepared["specification"]["stacks"].append(self.prepared(("one", "journal"))["specification"]["stacks"][0])
+            prepared["sources"] |= {"infra/one/stub.json": json.dumps({"name": "one"})}
+            self.env["INFRA_PROJECT_INPUTS"] = json.dumps({"edge": {"region": "input-of-edge"}})
+            with self.assertRaisesRegex(Rejected, "issued no login for 777/cloudflare/cloudflare"):
+                self.preview(prepared)
+            self.env["INFRA_ISSUED"] = json.dumps({"777/cloudflare/cloudflare": {"api_token": "token-of-tenant-777"}})
+            Journal.runs.clear()
+            artifact, approved = self.preview(prepared)
+            self.apply(prepared, artifact, approved)
+            received = {"region": "input-of-edge", "cloudflare_api_token_777": "token-of-tenant-777"}
+            for _, name, env, inputs in Journal.runs:
+                with self.subTest(stack=name):
+                    self.assertEqual(inputs, received if name == "edge" else {})
+                    self.assertNotIn("token-of-tenant-777", str(env))
+            # A consumer's verifier is handed the provider credentials; its evidence is checked for the token.
+            self.assertNotIn("token-of-tenant-777", str(self.executor.provider_credentials))
+            with self.assertRaisesRegex(Rejected, "private credential"):
+                execution.reject_private_evidence(b"token-of-tenant-777", *self.executor.private_values)
+            for path in (path for path in artifact.iterdir() if path.is_file()):
+                self.assertNotIn(b"token-of-tenant-777", path.read_bytes())
+            self.assertNotIn(b"token-of-tenant-777", encoded(self.receipt))
+            self.env["INFRA_PROJECT_INPUTS"] = json.dumps({"edge": {"cloudflare_api_token_777": "another"}})
+            Journal.runs.clear()
+            with self.assertRaisesRegex(Rejected, "project-inputs sets a variable"):
+                self.preview(prepared)
+            self.assertEqual(Journal.runs, [])
 
     def runtime_key(self, user=57):
         """Declare one runtime key for the application whose new identity this returns."""

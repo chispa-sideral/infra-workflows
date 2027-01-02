@@ -9,9 +9,9 @@ from . import redaction, sops
 from .contracts import Rejected, require, sha256, source_path
 from .opentofu import process_environment, run_plan_key
 from .git_state import GitState, private_write
-from .issued import ISSUED, issued_provider, issuer
+from .issued import LOGINS, STACKS, issued_providers, split, tenant_variable
 from .review import packet
-from .providers import GITHUB_PROVIDER, login, token_environment
+from .providers import login, token_environment
 from .signed_scope import authorize
 from .source import ADAPTERS, closure, discover
 
@@ -27,7 +27,7 @@ def source_packet(consumer, env, identity, grant, github=None):
 
     selected = closure(consumer, identity["source_sha"], grant["stacks"], env.get("INFRA_PATHS", ""))
     sources = snapshot(consumer, identity["source_sha"], selected)
-    spec = discover(consumer, grant["stacks"])
+    spec = discover(consumer, grant["stacks"], grant["signed_scope"]["context"]["owner_id"])
     pull_request = getattr(github, "pull_request_context", None)
     if isinstance(pull_request, dict):
         spec["pull_request"] = pull_request
@@ -94,6 +94,12 @@ class Executor:
         self.scratch.mkdir(mode=0o700)
         self.stacks = prepared["specification"]["stacks"]
         self.inputs = project_inputs(env, self.stacks)
+        for stack in self.stacks:
+            variables = {tenant_variable(name) for name in stack.get("tenant_logins", [])}
+            require(
+                variables.isdisjoint(self.inputs.get(stack["id"], {})),
+                "project-inputs sets a variable that receives the login of another tenant; see docs/usage.md",
+            )
         self.repository = prepared["approved_scope"]["github"]["repository"]
         self.store = GitState(
             self.scratch / "git",
@@ -194,34 +200,31 @@ class Executor:
             if not self.exported_to(self.export_path(name), self.export_recipients[name])
         }
 
-    def _login(self, stack):
-        """The stack's provider logins and, where an issuer serves it, the login the broker issued for it."""
-        credentials, use_oidc, files = self._provider_login(stack)
-        name = issuer(stack)
-        if name is None:
-            return credentials, use_oidc, files
+    def _issued(self, name):
+        """What the broker issued to this job under the name of a stack or a login. Nothing else stands in for it."""
         issued = json.loads(self.env.get("INFRA_ISSUED") or "{}")
-        require(stack["id"] in issued, "the broker issued no login for this stack")
-        login = ISSUED[name].environment(issued[stack["id"]])
-        names = {*credentials, *files, *(name for _, values in files.values() for name in values)}
-        require(names.isdisjoint(login), "a provider profile sets a variable of the login issued for this stack")
-        return credentials | login, use_oidc, files
+        require(name in issued, f"the broker issued no login for {name}")
+        return issued[name]
 
-    def _provider_login(self, stack):
-        # The broker issues this one, so a shared login that other stacks still use stays out of its way.
-        providers = [provider for provider in stack["providers"] if provider != issued_provider(stack)]
+    def _login(self, stack):
+        """The stack's provider logins: the tenant's shared ones, and those the broker issued for this job."""
+        # An issued login replaces the shared one of its provider, which then never comes near the stack.
+        own = issued_providers(stack, self.config.issued_logins.get(self.phase, ()))
+        credentials, use_oidc, files = self._shared_login([name for name in stack["providers"] if name not in own])
+        issued = {}
+        if stack["adapter"] in STACKS:
+            issued |= STACKS[stack["adapter"]].environment(self._issued(stack["id"]))
+        for provider in own:
+            issued |= LOGINS[provider].environment(self._issued(provider))
+        names = {*credentials, *files, *(name for _, values in files.values() for name in values)}
+        require(names.isdisjoint(issued), "a provider profile sets a variable of the login issued for this stack")
+        return credentials | issued, use_oidc, files
+
+    def _shared_login(self, providers):
         if not providers:
             return {}, False, {}
-        payload = self.config.provider_payload(self.phase, self.executable, self.bootstrap.config_age_key)
-        if "tenant" in stack:
-            own = sorted({GITHUB_PROVIDER, *json.loads(payload)} & set(providers))
-            require(
-                not own,
-                f"stack {stack['id']} acts on another tenant, so it cannot use this tenant's login for "
-                f"{', '.join(own)}; leave it out of the stack's providers",
-            )
         return login(
-            payload,
+            self.config.provider_payload(self.phase, self.executable, self.bootstrap.config_age_key),
             providers,
             self.repository,
             self.bootstrap.state_repository,
@@ -229,6 +232,20 @@ class Executor:
             self.bootstrap.reserved_audiences,
             self.config.workflow_repository,
         )
+
+    def _tenant_logins(self, stack):
+        """The logins of other tenants the stack's source has variables for, by variable.
+
+        Inputs, not provider credentials: the consumer's verifier is handed those.
+        """
+        values = {
+            tenant_variable(name): LOGINS[split(name)[1]].tenant_value(self._issued(name))
+            for name in stack.get("tenant_logins", [])
+        }
+        self.private_values.append(values)
+        for value in values.values():
+            redaction.protect(value)
+        return values
 
     def _area(self, stack):
         return self.scratch / "stacks" / stack["id"]
@@ -278,7 +295,7 @@ class Executor:
         if state is not None:
             assert instance.state_file is not None
             private_write(instance.state_file, state)
-        instance.set_inputs(self.inputs.get(stack["id"], {}))
+        instance.set_inputs(self.inputs.get(stack["id"], {}) | self._tenant_logins(stack))
         instance.initialize()
         return instance
 

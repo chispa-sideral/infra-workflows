@@ -10,14 +10,17 @@ import tempfile
 import yaml
 
 from .contracts import Rejected, UniqueLoader, digest, require
-from .issued import ISSUED, issuer
-from .providers import GITHUB_PROVIDER
+from .legacy_scope import valid_legacy_fields
 
 NAMESPACE = "infra-workflows-scope"
-# `environment` is ignored and `infrastructure_path` is always `infra`: every stack lies in that
-# directory. Already-signed scopes carry both, so both stay required fields.
-FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref", "environment", "infrastructure_path"}
-OPTIONAL_FIELDS = {"exports", "reviewer", "reviewers", "grants", "stacks"}
+# Schema 4 is closed: these fields and those of a stack below, whatever provider or adapter a stack uses.
+FIELDS = {"schema_version", "repository", "repository_id", "owner_id", "ref"}
+OPTIONAL_FIELDS = {"stacks", "exports", "grants"}
+# What schemas 1 to 3 have besides. Signed scopes still carry these until every repository has moved.
+# `environment` is ignored and `infrastructure_path` is always `infra`: every stack lies in that directory.
+LEGACY_SCHEMAS = {1, 2, 3}
+LEGACY_FIELDS = {"environment", "infrastructure_path"}
+LEGACY_OPTIONAL_FIELDS = {"reviewer", "reviewers"}
 EXPORT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
 REVIEWER_ADAPTERS = {"claude", "codex"}
 MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
@@ -29,10 +32,8 @@ STACK_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 STACK_ADAPTER = re.compile(r"[a-z][a-z0-9.-]{0,63}")
 STACK_PATH = re.compile(r"infra(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,8}")
 PROVIDER_KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}")
-# Fields of every stack. Any other field belongs to the issuer that serves the stack.
 STACK_FIELDS = {"id", "adapter", "path"}
-OPTIONAL_STACK_FIELDS = {"providers", "tenant"}
-OWNER_ID = re.compile(r"[1-9][0-9]{0,19}")
+OPTIONAL_STACK_FIELDS = {"providers"}
 # `grants` lets named jobs of other repositories ask the broker for a token of this one. The
 # workflow only validates the field; the broker reads and enforces it (docs/broker.md).
 GRANT_FIELDS = {
@@ -116,29 +117,7 @@ def parse_exports(raw_exports):
     return exports
 
 
-def check_tenant(stack, owner_id):
-    """Hold a stack's `tenant` to its rules, and drop one that names the scope's own.
-
-    A stack that still names a tenant acts on another one. It runs on the login that tenant's issuer
-    gives it, and beside no credential of its own tenant.
-    """
-    if "tenant" not in stack:
-        return
-    require(
-        isinstance(stack["tenant"], str) and bool(OWNER_ID.fullmatch(stack["tenant"])),
-        "invalid scope stack tenant; give the numeric owner ID as a string",
-    )
-    if stack["tenant"] == owner_id:
-        del stack["tenant"]
-        return
-    require(
-        issuer(stack) is not None and "runtime_keys" not in stack and GITHUB_PROVIDER not in stack.get("providers", []),
-        "a stack of another tenant needs a login the broker issues, and no runtime_keys or integrations/github; see "
-        "https://github.com/chispa-sideral/infra-workflows/blob/main/docs/usage.md#stacks-of-another-tenant",
-    )
-
-
-def parse_stacks(stacks, owner_id):
+def parse_stacks(stacks, legacy):
     """Validate `stacks` frontmatter. Whether an adapter exists is decided at discovery, not here."""
     require(isinstance(stacks, list) and 1 <= len(stacks) <= 16, "expected 1 to 16 scope stacks")
     for stack in stacks:
@@ -152,14 +131,12 @@ def parse_stacks(stacks, owner_id):
             "providers" not in stack or _distinct_strings(stack["providers"], PROVIDER_KEY.fullmatch),
             "invalid scope stack providers; list distinct lowercase namespace/name keys",
         )
-        own = {name: value for name, value in stack.items() if name not in STACK_FIELDS | OPTIONAL_STACK_FIELDS}
-        name = issuer(stack)
+        other = {name: value for name, value in stack.items() if name not in STACK_FIELDS | OPTIONAL_STACK_FIELDS}
         require(
-            ISSUED[name].valid_fields(own) if name else not own,
-            "invalid scope stack fields for its adapter; see "
+            valid_legacy_fields(stack["adapter"], other) if legacy else not other,
+            "invalid scope stack fields; see "
             "https://github.com/chispa-sideral/infra-workflows/blob/main/docs/usage.md#stacks",
         )
-        check_tenant(stack, owner_id)
     for name in ("id", "path"):
         require(len({stack[name] for stack in stacks}) == len(stacks), f"duplicate scope stack {name}")
     return stacks
@@ -266,13 +243,20 @@ def document(raw, expected, required=JOB_CONTEXT):
         isinstance(header, dict)
         and isinstance(header.get("schema_version"), int)
         and type(header["schema_version"]) is not bool
-        and header["schema_version"] in {1, 2, 3},
+        and header["schema_version"] in LEGACY_SCHEMAS | {4},
         "unsupported scope schema",
     )
-    require(FIELDS <= set(header) <= FIELDS | OPTIONAL_FIELDS, "invalid scope frontmatter fields")
+    legacy = header["schema_version"] in LEGACY_SCHEMAS
+    fields = FIELDS | LEGACY_FIELDS if legacy else FIELDS
+    optional = OPTIONAL_FIELDS | LEGACY_OPTIONAL_FIELDS if legacy else OPTIONAL_FIELDS
+    require(
+        fields <= set(header) <= fields | optional,
+        "invalid scope frontmatter fields; see "
+        "https://github.com/chispa-sideral/infra-workflows/blob/main/docs/usage.md#signed-scope",
+    )
     # The signed ref is the admitted ref; callers that already know it may pass it too.
     require(
-        set(required) <= set(expected) <= FIELDS - {"schema_version", "environment"},
+        set(required) <= set(expected) <= FIELDS - {"schema_version"},
         "complete admitted scope context required",
     )
     require(
@@ -295,8 +279,8 @@ def document(raw, expected, required=JOB_CONTEXT):
         and not header["ref"].endswith(".lock"),
         "invalid scope ref",
     )
-    require(isinstance(header["environment"], str), "invalid scope environment")
-    require(header["infrastructure_path"] == "infra", "infrastructure_path must be infra")
+    require(isinstance(header.get("environment", ""), str), "invalid scope environment")
+    require(header.get("infrastructure_path", "infra") == "infra", "infrastructure_path must be infra")
     if "exports" in header:
         header["exports"] = parse_exports(header["exports"])
     if "reviewer" in header:
@@ -307,7 +291,7 @@ def document(raw, expected, required=JOB_CONTEXT):
     if "grants" in header:
         header["grants"] = parse_grants(header["grants"])
     if "stacks" in header:
-        header["stacks"] = parse_stacks(header["stacks"], header["owner_id"])
+        header["stacks"] = parse_stacks(header["stacks"], legacy)
         check_runtime_keys(header)
     require(bool(match[2].strip()), "scope permission document is empty")
     return header, text
@@ -364,7 +348,7 @@ def verify(raw, signature, allowed_signers, expected, required=JOB_CONTEXT):
     header, text = document(raw, expected, required)
     return {
         "scope": text,
-        "context": {key: header[key] for key in FIELDS},
+        "context": {key: header[key] for key in FIELDS | LEGACY_FIELDS if key in header},
         "exports": header.get("exports", {}),
         "stacks": header.get("stacks"),
         "reviewer": header.get("reviewer", header.get("reviewers")),

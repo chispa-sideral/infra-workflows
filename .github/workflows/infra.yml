@@ -75,6 +75,8 @@ jobs:
       superseded: ${{ steps.gate.outputs.superseded }}
       binding: ${{ steps.gate.outputs.binding }}
       stacks: ${{ steps.gate.outputs.stacks }}
+      preview_logins: ${{ steps.gate.outputs.preview_logins }}
+      apply_logins: ${{ steps.gate.outputs.apply_logins }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -134,6 +136,7 @@ jobs:
       INFRA_PROJECT_AGE_RECIPIENT: ${{ inputs.project-age-recipient }}
       INFRA_STATE_COMMIT: ${{ inputs.state-commit }}
       INFRA_STACKS: ${{ needs.trust-gate.outputs.stacks }}
+      INFRA_LOGINS: ${{ needs.trust-gate.outputs.preview_logins }}
       INFRA_CONFIG_COMMIT: ${{ needs.trust-gate.outputs.config_commit }}
       INFRA_AUTHORIZATION_BINDING: ${{ needs.trust-gate.outputs.authorization }}
       INFRA_SOURCE_BINDING: ${{ needs.trust-gate.outputs.binding }}
@@ -251,6 +254,7 @@ jobs:
       INFRA_AUTHORIZATION_BINDING: ${{ needs.trust-gate.outputs.authorization }}
       INFRA_SOURCE_BINDING: ${{ needs.trust-gate.outputs.binding }}
       INFRA_STACKS: ${{ needs.trust-gate.outputs.stacks }}
+      INFRA_LOGINS: ${{ needs.trust-gate.outputs.apply_logins }}
       # Apply runs only the saved plans named in the review whose digest and source the scope gate approved.
       INFRA_REVIEW_SHA256: ${{ needs.scope-gate.outputs.review_sha256 }}
       INFRA_REVIEWED_SOURCE_SHA: ${{ needs.scope-gate.outputs.source_sha }}

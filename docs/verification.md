@@ -25,12 +25,13 @@ application, so a change to the wire contract on either side fails there. The
 same suite runs the `github-token` action's own code in `node` against the
 broker through a loopback relay, requires the broker and the workflow to reach
 the same verdict on a corpus of scope documents (each holds its own copy of
-the rules), and requires the action to trust exactly the broker locations the
+the rules), holds both to the
+[closed set of scope fields](intent.md#the-signed-scope-is-closed), and requires the action to trust exactly the broker locations the
 workflow release lists. It also runs the Python of the
 [Odoo action and cron](../components/odoo/job-keys.mjs) behind the broker, and
-runs a job's Cloudflare stacks of two tenants against a stand-in for both
-accounts, which cannot show that Cloudflare enforces a token's address condition
-([staging](broker.md#staging) does). The Odoo code runs
+runs a job's Cloudflare logins for two tenants against a stand-in for both
+accounts, which cannot show that Cloudflare enforces a token's address condition or
+accepts its full set of permission groups ([staging](broker.md#staging) does). The Odoo code runs
 against a small stand-in for Odoo's `env`: the stand-in cannot show how Odoo
 caches credentials or checks access, so after changing that module deploy it
 with stateman to a disposable multi-worker Odoo 18 and confirm that a used key
@@ -39,7 +40,7 @@ fake network: the requests it sends, the order in which a token is masked,
 saved and returned, what it prints on a refusal, and its post-step revocation.
 Native tests exercise the broker (token verification, release policy,
 the one-shot lease, grants and stacks read from a signed scope with real SSH
-signatures, stacks that a second tenant must sign, issued credentials through a stub issuer, a guard that keeps the
+signatures, the endorsement by a second tenant, issued credentials through stub issuers, a guard that keeps the
 core free of any specific issuer, each issuer module on its own, and its Cloud KMS, Cloud Storage and GitHub requests against
 a fake transport), the workflow's broker client and pinned broker location,
 brokered key derivation, the adapter contract (several stacks of stub tools

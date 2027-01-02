@@ -6,29 +6,15 @@ and sign your scope.
 
 ## The stack's Cloudflare login
 
-Declare the permissions of the stack in its signed scope, and each job gets its
-own token through `CLOUDFLARE_API_TOKEN`:
+Use the provider and lock it; there is nothing to declare. The job's login arrives
+in `CLOUDFLARE_API_TOKEN`, so leave `api_token` out of the provider block. Where the
+tenant has [issued logins](../usage.md#the-cloudflare-login-of-a-stack), that is a
+token created for the job and deleted when it ends, which can read in a preview and
+write in an apply. Otherwise it is the tenant's shared login.
 
-```yaml
-stacks:
-  - id: default
-    adapter: opentofu
-    path: infra
-    cloudflare:
-      preview:
-        account: [Cloudflare Tunnel Read]
-        zone: [DNS Read]
-      apply:
-        account: [Cloudflare Tunnel Write]
-        zone: [DNS Write]
-      zones: ['<zone ID>']
-```
-
-This is meant for the DNS records and tunnels below; other resources need their
-own groups. See [the field's rules](../usage.md#the-cloudflare-permissions-of-a-stack),
-and [stacks of another tenant](../usage.md#stacks-of-another-tenant) for zones in
-another organization's account. Without the field, a stack uses the tenant's shared
-Cloudflare login, if it has one.
+Either covers the tenant's whole account, so the limits are yours to write in the
+scope's prose: which zones, which kinds of record, what may be imported, replaced
+or destroyed.
 
 ## DNS record and generated application secret
 
@@ -124,6 +110,42 @@ To take over an existing DNS record, add an `import` block
 in that zone: the scope gate refuses an import that the scope does not authorize.
 Before the apply, the previous writer removes the record from its state without
 destroying it, so the record has one writer.
+
+## Zones of another organization
+
+A project that also manages DNS for another tenant of the same broker uses one
+provider alias per tenant:
+
+```hcl
+variable "cloudflare_api_token_789" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+
+provider "cloudflare" {
+  alias     = "partner"
+  api_token = var.cloudflare_api_token_789
+}
+
+resource "cloudflare_dns_record" "partner_app" {
+  provider = cloudflare.partner
+  zone_id  = "<zone ID in the partner's account>"
+  name     = "app.partner.example"
+  type     = "CNAME"
+  content  = "app.example.com"
+  proxied  = true
+  ttl      = 1
+}
+```
+
+`789` is the partner's numeric GitHub owner ID. The partner opts in once and signs
+[an endorsement](../usage.md#another-tenants-cloudflare-account) of the scope, whose
+prose has to cover the change, for example: "In the account of tenant 789
+(partner), only DNS records of `app.partner.example`."
+
+Before removing an alias, apply once with its resources removed and the alias and
+its variable still there: OpenTofu needs the login to destroy them.
 
 ## Test and production
 

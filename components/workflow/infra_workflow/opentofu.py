@@ -123,7 +123,49 @@ def redact(value, sensitive):
     return value
 
 
-def reviewable_changes(plan):
+INSTANCE_KEY = re.compile(r'\[(?:"(?:[^"\\]|\\.)*"|[0-9]+)\]')
+
+
+def provider_keys(plan):
+    """The key of the provider configuration each resource block uses, by module path, mode, type and name.
+
+    OpenTofu resolves it to the root's own configuration, such as `cloudflare.partner`, also for a child module
+    that receives it.
+    """
+    keys = {}
+
+    def visit(module, path):
+        for block in module.get("resources", []):
+            keys[path, block.get("mode"), block.get("type"), block.get("name")] = block.get("provider_config_key")
+        for name, call in module.get("module_calls", {}).items():
+            visit(call.get("module", {}), ".".join(filter(None, [path, "module", name])))
+
+    visit(plan.get("configuration", {}).get("root_module", {}), "")
+    return keys
+
+
+def recorded_provider(state, item):
+    """The provider configuration the state records for an instance, all that is left of a removed block."""
+    place = ("module", "mode", "type", "name")
+    for resource in state.get("resources", []):
+        if [resource.get(key) for key in place] != [item.get(key) for key in ("module_address", *place[1:])]:
+            continue
+        for instance in resource.get("instances", []):
+            if (instance.get("index_key"), instance.get("deposed")) == (item.get("index"), item.get("deposed")):
+                # An instance has its own when its provider configuration has several.
+                return instance.get("provider") or resource.get("provider")
+    return None
+
+
+def reviewable_changes(plan, state=None):
+    """What a review reads of a plan, which was made from the raw `state`."""
+    keys = provider_keys(plan)
+
+    def provider(item):
+        module = INSTANCE_KEY.sub("", item.get("module_address", ""))
+        return keys.get((module, item.get("mode"), item.get("type"), item.get("name"))) or recorded_provider(
+            state or {}, item
+        )
 
     def change(item):
         detail = item["change"]
@@ -134,6 +176,8 @@ def reviewable_changes(plan):
             "address": item["address"],
             "type": item.get("type"),
             "provider_name": item.get("provider_name"),
+            # Null when neither the source nor the state says which one it is.
+            "provider_config_key": provider(item),
             "mode": item.get("mode"),
             "actions": detail["actions"],
             **({"importing": {"id": {"redacted": True}}} if detail.get("importing") is not None else {}),
@@ -355,7 +399,8 @@ class OpenTofu(Adapter):
                 require(planned_outputs[name].get("sensitive") is True, "exported output must be marked sensitive")
             if name in output_changes and output_changes[name].get("actions") != ["delete"]:
                 require(output_changes[name].get("after_sensitive") is True, "exported output must be marked sensitive")
-        effects = reviewable_changes(data)
+        state = json.loads(self.state_file.read_bytes()) if self.state_file and self.state_file.is_file() else None
+        effects = reviewable_changes(data, state)
 
         def unknown(value):
             if isinstance(value, dict):

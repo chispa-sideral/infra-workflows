@@ -248,6 +248,17 @@ class SignedScopeTests(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaisesRegex(Rejected, "invalid scope frontmatter fields"):
                     verify(raw, self.sign(raw), self.signers, self.expected)
 
+    def test_a_scope_of_schema_4_binds_the_same_run_and_leaves_the_reviewer_to_the_tenant(self):
+        stacks = [*STACKS, {"id": "erp", "adapter": "odoo", "path": "infra/erp"}]
+        header = {"schema_version": 4, **self.expected}
+        raw = ("---\n" + yaml.safe_dump(header | {"stacks": stacks}) + "---\nScope.\n").encode()
+        verified = verify(raw, self.sign(raw), self.signers, self.expected)
+        self.assertEqual((verified["context"], verified["stacks"]), (header, stacks))
+        self.assertEqual((verified["reviewer"], verified["exports"]), (None, {}))
+        for name in self.expected:
+            with self.subTest(field=name), self.assertRaisesRegex(Rejected, "another execution context"):
+                document(raw, self.expected | {name: "another-context"})
+
     def test_optional_exports_frontmatter_validation_and_binding(self):
         base_header = {"schema_version": 3, **self.expected, **self.fixed}
         r1 = "age1" + "q" * 58

@@ -1,4 +1,4 @@
-"""The Cloudflare issuer: its scope field, its settings, the tokens it creates and the ones it deletes."""
+"""The Cloudflare issuer: its settings, the tokens it creates and the ones it deletes."""
 
 from datetime import UTC, datetime
 import json
@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from infra_broker.issuers import cloudflare
 from infra_broker.transport import Denied
 
-ACCOUNT, ZONE = "a" * 32, "b" * 32
+ACCOUNT = "a" * 32
 SETTINGS = {"account_id": ACCOUNT}
 MINTER = "minter-token-of-the-tenant"
 SECRET = {"account_id": ACCOUNT, "api_token": MINTER}
@@ -22,21 +22,18 @@ GROUPS = [
     {"id": "g-tunnel-write", "name": "Cloudflare Tunnel Write", "scopes": [ACCOUNT_SCOPE]},
     {"id": "g-access-account", "name": "Access: Apps and Policies Read", "scopes": [ACCOUNT_SCOPE]},
     {"id": "g-access-zone", "name": "Access: Apps and Policies Read", "scopes": [ZONE_SCOPE]},
+    {"id": "g-tokens-read", "name": "Account API Tokens Read", "scopes": [ACCOUNT_SCOPE]},
+    {"id": "g-tokens-write", "name": "Account API Tokens Write", "scopes": [ACCOUNT_SCOPE]},
     {"id": "g-dns-read", "name": "DNS Read", "scopes": [ZONE_SCOPE]},
     {"id": "g-dns-write", "name": "DNS Write", "scopes": [ZONE_SCOPE]},
+    {"id": "g-purge", "name": "Cache Purge", "scopes": [ZONE_SCOPE]},
     {"id": "g-twice-1", "name": "Twice Write", "scopes": [ZONE_SCOPE]},
     {"id": "g-twice-2", "name": "Twice Write", "scopes": [ZONE_SCOPE]},
-    {"id": "g-closed", "name": "Closed Write", "scopes": [ZONE_SCOPE], "is_selectable": False},
+    {"id": "g-closed", "name": "Closed Read", "scopes": [ZONE_SCOPE], "is_selectable": False},
+    {"id": "g-user", "name": "Memberships Read", "scopes": ["com.cloudflare.api.user"]},
+    {"id": "g-bucket", "name": "Bucket Item Read", "scopes": ["com.cloudflare.edge.r2.bucket"]},
 ]
-FIELD = {
-    "preview": {"account": ["Access: Apps and Policies Read"], "zone": ["DNS Read"]},
-    "apply": {"account": ["Cloudflare Tunnel Write"], "zone": ["DNS Read", "DNS Write"]},
-    "zones": [ZONE],
-}
-
-
-def stack(name="default", **changes):
-    return {"id": name, "cloudflare": {key: value for key, value in (FIELD | changes).items() if value is not None}}
+NAMED = {"account": ["Cloudflare Tunnel Write"], "zone": ["DNS Read", "DNS Write"]}
 
 
 def at(offset):
@@ -92,8 +89,8 @@ class CloudflareIssuerTests(unittest.TestCase):
         self.enterContext(patch.object(cloudflare, "fetch", side_effect=self.account.fetch))
         self.enterContext(patch.object(cloudflare.time, "time", return_value=NOW))
 
-    def issue(self, *stacks, write=True, request_ip=ADDRESSES, settings=SETTINGS, secret=SECRET):
-        return cloudflare.issue(settings, secret, "9001", list(stacks or [stack()]), write=write, request_ip=request_ip)
+    def issue(self, write=True, request_ip=ADDRESSES, settings=SETTINGS, secret=SECRET):
+        return cloudflare.issue_login(settings, secret, "9001", write=write, request_ip=request_ip)
 
     def refused(self, category, call, status=403):
         with self.assertRaises(Denied) as denied:
@@ -103,51 +100,60 @@ class CloudflareIssuerTests(unittest.TestCase):
     def posted(self):
         return [body for method, _, body in self.account.calls if method == "POST"]
 
-    def test_each_stack_gets_a_short_token_of_its_phase_for_the_callers_addresses(self):
-        issued = self.issue(stack(), stack("edge", zones=["*"]))
+    def test_a_job_gets_one_short_token_for_the_account_and_all_its_zones_from_the_callers_addresses(self):
+        self.assertEqual(self.issue(), {"api_token": "value-of-infra-workflows-job-9001-apply"})
+        (apply,) = self.posted()
+        account = f"{ACCOUNT_SCOPE}.{ACCOUNT}"
+        # Everything Cloudflare lets the minter grant there, except managing tokens: that would outlive the job.
+        groups = [
+            ["g-settings-read", "g-tunnel-write", "g-access-account", "g-tokens-read"],
+            ["g-access-zone", "g-dns-read", "g-dns-write", "g-purge", "g-twice-1", "g-twice-2"],
+        ]
+        resources = [{account: "*"}, {account: {ZONE_SCOPE + ".*": "*"}}]
         self.assertEqual(
-            issued,
-            [
-                {"api_token": "value-of-infra-workflows-job-9001-default"},
-                {"api_token": "value-of-infra-workflows-job-9001-edge"},
-            ],
-        )
-        first, second = self.posted()
-        account = {"effect": "allow", "resources": {f"{ACCOUNT_SCOPE}.{ACCOUNT}": "*"}}
-        zones = {"effect": "allow", "permission_groups": [{"id": "g-dns-read"}, {"id": "g-dns-write"}]}
-        self.assertEqual(
-            first,
+            apply,
             {
-                "name": "infra-workflows job 9001 default",
+                "name": "infra-workflows job 9001 apply",
                 "policies": [
-                    account | {"permission_groups": [{"id": "g-tunnel-write"}]},
-                    zones | {"resources": {f"{ZONE_SCOPE}.{ZONE}": "*"}},
+                    {"effect": "allow", "resources": where, "permission_groups": [{"id": group} for group in found]}
+                    for where, found in zip(resources, groups, strict=True)
                 ],
                 "expires_on": at(50 * 60),
                 "condition": {"request.ip": {"in": ADDRESSES}},
             },
         )
-        # Every zone means every zone of this one account.
-        self.assertEqual(second["policies"][1]["resources"], {f"{ACCOUNT_SCOPE}.{ACCOUNT}": {f"{ZONE_SCOPE}.*": "*"}})
 
-    def test_a_preview_gets_its_own_groups_each_resolved_at_its_level(self):
-        self.issue(write=False)
-        self.issue(stack(apply={"account": ["Cloudflare Tunnel Write"]}), settings=SETTINGS | {"ttl_minutes": 60})
-        preview, apply = self.posted()
-        groups = [policy["permission_groups"] for policy in preview["policies"]]
-        self.assertEqual(groups, [[{"id": "g-access-account"}], [{"id": "g-dns-read"}]])
-        # Zones that only the preview uses give an apply no zone policy.
-        self.assertEqual([list(policy["resources"]) for policy in apply["policies"]], [[f"{ACCOUNT_SCOPE}.{ACCOUNT}"]])
-        self.assertEqual(apply["expires_on"], at(60 * 60))
+    def granted(self):
+        return [[group["id"] for group in policy["permission_groups"]] for policy in self.posted()[-1]["policies"]]
+
+    def test_a_preview_only_reads(self):
+        self.issue(write=False, settings=SETTINGS | {"ttl_minutes": 60})
+        self.assertEqual(
+            self.granted(), [["g-settings-read", "g-access-account", "g-tokens-read"], ["g-access-zone", "g-dns-read"]]
+        )
+        self.assertEqual(
+            [self.posted()[-1][name] for name in ("name", "expires_on")], ["infra-workflows job 9001 preview", at(3600)]
+        )
+
+    def test_the_tenant_can_name_the_groups_of_a_phase_instead(self):
+        settings = SETTINGS | {"permissions": {"apply": NAMED}}
+        self.issue(settings=settings)
+        self.assertEqual(self.granted(), [["g-tunnel-write"], ["g-dns-read", "g-dns-write"]])
+        # The same name at the other level is another group, and the other phase keeps its default.
+        self.issue(settings=SETTINGS | {"permissions": {"apply": {"zone": ["Access: Apps and Policies Read"]}}})
+        self.assertEqual(self.granted(), [["g-access-zone"]])
+        self.issue(write=False, settings=settings)
+        self.assertEqual(len(self.granted()), 2)
 
     def test_nothing_is_created_without_addresses_or_with_a_name_that_is_not_one_selectable_group(self):
         self.refused("request_ip", lambda: self.issue(request_ip=[]))
         self.assertEqual(self.account.calls, [])
-        for name in ("No Such Write", "Twice Write", "Closed Write", "Cloudflare Tunnel Write", "dns write"):
-            # The first stack is fine, and still nothing is created for it.
+        for name in ("No Such Write", "Twice Write", "Closed Read", "Cloudflare Tunnel Write", "dns write"):
+            settings = SETTINGS | {"permissions": {"apply": {"zone": ["DNS Write", name]}}}
             with self.subTest(name=name):
-                bad = stack("bad", apply={"zone": [name]})
-                self.refused("cloudflare_permission", lambda: self.issue(stack(), bad))
+                self.refused("cloudflare_permission", lambda: self.issue(settings=settings))
+        with patch.dict(globals(), {"GROUPS": []}):
+            self.refused("cloudflare_permission", self.issue)
         self.assertEqual(self.posted(), [])
 
     def test_the_minter_token_is_used_only_for_the_account_it_was_wrapped_for(self):
@@ -170,7 +176,7 @@ class CloudflareIssuerTests(unittest.TestCase):
         for condition in ({"request.ip": reordered}, {"request_ip": reordered}, {"request_ip": {"in": ADDRESSES}}):
             with self.subTest(condition=condition):
                 self.account.answer = {"condition": condition}
-                self.assertEqual(len(self.issue()), 1)
+                self.assertIn("api_token", self.issue())
 
     def test_a_token_whose_restriction_or_expiry_is_not_confirmed_is_deleted(self):
         listed = {"in": ADDRESSES}
@@ -195,19 +201,19 @@ class CloudflareIssuerTests(unittest.TestCase):
                 self.refused("cloudflare_restriction", self.issue, 502)
                 self.assertEqual(self.account.tokens, [])
 
-    def test_a_failure_part_way_leaves_no_token_of_the_job_and_touches_no_other(self):
+    def test_a_token_whose_answer_was_lost_is_removed_and_no_other(self):
         self.account.add("infra-workflows job 90010 default", at(600))
         create = self.account.fetch
 
         def lose(method, *arguments):
-            """Creates the second token, but its answer never arrives."""
+            """Creates the token, but its answer never arrives."""
             answer = create(method, *arguments)
-            if method == "POST" and len(self.posted()) == 2:
+            if method == "POST":
                 raise Denied(502, "upstream")
             return answer
 
         with patch.object(cloudflare, "fetch", side_effect=lose):
-            self.refused("upstream", lambda: self.issue(stack(), stack("edge")), 502)
+            self.refused("upstream", self.issue, 502)
         self.assertEqual(self.account.names(), ["infra-workflows job 90010 default"])
         # A cleanup that fails as well hides nothing: the first failure is the answer.
         self.account.answer, self.account.failing = {"value": "short"}, {"DELETE": 500}
@@ -325,6 +331,8 @@ class CloudflareIssuerTests(unittest.TestCase):
             {"ttl_minutes": 60},
             {"prune_expired": "none"},
             {"prune_expired": True},
+            {"permissions": {"apply": NAMED}},
+            {"permissions": {"preview": {"zone": ["DNS Read"]}, "apply": {"account": ["Account API Tokens Read"]}}},
         ):
             with self.subTest(change=change):
                 self.assertTrue(cloudflare.valid_settings(SETTINGS | change))
@@ -341,6 +349,28 @@ class CloudflareIssuerTests(unittest.TestCase):
             {"prune_expired": None},
             {"prune_expired": ["own"]},
             {"zones": []},
+            *(
+                {"permissions": value}
+                for value in (None, {}, [], "DNS Read", {"zones": {}}, {"apply": {}}, {"apply": []})
+            ),
+            *(
+                {"permissions": {"apply": groups}}
+                for groups in (
+                    {"zone": []},
+                    {"zone": "DNS Write"},
+                    {"zone": ["DNS Write", "DNS Write"]},
+                    {"zone": [f"Group {n} Write" for n in range(257)]},
+                    {"zone": [7]},
+                    {"zone": ["DNS Write "]},
+                    {"zone": ["DNS\nWrite"]},
+                    {"zone": ["x" * 129]},
+                    {"zone": ["DNS Write"], "user": ["Memberships Read"]},
+                    {"account": ["Account API Tokens Write"]},
+                    {"account": ["API Tokens Write"]},
+                    {"account": ["account api tokens edit"]},
+                )
+            ),
+            *({"permissions": {"preview": {"zone": [name]}}} for name in ("DNS Write", "Cache Purge")),
         ]:
             with self.subTest(change=change):
                 self.assertFalse(cloudflare.valid_settings(SETTINGS | change))

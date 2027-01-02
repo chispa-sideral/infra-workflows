@@ -19,10 +19,10 @@ machinery around it. It owns the following and nothing more:
 - **Provider logins, one per provider and phase for the whole tenant:** a
   read-only one in `config/providers-preview.sops.json` and a privileged one in
   `config/providers-apply.sops.json`, with the cloud identities behind them.
-  Three kinds of login have no entry there: the [broker](broker.md) mints an
-  `integrations/github` token for each repository, and issues the keys of
-  `odoo` stacks and the tokens of stacks that declare their
-  [Cloudflare permissions](usage.md#the-cloudflare-permissions-of-a-stack).
+  Three kinds of login come from the [broker](broker.md) instead: an
+  `integrations/github` token for each repository, the keys of `odoo` stacks and,
+  in the phases the tenant [opts in to](bootstrap.md#issued-provider-logins), the
+  Cloudflare token of a job.
 - **The config plane and trust roots:** `config/allowed_signers`,
   `config/keys.json`, `config/settings.json`, `config/reviewer.sops.json`,
   `config/sentry.sops.json` and `.sops.yaml`; the tenant's GitHub Apps and
@@ -50,6 +50,33 @@ identity, release workflow, and the secrets and variables of its repository.
 
 Infrastructure that several consumers share belongs in the `infra/` of one
 consumer repository. It never belongs in the state repository.
+
+### The signed scope is closed
+
+The frontmatter of `infra/scope.md` holds only what the core of this product
+owns: which repository and branch may run, what runs, who receives outputs and
+which other repositories get a token. From schema 4 on, these are all its fields:
+
+- **Top level:** `schema_version`, `repository`, `repository_id`, `owner_id`,
+  `ref`, `stacks`, `exports` and `grants`.
+- **Each entry of `stacks`:** `id`, `adapter`, `path` and `providers`.
+
+A provider, adapter or issuer never adds a field, whatever it needs. Each other
+fact has a place already:
+
+| What | Where |
+| --- | --- |
+| A limit on what a consumer may change | The scope's prose, which the gates read |
+| Which resources, provider configurations and accounts a stack uses | The native source in `infra/` |
+| Which logins and reviewers the tenant uses | The tenant's `config/` |
+| How an issuer reaches its target, and as whom | The tenant's entry in the [broker's configuration](broker.md#configuration) |
+
+A test of [the contract suite](../tests/contract/test_broker_wire.py) holds the
+workflow and the broker to exactly these fields. Schemas 1 to 3 also have
+`environment`, `infrastructure_path`, `reviewer`, `reviewers` and, on `odoo` stacks,
+`odoo_user` and `runtime_keys`. They are accepted
+[until every repository has moved](usage.md#move-a-scope-to-schema-4), and nothing is
+added to them.
 
 ### Why the login is not the boundary
 

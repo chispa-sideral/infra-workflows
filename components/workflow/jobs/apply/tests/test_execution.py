@@ -292,6 +292,7 @@ class ExecutionTests(unittest.TestCase):
             {
                 "github": {"repository": "org/project"},
                 "stacks": [{"id": "default", "adapter": "opentofu", "path": "infra"}],
+                "signed_scope": {"context": {"owner_id": "456"}},
             },
         )
         self.assertEqual(prepared["sources"], sources)
@@ -384,6 +385,7 @@ import {
             {
                 "github": {"repository": self.boot.state_repository},
                 "stacks": [{"id": "default", "adapter": "opentofu", "path": "infra"}],
+                "signed_scope": {"context": {"owner_id": "456"}},
             },
         )
         self.assertEqual(set(prepared["sources"]), {"infra/main.tf"})

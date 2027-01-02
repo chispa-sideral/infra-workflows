@@ -355,6 +355,12 @@ class SchedulingTests(unittest.TestCase):
         for name in ("plans-preview", "apply"):
             with self.subTest(job=name):
                 self.assertEqual(self.jobs[name]["env"]["INFRA_STACKS"], "${{ needs.trust-gate.outputs.stacks }}")
+                # Each phase has logins of its own.
+                logins = name.removeprefix("plans-") + "_logins"
+                self.assertEqual(self.jobs["trust-gate"]["outputs"][logins], f"${{{{ steps.gate.outputs.{logins} }}}}")
+                self.assertEqual(
+                    self.jobs[name]["env"]["INFRA_LOGINS"], f"${{{{ needs.trust-gate.outputs.{logins} }}}}"
+                )
                 action = yaml.load((jobs / name / "action.yml").read_text(), Loader=UniqueLoader)
                 tofu = next(step for step in action["runs"]["steps"] if step.get("id") == "tofu")
                 self.assertEqual(tofu["if"], "contains(fromJSON(env.INFRA_STACKS).*.adapter, 'opentofu')")

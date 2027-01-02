@@ -101,7 +101,7 @@ The recovery identity also reads tenant data
 | --- | --- | --- |
 | `config/allowed_signers` | Yes | Plain SSH public keys limited to `namespaces="infra-workflows-scope"`. |
 | `config/keys.json` | Yes | Plain JSON [key registry](broker.md#tenant-key-registry): the wrapped config identity and, per admitted repository ID, its wrapped state identity. |
-| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional [`github_provider`](#github-provider-optional-permissions), optional [`request_ip`](#runner-addresses), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (default `adapter`/`model`, optional `allowed` consumer `(adapter, model)` allowlist, and optional `base_url`/`auth` or per-adapter `adapters` keyless endpoints). |
+| `config/settings.json` | No | Plain JSON: optional [`tailscale`](#tailscale-connectivity), optional [`github_provider`](#github-provider-optional-permissions), optional [`request_ip`](#runner-addresses), optional [`issued_logins`](#issued-provider-logins), optional `recovery_recipient` (`age1...`), optional `workflow_repository` (default `chispa-sideral/infra-workflows`), optional `reviewer` (default `adapter`/`model`, optional `allowed` consumer `(adapter, model)` allowlist, and optional `base_url`/`auth` or per-adapter `adapters` keyless endpoints). |
 | `config/providers-preview.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for read-only planning. |
 | `config/providers-apply.sops.json` | No | SOPS-encrypted JSON map of shared provider logins for apply. |
 | `config/reviewer.sops.json` | When any authorized reviewer adapter uses vendor auth | SOPS-encrypted JSON holding `claude_oauth_token` or `anthropic_api_key` (not both) for `claude`, and/or `openai_api_key` for `codex`. Never decrypted when the selected adapter uses `base_url` with `"auth": "none"`. |
@@ -168,6 +168,34 @@ be a base process variable such as `PATH` or `HOME`, `ENV`, `SHELLOPTS`,
 `GITHUB_`, `GIT_`, `LD_`, `DYLD_`, `PYTHON`, `SSH_`, `BASH`, `NODE_`, `NPM_` or
 `ANSIBLE_`. The job that
 reads the file fails on a selected profile that breaks these rules.
+
+### Issued provider logins
+
+For some providers the broker can issue a login for each job, so that the tenant
+stores none. `issued_logins` in `config/settings.json` opts the tenant in, for each
+phase on its own:
+
+```json
+{
+  "issued_logins": {
+    "preview": ["cloudflare/cloudflare"],
+    "apply": ["cloudflare/cloudflare"]
+  }
+}
+```
+
+- **Providers:** `cloudflare/cloudflare` is the only one so far. Set up
+  [its issuer](#cloudflare-job-tokens) first. Every job fails on another name.
+- **It is for the whole tenant.** In a listed phase, every `opentofu` stack whose
+  lockfile has the provider gets the issued login, and its profile in
+  `config/providers-<phase>.sops.json` is ignored. Nothing falls back to that
+  profile: when the broker cannot issue the login, the job fails at bootstrap.
+- **A phase that is not listed** keeps the profile.
+- **Other tenants:** a repository of another tenant gets a login here only in a listed
+  phase, and only with
+  [this tenant's endorsement](broker.md#logins-of-another-tenant) of its scope.
+- **When to add it:** an earlier workflow release refuses the field and fails every
+  job, so add it only [after `v2` has moved](releases.md#switch-a-tenant-to-issued-cloudflare-logins).
 
 ### A login names no single repository
 
@@ -469,7 +497,7 @@ Keep the two users separate, and use neither as a person's account:
 | User | Rights | Used by |
 | --- | --- | --- |
 | Broker account | Internal user without administrator rights, with password login over RPC. | The broker, only to run the server action. The action refuses to mint a key for it. |
-| Infra-runner user | Internal user with **Administration / Settings** and **Extra Rights / Contact Creation** rights, without a password. | `odoo` stacks, which name its ID in [`odoo_user`](usage.md#the-odoo-user-of-a-stack) and receive a key for each job. |
+| Infra-runner user | Internal user with **Administration / Settings** and **Extra Rights / Contact Creation** rights, without a password. | `odoo` stacks, which [run as it](usage.md#the-odoo-user-of-a-stack) and receive a key for each job. |
 
 1. **Broker account.** Create the internal Odoo user the broker logs in as and
    note its numeric user ID. Password login over RPC must work for it, so without
@@ -535,28 +563,24 @@ Keep the two users separate, and use neither as a person's account:
    stops running it when that user is no longer an administrator; assign it to
    the infra-runner user now.
    Delete `plan.json`, and keep `recovery.json`.
-4. **Broker.** Give the operator the origin, database, service login, action ID
+4. **Broker.** Give the operator the origin, database, service login, action ID,
+   the user ID of the infra-runner user as `job_user`
    and the [wrapped password](broker.md#wrap-an-issuers-secret) for the tenant's
-   `issuers.odoo` [settings](broker.md#configuration). The broker must be of a
-   release that has the issuer before anyone signs a scope with `odoo_user`: an
-   older one refuses the whole scope, its grants included.
+   `issuers.odoo` [settings](broker.md#configuration). On a tenant that already runs
+   `odoo` stacks, read [what setting `job_user` changes](broker.md#configuration)
+   first.
 5. **Org Provider App.** Install it with `Contents: Read` on each consumer with
    an `odoo` stack; the broker reads the signed scope with it. The state
    repository needs nothing more.
 6. **Maintenance.** Declare the directory
    as an ordinary [`odoo` stack](adapters.md#the-odoo-adapter) of `OWNER/infra-state`, which maintains these
-   records from then on. Set its `odoo_user` to the infra-runner user's ID; only
-   an administrator can edit server actions. To update, copy the module from
+   records from then on. Only an administrator can edit server actions, so
+   `job_user` has to be one. To update, copy the module from
    the new release tag in a reviewed pull request.
 
-Every other `odoo` stack of the tenant can name the infra-runner user too, so a
+Every other `odoo` stack of the tenant runs as the infra-runner user too, so a
 new consumer needs no Odoo setup of its own. Its jobs then hold administrator
-keys, previews included; where a stack needs less, name a service user with
-narrower rights for that consumer.
-
-A stack that has to run before the infra-runner user exists names an existing
-administrator's ID. Once an apply or the first deployment has created the user,
-change `odoo_user`.
+keys, previews included.
 
 An Odoo administrator can edit the action and so decide who gets a key. The
 action's checks protect against every other user. To move the broker to another
@@ -564,42 +588,47 @@ account, change `brokerUserId` and the broker's settings together.
 
 ### Cloudflare job tokens
 
-A stack that declares its [Cloudflare permissions](usage.md#the-cloudflare-permissions-of-a-stack)
-needs no `cloudflare/cloudflare` login in the provider files. The broker creates
-an API token for each such stack of a job, limited to those permissions and to
-the tenant's runner addresses; [the Cloudflare issuer](broker.md#the-cloudflare-issuer)
-describes how. One tenant has one Cloudflare account here.
+The broker can create a Cloudflare API token for each job, limited to the tenant's
+runner addresses, in place of the `cloudflare/cloudflare` login in the provider
+files. [The Cloudflare issuer](broker.md#the-cloudflare-issuer) describes what such a
+token may do. One tenant has one Cloudflare account here.
 
 1. **Runner addresses.** Declare [`request_ip`](#runner-addresses). Without it
    no token is issued.
 2. **Minter token.** In the Cloudflare account, create an account-owned API token
    with `Account API Tokens: Edit` (`Account API Tokens Write` in the API) for
-   that account. Cloudflare decides what it may pass on: when it refuses a
-   permission group, the job fails at bootstrap with `cloudflare_permission` or
-   `cloudflare`. This token can create a token with any permission it may pass on,
-   so it goes to the broker's operator alone. Never put it in `config/`, in a
-   provider file or in a repository.
+   that account. Cloudflare decides what it may pass on. This token can create a token
+   with any permission it may pass on, so it goes to the broker's operator alone.
+   Never put it in `config/`, in a provider file or in a repository.
 3. **Limit the minter token to the broker,** when the operator has given the broker
    [a fixed address](broker.md#give-the-broker-a-fixed-address): set the token's
    client IP filter to that address. It is not one of the runner addresses, because
    the broker makes these calls. Without a fixed address, leave the filter off.
 4. **Broker.** Give the operator the account ID and the
    [wrapped token](broker.md#wrap-an-issuers-secret) for the tenant's
-   `issuers.cloudflare` [settings](broker.md#configuration). The broker must be of
-   a release that has the issuer before anyone signs a scope with `cloudflare`: an
-   older one refuses the whole scope, its grants included.
-5. **Org Provider App.** Install it with `Contents: Read` on each consumer with
-   such a stack; the broker reads the signed scope with it. The state repository
-   needs nothing more.
-6. **Retire the static login.** A stack that declares `cloudflare` ignores the
-   `cloudflare/cloudflare` profile, and every other stack keeps using it. Once all
-   of the tenant's stacks declare it, remove the profile from both provider files
-   and delete the static tokens in Cloudflare.
+   `issuers.cloudflare` [settings](broker.md#configuration).
+5. **Org Provider App.** Install it with `Contents: Read` on each consumer whose
+   stacks use the provider; the broker reads the signed scope with it. A consumer
+   without it fails at bootstrap with `provider` or `installation` once the tenant
+   opts in. The state repository needs nothing more.
+6. **Opt in to `preview`** in [`issued_logins`](#issued-provider-logins) and let every
+   consumer's next pull request run. When Cloudflare refuses the full set of groups,
+   the job fails at bootstrap with `cloudflare`: have the operator name the groups in
+   `permissions`.
+7. **Opt in to `apply`,** then remove the provider from both provider files and delete
+   the static tokens in Cloudflare.
 
-To let a repository of another tenant act on this tenant's account, nothing more
-is needed than steps 2 to 4 and a signature on
-[that repository's scope](usage.md#stacks-of-another-tenant). Read
-[what that signature means](broker.md#stacks-of-another-tenant) first.
+**Keep a shared login for `apply`** when a stack of the tenant manages
+`cloudflare_account_token` resources, for example the token an application uses at run
+time. No issued token can manage API tokens. Opt in to `preview` alone, and keep in
+`config/providers-apply.sops.json` a token created in the dashboard, with its client IP
+filter set to the [runner addresses](#runner-addresses). Repositories of other tenants
+then cannot apply to this account either, because that needs the `apply` opt-in.
+
+To let a repository of another tenant act on this tenant's account, take steps 2 to
+4, opt in to both phases, and sign
+[an endorsement](usage.md#another-tenants-cloudflare-account) of that repository's
+scope. Read [what that means](broker.md#logins-of-another-tenant) first.
 
 ### Runner addresses
 
@@ -624,11 +653,11 @@ tenant's preview and apply jobs reach the internet:
   one. List the IPv6 addresses too if jobs can use them: Cloudflare refuses a
   token from an address that is not listed.
 - **In another tenant's account** the same addresses apply: a token for
-  [a stack of another tenant](usage.md#stacks-of-another-tenant) is limited to the
-  calling tenant's `request_ip`. That tenant trusts this list, so keep it as narrow
+  [another tenant's account](usage.md#another-tenants-cloudflare-account) is limited to
+  the calling tenant's `request_ip`. That tenant trusts this list, so keep it as narrow
   as the jobs' real egress.
-- **When to add it:** an earlier workflow release refuses the field and fails every
-  job, so add it only [after `v2` has moved](releases.md#switch-a-tenant-to-issued-cloudflare-tokens).
+- **When to add it:** a workflow release before `v2.4.0` refuses the field and fails
+  every job.
 
 ### Repair an Odoo recovery journal
 
