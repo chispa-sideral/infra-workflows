@@ -139,7 +139,8 @@ resource "cloudflare_dns_record" "partner_app" {
 }
 ```
 
-`789` is the partner's numeric GitHub owner ID. The partner opts in once and signs
+`789` is the partner's numeric GitHub owner ID. The partner has
+[the Cloudflare issuer](../bootstrap.md#cloudflare-job-tokens) set up once and signs
 [an endorsement](../usage.md#another-tenants-cloudflare-account) of the scope, whose
 prose has to cover the change, for example: "In the account of tenant 789
 (partner), only DNS records of `app.partner.example`."

@@ -322,8 +322,9 @@ lease, and code that runs later in the job cannot obtain more. The broker:
      reviewed source says, which the broker does not read;
    - the provider in [`issued_logins`](bootstrap.md#issued-provider-logins) of the
      tenant's `config/settings.json`, for the phase that the verified environment
-     proves. For another tenant that is the other tenant's file, and the scope needs
-     [its endorsement](#logins-of-another-tenant).
+     proves. A login of another tenant needs
+     [that tenant's endorsement](#logins-of-another-tenant) instead, and neither
+     tenant's `issued_logins`.
 5. Unwraps the secret of every issuer involved, and only then asks the first one. The
    request names no stack, user, host, phase, permission or commit.
 
@@ -364,7 +365,7 @@ and each issuer add their own.
 A job can also receive a provider login of another tenant of the same broker, for
 example a token for its Cloudflare account, when its root
 [declares a variable for it](usage.md#another-tenants-cloudflare-account). That tenant
-has to endorse the scope and to have opted in itself.
+has to endorse the scope and to have the provider's issuer in the broker's configuration.
 
 The calling tenant stays responsible for the run: its signers, gates, state,
 repository and `request_ip` apply. The other tenant contributes its issuer
@@ -372,14 +373,14 @@ alone. For each such tenant, the broker:
 
 1. Takes the entry under that bare owner ID in its configuration. An
    `OWNER_ID/REPOSITORY_ID` entry never serves here.
-2. Reads `config/allowed_signers` and `config/settings.json` on the protected `main`
-   of that tenant's state repository, with that tenant's State App.
+2. Reads `config/allowed_signers` on the protected `main` of that tenant's state
+   repository, with that tenant's State App.
 3. Requires `infra/scope.md.<owner_id>.sig` in the job's commit, where `<owner_id>` is
    the other tenant's: a signature by one of those signers, in the
    `infra-workflows-scope` namespace, over the line
    `infra-workflows endorsement <owner_id>` and then the exact bytes of the
    `infra/scope.md` the job runs under.
-4. Requires the provider in that tenant's `issued_logins` for the job's phase.
+4. Requires the provider's issuer under that entry's `issuers`.
 5. Unwraps the issuer's secret with that tenant's own `kms_key` and owner ID.
 6. Before anything is issued, records the tenant and its issuers in
    `leases/<calling owner_id>/<check_run_id>-tenants`. This is a second object
@@ -388,6 +389,11 @@ alone. For each such tenant, the broker:
    branch or a removed signer does not keep a job from cleaning up, and a job
    without a record causes no request to another tenant.
 
+That tenant's `issued_logins` has no say here. It chooses between the issued and the
+shared login for the tenant's own repositories, and another tenant's job can never
+receive the shared one. The verified environment alone decides whether the token
+reads, in a preview, or also writes, in an apply.
+
 The signed line is there because no field of a scope names another tenant. Without
 it, a signer admitted by both tenants would open the other one with every scope
 signed for the first, and a copy of `infra/scope.md.sig` would pass as the
@@ -395,8 +401,9 @@ endorsement.
 
 **What an endorsement means:**
 
-- **It opens the whole account** to that repository, for each phase the tenant has
-  opted in to. What the repository then does there is limited by the scope's
+- **It opens the whole account** to that repository, to read in a preview and to write
+  in an apply, also where the endorsing tenant's own repositories use the shared
+  login. What the repository then does there is limited by the scope's
   prose and the calling tenant's gates, so read the prose before signing.
 - It covers the whole scope: which repository and branch may act, and every stack
   and limit in the document. Any change to the file needs a new endorsement.
@@ -407,9 +414,11 @@ endorsement.
 - **It is withdrawn by removing the signer** from the endorsing tenant's
   `config/allowed_signers`, which withdraws everything that key ever signed. Use
   a dedicated signing key per cross-tenant relation when one must be
-  withdrawable without the others. Removing the phase from `issued_logins` closes
-  the account to every other tenant at once, and returns the tenant's own jobs to
-  its shared login.
+  withdrawable without the others. Removing a phase from `issued_logins` withdraws
+  nothing from another tenant. To close the account to every other tenant at once,
+  have the broker's operator remove the issuer from the tenant's entry, while no job
+  that holds one of its tokens is running; the tenant's own jobs then get no issued
+  login either.
 - **The endorsing tenant trusts the caller's addresses and runners.** A token is
   limited to the `request_ip` of the **calling** tenant, which the other one cannot
   see or change from its side, and the calling tenant's runners hold it.
@@ -418,8 +427,7 @@ Refusals: `target` means the broker serves no tenant under that owner ID,
 `target_signature` that the commit holds no endorsement of exactly this scope by a
 signer that tenant admits, `target_signers` that its `config/allowed_signers` is
 missing or invalid, `state_app` that its State App cannot read its state repository,
-`issued_logins` that it, or the calling tenant, did not opt in for this phase, and
-`issuer_settings` that it has no settings for the issuer.
+and `issuer_settings` that it has no settings for the issuer.
 
 ### Runtime keys
 
@@ -990,9 +998,8 @@ Then commit the production digest under `refs/tags/v2` and move `v2`.
   [jobs of another tenant](#logins-of-another-tenant), and whose own
   repositories run nothing, needs less: an entry under its owner ID with
   `state_repository`, `state_app`, `kms_key` and `issuers`, and on `main` of that state
-  repository `config/allowed_signers` and a `config/settings.json` with
-  `issued_logins`. It needs no `config/keys.json`, no Org Provider App and no
-  federation grant.
+  repository `config/allowed_signers`. It needs no `config/settings.json`, no
+  `config/keys.json`, no Org Provider App and no federation grant.
 - **Repository:** the tenant administrator adds the repository's ID with a
   newly wrapped state identity under `repositories` in `config/keys.json`. This
   applies to the state repository itself when it carries its own `infra/`.

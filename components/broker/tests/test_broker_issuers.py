@@ -188,10 +188,10 @@ class FakeCloud:
 
     def config_files(self, token, repository, names, refusal=None):
         if repository == "other/infra-state":
-            assert (token, names, refusal) == ("IvOther-token", ("allowed_signers", "settings.json"), "target_signers")
+            assert (token, refusal) == ("IvOther-token", "target_signers")
             files = {"allowed_signers": self.other_signers}
             files["settings.json"] = self.other_settings and json.dumps(self.other_settings).encode()
-            return CONFIG_COMMIT, {name: body for name, body in files.items() if body is not None}
+            return CONFIG_COMMIT, {name: files[name] for name in names if files[name] is not None}
         registry = {"config": "config", "repositories": {"123": "state", "900": "own"}}
         files = {"keys.json": json.dumps(registry).encode(), "allowed_signers": self.signers}
         if self.settings is not None:
@@ -553,19 +553,36 @@ class IssuedCredentialTests(unittest.TestCase):
         self.cloud.signatures = {f"scope.md.{OTHER}.sig": self.endorse(raw)}
         self.assertEqual(list(self.logins(THEIRS)["issued"]), [THEIRS])
 
-    def test_another_tenant_opts_in_by_phase_itself_and_needs_an_entry_of_its_own_with_the_issuer(self):
+    def test_an_endorsed_login_is_issued_whatever_the_other_tenant_opted_its_own_repositories_in_to(self):
         self.foreign_scope()
-        # What the caller's tenant opted in to says nothing about the other one, and the other way round.
-        self.cloud.settings = {"issued_logins": OPTED_IN}
-        for settings in (None, {"issued_logins": {"preview": [EDGE]}}):
+        self.cloud.settings = {"request_ip": ADDRESSES}
+        issued = {THEIRS: {"token": f"{CREDENTIAL}-of-foreign-{SECRET}"}}
+        for settings in ({"issued_logins": {"preview": [EDGE], "apply": []}}, {"issued_logins": {}}, {}, None):
             self.cloud.other_settings = settings
-            with self.subTest(settings=settings):
-                self.refused("issued_logins", body={"logins": [THEIRS]})
-        self.cloud.settings, self.cloud.other_settings = None, {"issued_logins": OPTED_IN}
-        self.refused("issued_logins", body={"logins": [EDGE]})
+            for environment, write in ((service.PLANNER, False), (service.EXECUTOR, True)):
+                with self.subTest(settings=settings, environment=environment):
+                    self.edge.calls.clear()
+                    self.cloud.records.clear()
+                    self.assertEqual(self.logins(THEIRS, environment=environment)["issued"], issued)
+                    call = ("issue_login", SETTINGS, {"token": "foreign-" + SECRET}, "9001", write, ADDRESSES)
+                    self.assertEqual(self.edge.calls, [call])
+                    self.assertEqual(self.cloud.records["9001-tenants"], b'{"777": ["edge"]}')
+
+    def test_an_endorsement_replaces_neither_the_other_tenants_issuer_nor_the_callers_own_opt_in(self):
+        raw = self.foreign_scope()
+        self.cloud.other_settings = {"issued_logins": {"preview": [EDGE], "apply": []}}
+        for signature in (None, self.endorse(raw, "stranger")):
+            self.cloud.signatures = {} if signature is None else {f"scope.md.{OTHER}.sig": signature}
+            self.refused("target_signature", body={"logins": [THEIRS]})
+        self.foreign_scope()
+        # The caller's own login, also beside one of the other tenant that it may have.
+        self.cloud.settings = {"issued_logins": {"preview": [EDGE], "apply": []}}
+        for logins in ([EDGE], [THEIRS, EDGE]):
+            self.refused("issued_logins", body={"logins": logins})
         self.refused("body", 400, body={"logins": ["456/example/edge"]})
         self.broker = service.Broker(foreign_configuration(issuers=None), self.cloud)
-        self.refused("issuer_settings", body={"logins": [THEIRS]})
+        for environment in (service.PLANNER, service.EXECUTOR):
+            self.refused("issuer_settings", body={"logins": [THEIRS]}, environment=environment)
         tenants = self.broker.config["tenants"]
         # An entry for one repository of that owner is not the tenant a login names.
         tenants[f"{OTHER}/9"] = tenants.pop(OTHER)

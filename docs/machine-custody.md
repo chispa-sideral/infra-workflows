@@ -120,7 +120,8 @@ operating-system boundary between processes of the same user.
 **Issued logins.** A target's long-lived login is an issuer's secret: wrapped by
 the tenant's KMS key in the broker's configuration, for one issuer, and
 unwrapped only inside the broker. A job receives credentials for the stacks of
-its own signed scope, and for a provider only in a phase its tenant opted in to. It
+its own signed scope, and for a provider only in a phase its tenant opted in to or,
+in another tenant's account, with that tenant's endorsement. It
 can have only those revoked, and each stack's process
 receives only its own. For Odoo the password is sent only to the host it was
 wrapped for, the action in Odoo refuses every caller but the service account and
@@ -138,9 +139,9 @@ these logins do not protect against is listed under
 [the Cloudflare issuer](broker.md#the-cloudflare-issuer).
 
 **Logins of another tenant.** The broker issues a login of another tenant's issuer
-only when that tenant opted in for the job's phase and a signer in its own
-`config/allowed_signers` endorsed the exact scope the job runs under, by a signature
-that names the tenant. Each tenant's secret stays wrapped by its own KMS key. The
+only when a signer in that tenant's own `config/allowed_signers` endorsed the exact
+scope the job runs under, by a signature that names the tenant. The endorsement covers
+both phases, whatever that tenant's `issued_logins` says for its own repositories. Each tenant's secret stays wrapped by its own KMS key. The
 login reaches only the stack whose reviewed source declares an ephemeral, sensitive
 variable for it, in that variable, so OpenTofu writes it to no plan or state. That one
 process then holds logins of several tenants, and its source decides which one each

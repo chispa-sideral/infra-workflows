@@ -1,5 +1,26 @@
 # Releases and migration
 
+## Unreleased — an endorsement alone opens another tenant's Cloudflare account
+
+This changes the broker alone: it takes effect when the operator deploys the next
+`broker-v*` release, and callers and `v2` change nothing.
+
+- **Logins of another tenant:** a repository whose scope another tenant
+  [endorsed](broker.md#logins-of-another-tenant) gets a token in that tenant's account
+  in `preview` and in `apply`, whatever that tenant's `issued_logins` says. The
+  tenant can so keep `"apply": []`, and with it a shared login that manages
+  `cloudflare_account_token` resources, for its own repositories. The endorsement and
+  the tenant's `issuers.cloudflare` at the broker are both still required.
+- **A tenant's own repositories** get an issued login only in the phases
+  `issued_logins` lists, as before.
+
+**Before the operator deploys it,** each tenant with `issuers.cloudflare` reviews the
+endorsements it has signed. Each one then opens the account for writing in `apply`, also
+where the missing `apply` opt-in refused that until now, and removing a phase from
+`issued_logins` no longer closes the account to other tenants. To withdraw an
+endorsement, remove its signer from `config/allowed_signers`; to close the account to
+every other tenant, have the operator remove the issuer.
+
 ## v2.5.0 and broker-v0.6.0 (2027-01-02) — closed scope (schema 4) and tenant-wide issued Cloudflare logins
 
 A repository with a signed scope of schemas 1 to 3 changes nothing, with two

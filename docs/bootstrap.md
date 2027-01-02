@@ -193,9 +193,9 @@ phase on its own:
   `config/providers-<phase>.sops.json` is ignored. Nothing falls back to that
   profile: when the broker cannot issue the login, the job fails at bootstrap.
 - **A phase that is not listed** keeps the profile.
-- **Other tenants:** a repository of another tenant gets a login here only in a listed
-  phase, and only with
-  [this tenant's endorsement](broker.md#logins-of-another-tenant) of its scope.
+- **Other tenants:** the list says nothing about them. A repository of another tenant
+  gets a login here in both phases, listed or not, once the issuer is set up and
+  [this tenant endorsed](broker.md#logins-of-another-tenant) its scope.
 - **When to add it:** an earlier workflow release refuses the field and fails every
   job, so add it only [after `v2` has moved](releases.md#switch-a-tenant-to-issued-cloudflare-logins).
 
@@ -624,11 +624,11 @@ token may do. One tenant has one Cloudflare account here.
 `cloudflare_account_token` resources, for example the token an application uses at run
 time. No issued token can manage API tokens. Opt in to `preview` alone, and keep in
 `config/providers-apply.sops.json` a token created in the dashboard, with its client IP
-filter set to the [runner addresses](#runner-addresses). Repositories of other tenants
-then cannot apply to this account either, because that needs the `apply` opt-in.
+filter set to the [runner addresses](#runner-addresses). A repository of another tenant
+whose scope this tenant endorsed still applies with an issued token.
 
 To let a repository of another tenant act on this tenant's account, take steps 2 to
-4, opt in to both phases, and sign
+4 and sign
 [an endorsement](usage.md#another-tenants-cloudflare-account) of that repository's
 scope. Read [what that means](broker.md#logins-of-another-tenant) first.
 

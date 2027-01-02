@@ -304,7 +304,7 @@ class Broker:
         return settings
 
     def _opted_in(self, files, provider, write):
-        """Require that a tenant's own settings have the login of `provider` issued for the job's phase."""
+        """Require that the caller's tenant has the login of `provider` issued for the job's phase."""
         logins = self._settings(files).get("issued_logins", {})
         allow(valid_logins(logins), "settings")
         allow(provider in logins.get("apply" if write else "preview", []), "issued_logins")
@@ -362,7 +362,7 @@ class Broker:
         return commit, grants.scope(signed, signers, identity), signed, reader
 
     def _endorse(self, target, claims, commit, signed, reader):
-        """Require the tenant `target`'s endorsement of the exact scope of this job; returns its `config/` files.
+        """Require the tenant `target`'s endorsement of the exact scope of this job.
 
         The same commit holds it in a file named after `target`. The caller's own signature never stands in for
         it: no field of the scope names `target`, so a signer of both tenants has not said so by signing the scope.
@@ -374,7 +374,7 @@ class Broker:
             )
         except Denied as denied:
             raise (Denied(403, "state_app") if denied.status == 403 else denied) from None
-        names, refusal = ("allowed_signers", "settings.json"), "target_signers"
+        names, refusal = ("allowed_signers",), "target_signers"
         _, config = self.cloud.config_files(state_reader, tenant["state_repository"], names, refusal)
         try:
             signers = grants.signers(config.get("allowed_signers"))
@@ -386,31 +386,33 @@ class Broker:
             grants.endorsed(signed[0], endorsement, signers, target)
         except Denied as denied:
             raise (Denied(403, "target_signature") if denied.status == 403 else denied) from None
-        return config
 
     def _issued(self, claims, tenant, check, state_reader, files, write, issue, logins):
         """Credentials for each stack whose adapter an issuer serves, and the logins asked for by provider.
 
         That a stack uses a provider is the reviewed source's to say, so the request names the logins.
-        What a job may have is decided here: by its signed scope, its tenant's settings for the phase
-        and, for another tenant's login, that tenant's settings and endorsement.
+        What a job may have is decided here: by its signed scope and, for its own tenant's login, that
+        tenant's settings for the phase. Another tenant's login needs that tenant's endorsement and issuer
+        instead: its `issued_logins` chooses between two logins of its own repositories, and no other
+        tenant's job can receive the shared one.
         """
         commit, scope, signed, reader = self._own_scope(claims, tenant, state_reader, files)
         owner, issuers = claims["repository_owner_id"], login_issuers()
         # Each entry is the tenant, None for the caller's own, the issuer, and the login or the stacks it is for.
         wanted = [(None, issuer, stacks) for issuer, stacks in grants.issuable(scope).items()] if issue else []
-        settings, foreign = {None: files}, {}
+        foreign = {}
         for login in logins:
             *tenants, namespace, name = login.split("/")
             target, provider = tenants[0] if tenants else None, f"{namespace}/{name}"
             allow(target != owner and provider in issuers, "body", 400)
             allow(grants.can_use(scope, provider), "scope")
-            if target not in settings:
-                settings[target] = self._endorse(target, claims, commit, signed, reader)
-            self._opted_in(settings[target], provider, write)
-            wanted.append((target, issuers[provider], login))
-            if target:
+            if target is None:
+                self._opted_in(files, provider, write)
+            else:
+                if target not in foreign:
+                    self._endorse(target, claims, commit, signed, reader)
                 foreign.setdefault(target, []).append(issuers[provider])
+            wanted.append((target, issuers[provider], login))
         request_ip = self._request_ip(files)
         # Every secret is unwrapped before the first credential exists.
         unwrapped = [self._issuer(tenant, owner, issuer, target) for target, issuer, _ in wanted]
