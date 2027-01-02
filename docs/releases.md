@@ -1,10 +1,9 @@
 # Releases and migration
 
-## Unreleased — closed scope (schema 4) and tenant-wide issued Cloudflare logins
+## v2.5.0 and broker-v0.6.0 (2027-01-02) — closed scope (schema 4) and tenant-wide issued Cloudflare logins
 
-For `broker-v0.6.0` and the `v2` release after `v2.4.0`. A repository with a signed
-scope of schemas 1 to 3 changes nothing, with two exceptions to look for before `v2`
-moves:
+A repository with a signed scope of schemas 1 to 3 changes nothing, with two
+exceptions to look for before `v2` moves:
 
 - a stack with `cloudflare` or `tenant` in the scope: both fields are gone;
 - an OpenTofu root with a variable of its own named `cloudflare_api_token_` and a
@@ -12,8 +11,9 @@ moves:
   Rename it, also in `project-inputs`.
 
 A tenant whose `config/settings.json` repeats a name in one object fails every job until
-it is corrected; the broker refuses such a file already. Neither side accepts schema 4, `issued_logins` or
-`job_user` before its release, so follow [the order](#move-to-schema-4).
+it is corrected; the broker refuses such a file already. Schema 4, `issued_logins`, and
+`job_user` require `broker-v0.6.0` and this `v2` release; follow
+[the order](#move-to-schema-4).
 
 - **Schema 4:** the frontmatter of `infra/scope.md` is
   [closed](intent.md#the-signed-scope-is-closed) to the fields the core owns. It has no
@@ -44,7 +44,7 @@ it is corrected; the broker refuses such a file already. Neither side accepts sc
 1. **The operator deploys `broker-v0.6.0`** to staging, confirms there
    [what the tests cannot](broker.md#staging), and deploys it to production. It serves
    the earlier `v2` release too, except for stacks with `cloudflare` or `tenant`.
-2. **`v2` moves to the release,** and callers on `@v1` or `@stable` move to `@v2`.
+2. **`v2` moves to this release,** and callers on `@v1` or `@stable` move to `@v2`.
 3. **The operator sets `job_user`** for each tenant with `odoo` stacks, while the tenant
    has no run in progress, after
    [checking the users its scopes name](broker.md#configuration).
@@ -69,12 +69,13 @@ release; follow [the rollout order](#switch-a-tenant-to-issued-cloudflare-tokens
 
 - **Issued Cloudflare tokens:** an `opentofu` stack can
   declare its Cloudflare permissions in the field `cloudflare` of the signed scope,
-  which the [next release removes](#unreleased--closed-scope-schema-4-and-tenant-wide-issued-cloudflare-logins). Each job then gets an API token with just those, which
+  which [`v2.5.0`](#v250-and-broker-v060-2027-01-02--closed-scope-schema-4-and-tenant-wide-issued-cloudflare-logins)
+  removes. Each job then gets an API token with just those, which
   expires within the hour, works only from the tenant's addresses and is deleted
   when the job ends. It replaces the static `cloudflare/cloudflare` login for that
   stack.
 - **Stacks of another tenant:** such a stack can name another tenant of the same
-  broker in `tenant`, a field the next release removes too, when a signer of that tenant signed the scope too.
+  broker in `tenant`, a field `v2.5.0` removes too, when a signer of that tenant signed the scope too.
 - **New tenant setting:** [`request_ip`](bootstrap.md#runner-addresses) in
   `config/settings.json`, required to issue Cloudflare tokens and otherwise unused.
 - **Broker (`broker-v0.5.0`):** new optional [`issuers.cloudflare`](broker.md#configuration)
